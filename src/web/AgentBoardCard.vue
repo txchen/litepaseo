@@ -1,0 +1,99 @@
+<script setup lang="ts">
+import { computed, type Ref } from "vue";
+import { midSentence, type Permission } from "../shared/wire.ts";
+import { contextUsage, type BoardCard } from "./agent-board.ts";
+import { formatElapsed } from "./elapsed.ts";
+import Icon from "./Icon.vue";
+import ProjectIcon from "./ProjectIcon.vue";
+import ProviderIcon from "./ProviderIcon.vue";
+
+const props = defineProps<{
+  card: BoardCard;
+  hostLabel?: string;
+  children?: BoardCard[];
+  selected: boolean;
+  busy: boolean;
+  clock: Ref<number>;
+}>();
+const emit = defineEmits<{
+  select: [key: string]; open: []; stop: []; read: []; archive: [];
+  respond: [permission: Permission, behavior: "allow" | "deny"];
+}>();
+const agent = computed(() => props.card.agent);
+const workspace = computed(() => props.card.workspace);
+const title = computed(() => agent.value.title || "Untitled session");
+const permission = computed(() => agent.value.state === "needs_input" ? agent.value.pendingPermissions[0] : undefined);
+const usage = computed(() => contextUsage(agent.value));
+const timed = computed(() => agent.value.state === "running" && !!agent.value.turnStartedAt);
+const elapsed = computed(() => timed.value ? formatElapsed(props.clock.value - agent.value.turnStartedAt!) : "");
+const detail = computed(() => {
+  const a = agent.value, p = permission.value;
+  if (p) return `${p.kind === "question" ? "Asks:" : "Wants to"} ${midSentence(p.title || p.name)}`;
+  if (a.state === "needs_input") return "Waiting for you";
+  if (a.state === "failed") return a.lastError || "Turn failed";
+  if (a.state === "running") return elapsed.value ? "" : "Working…";
+  if (!a.activityAt || a.activityAt < 1_577_836_800_000) return a.state === "unread" ? "Finished" : "";
+  const s = Math.max(0, (Date.now() - a.activityAt) / 1000);
+  const ago = s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+  return a.state === "unread" ? `Finished ${ago}` : ago;
+});
+</script>
+
+<template>
+  <article
+    class="task-card"
+    :class="['is-' + agent.state, { 'is-selected': selected }]"
+    :data-board-key="agent.key"
+    :data-board-timed="timed ? '' : undefined"
+    :aria-label="title"
+    :aria-current="selected ? 'true' : undefined"
+    tabindex="0"
+    @click="emit('select', agent.key)"
+    @keydown.space.self.prevent="emit('select', agent.key)"
+  >
+    <div class="board-project" :title="[card.project, workspace?.name, hostLabel].filter(Boolean).join(' · ')">
+      <ProjectIcon v-if="workspace" :name="card.project" :source="workspace" :size="18" />
+      <span class="board-ellipsize">{{ card.project }}<template v-if="workspace?.name && workspace.name !== card.project"> / {{ workspace.name }}</template></span>
+      <span v-if="hostLabel" class="board-host board-ellipsize">{{ hostLabel }}</span>
+    </div>
+    <div class="task-top">
+      <span class="status-dot" :class="'is-' + (agent.state === 'needs_input' ? 'attention' : agent.state === 'failed' ? 'error' : agent.state)" :title="agent.state.replace('_', ' ')"></span>
+      <span class="task-title" :title="title">{{ title }}</span>
+    </div>
+    <div class="board-pills">
+      <span class="board-pill board-model" :title="[agent.provider, agent.model, agent.thinking].filter(Boolean).join(' · ')">
+        <ProviderIcon :provider="agent.provider" />
+        <span class="board-ellipsize">{{ agent.model || agent.provider }}<template v-if="agent.thinking"> · {{ agent.thinking }}</template></span>
+      </span>
+      <span v-if="workspace?.branch" class="board-pill" :title="workspace.branch"><Icon name="branch" :size="12" /><span class="board-ellipsize">{{ workspace.branch }}</span></span>
+      <span v-if="workspace?.diffStat" class="board-pill board-diff" title="Changed lines">
+        <span>+{{ workspace.diffStat.additions }}</span><span>−{{ workspace.diffStat.deletions }}</span>
+      </span>
+      <span v-for="label in workspace?.labels" :key="label" class="ws-label-pill board-ellipsize" :title="label">{{ label }}</span>
+      <svg v-if="usage" class="board-context-ring" :class="'is-' + usage.tone" width="18" height="18" viewBox="0 0 18 18" role="img" :aria-label="`Context: ${usage.used} / ${usage.max} (${usage.percent}%)`">
+        <title>{{ usage.used.toLocaleString() }} / {{ usage.max.toLocaleString() }} ({{ usage.percent }}%)</title>
+        <circle cx="9" cy="9" r="7" fill="none" class="board-context-track" stroke-width="2" />
+        <circle cx="9" cy="9" r="7" pathLength="100" fill="none" stroke="currentColor" stroke-width="2" :stroke-dasharray="`${Math.min(100, usage.ratio * 100)} 100`" transform="rotate(-90 9 9)" />
+      </svg>
+      <span v-if="elapsed" class="board-pill board-elapsed" aria-label="Turn elapsed" :title="'Running for ' + elapsed">{{ elapsed }}</span>
+    </div>
+    <div v-if="detail" class="task-detail" :class="{ 'is-error': agent.state === 'failed' }" :title="detail">{{ detail }}</div>
+    <details v-if="children?.length" class="board-children" @click.stop>
+      <summary class="board-pill">{{ children.length }} {{ children.length === 1 ? 'subagent' : 'subagents' }}</summary>
+      <ul><li v-for="child in children" :key="child.agent.key">
+        <button class="btn btn-ghost btn-sm board-ellipsize" :title="child.agent.state.replace('_', ' ')" @click="emit('select', child.agent.key)">{{ child.agent.title || 'Untitled session' }}</button>
+      </li></ul>
+    </details>
+    <div class="task-actions" @click.stop>
+      <template v-if="permission && permission.kind !== 'question'" :key="permission.id">
+        <button class="btn btn-primary btn-sm" :disabled="busy" @click="emit('respond', permission, 'allow')">Allow</button>
+        <button class="btn btn-outline btn-sm" :disabled="busy" @click="emit('respond', permission, 'deny')">Deny</button>
+      </template>
+      <button v-else-if="agent.state === 'needs_input'" class="btn btn-primary btn-sm" @click="emit('select', agent.key)">{{ permission ? 'Answer' : 'Details' }}</button>
+      <button class="btn btn-outline btn-sm" @click="emit('open')">Open</button>
+      <button v-if="agent.state === 'running'" class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('stop')"><Icon name="stop" :size="11" />Stop</button>
+      <button v-if="agent.unread" class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('read')">Mark read</button>
+      <button v-if="agent.state !== 'running' && agent.state !== 'needs_input'" class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('archive')">Archive</button>
+    </div>
+  </article>
+</template>

@@ -79,6 +79,12 @@ const cells = (line: string) =>
     .split("|")
     .map((cell) => inline(cell.trim()));
 
+export function backtickFence(text: string, minimum: number): string {
+  let length = minimum;
+  for (const match of text.matchAll(/`+/g)) length = Math.max(length, match[0].length + 1);
+  return "`".repeat(length);
+}
+
 export function renderMarkdown(source: string): string {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const html: string[] = [];
@@ -96,7 +102,7 @@ export function renderMarkdown(source: string): string {
       const body: string[] = [];
       while (++i < lines.length && !lines[i].trimStart().startsWith(marker)) body.push(lines[i]);
       const lang = fence[3] ? `<span class="code-lang">${escape(fence[3])}</span>` : "";
-      html.push(`<pre class="code">${lang}<code>${escape(body.join("\n"))}</code></pre>`);
+      html.push(`<pre class="code"${fence[3] ? ` data-language="${escape(fence[3])}"` : ""}>${lang}<code>${escape(body.join("\n"))}</code></pre>`);
       continue;
     }
     if (!line.trim()) {

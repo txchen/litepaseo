@@ -33,6 +33,7 @@ import { registerDictationRoutes } from "./dictation-routes.ts";
 import { registerSuggestionRoutes } from "./suggestion-routes.ts";
 import { registerBoardRoutes } from "./board-routes.ts";
 import { registerWorkspaceRoutes } from "./workspace-routes.ts";
+import { registerLinkPreview, type createLinkPreview } from "./link-preview.ts";
 
 export interface AppOptions {
   pushSender?: PushSender;
@@ -40,6 +41,8 @@ export interface AppOptions {
   pushSubject?: string;
   /** Outbound requests (transcription service, project icon import); replaced in tests. */
   fetch?: typeof fetch;
+  /** Override the isolated link preview service in HTTP tests. */
+  linkPreview?: ReturnType<typeof createLinkPreview>;
   /** Compress API responses and live streams for browsers that accept it (default on). */
   compression?: boolean;
 }
@@ -99,7 +102,8 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
     await next();
     c.header("X-Content-Type-Options", "nosniff");
     c.header("Referrer-Policy", "no-referrer");
-    c.header(
+    // A sandboxed SVG preview has a stricter route-specific policy.
+    if (!c.res.headers.has("Content-Security-Policy")) c.header(
       "Content-Security-Policy",
       `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'`,
     );
@@ -146,6 +150,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   registerSuggestionRoutes(app, ctx);
   const stopHostSettings = registerHostSettings(app, hosts);
   registerWorkspaceRoutes(app, ctx);
+  registerLinkPreview(app, options.linkPreview);
   app.get("/api/usage", async (c) => c.json(await usage.report(c.req.query("refresh") === "1")));
   registerBoardRoutes(app, ctx);
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));

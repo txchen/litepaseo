@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import type { AgentSummary } from "../shared/wire.ts";
+import type { AgentSummary, Permission, WorkspaceSummary } from "../shared/wire.ts";
+import type { PermissionResponse } from "./agent-board.ts";
 import AgentBoard from "./AgentBoard.vue";
 import { confirmAction } from "./confirm.ts";
 import type { DirectoryStore } from "./directory-store.ts";
@@ -12,9 +13,12 @@ import { agentPath as path, type Api } from "./use-api.ts";
 /** Kanban: live agent lanes (default) or the hand-made plan. */
 const props = defineProps<{
   store: DirectoryStore<AgentSummary>;
+  workspaceStore: DirectoryStore<WorkspaceSummary>;
   /** The open agent, offered first when linking a task. */
   active: AgentSummary | null;
   hostLabels: Map<string, string>;
+  hostFilter: string | null;
+  query: string;
   api: Api;
   /** Runs a request with the app's busy flag and error toast. */
   action: (fn: () => Promise<void>) => Promise<void>;
@@ -25,7 +29,11 @@ const emit = defineEmits<{ back: []; open: [key: string] }>();
 
 const mode = ref<"agents" | "plan">(safeGetItem("litepaseo-board-mode") === "plan" ? "plan" : "agents");
 watch(mode, (next) => safeSetItem("litepaseo-board-mode", next));
+async function respondPermission(agent: AgentSummary, permission: Permission, response: PermissionResponse) {
+  await props.action(async () => void (await props.api(path(agent) + "/permissions/" + encodeURIComponent(permission.id), "POST", response)));
+}
 async function stopAgent(a: AgentSummary) {
+  if (!(await confirmAction({ title: `Stop “${a.title || "this session"}”?`, message: "This interrupts the current turn.", confirmLabel: "Stop", danger: true }))) return;
   await props.action(async () => void (await props.api(path(a) + "/stop", "POST")));
 }
 async function markRead(a: AgentSummary) {
@@ -48,7 +56,7 @@ async function archiveAgent(a: AgentSummary) {
         <p class="subtle">
           {{
             mode === "agents"
-              ? "Every agent by state, live. Follows the host filter and search."
+              ? "Every agent by state, updated live."
               : "Your own plan. Moving a card never changes an agent."
           }}
         </p>
@@ -62,8 +70,12 @@ async function archiveAgent(a: AgentSummary) {
       <AgentBoard
         v-if="mode === 'agents'"
         :store="store"
+        :workspace-store="workspaceStore"
         :host-labels="hostLabels"
+        :host-filter="hostFilter"
+        :query="query"
         :busy="busy"
+        :respond-permission="respondPermission"
         @open="(key) => emit('open', key)"
         @stop="stopAgent"
         @read="markRead"

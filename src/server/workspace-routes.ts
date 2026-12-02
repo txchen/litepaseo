@@ -1,3 +1,4 @@
+import { posix, win32 } from "node:path";
 import { z } from "zod";
 import { eventStream } from "./sse.ts";
 import { imageMime, MAX_IMAGE_BYTES } from "./media.ts";
@@ -227,6 +228,29 @@ export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity
       return c.json({ path: result.path, entries: entries.slice(0, MAX_ENTRIES), truncated: entries.length > MAX_ENTRIES });
     } catch (error) {
       return c.json({ error: errorMessage(error, "Directory unavailable") }, 404);
+    }
+  });
+  app.get("/api/hosts/:host/fs/stat", async (c) => {
+    const cwd = path.parse(c.req.query("cwd"));
+    const file = path.parse(c.req.query("path"));
+    const { driver } = hosts.get(c.req.param("host"));
+    const paths = /^(?:[a-z]:[\\/]|\\\\)/i.test(cwd) ? win32 : posix;
+    const relative = paths.relative(cwd, paths.resolve(cwd, file));
+    const missing = { exists: false, isDirectory: false, size: null };
+    if (paths.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + paths.sep))
+      return c.json(missing);
+    // As with /fs/read and /fs/list, the daemon checks the resolved directory against cwd.
+    // A parent listing gives us metadata only, on either a local or a remote host.
+    try {
+      const parent = relative ? paths.dirname(relative) : ".";
+      const result = await driver.listDirectory(cwd, parent);
+      if (!relative) return c.json({ exists: true, isDirectory: true, size: null });
+      const entry = result.entries.find((entry) => entry.name === paths.basename(relative));
+      if (!entry) return c.json(missing);
+      const isDirectory = entry.kind === "directory";
+      return c.json({ exists: true, isDirectory, size: isDirectory ? null : entry.size });
+    } catch {
+      return c.json(missing);
     }
   });
   const isTooLarge = (error: unknown) => /too large|maxBytes|exceeds/i.test(error instanceof Error ? error.message : String(error ?? ""));

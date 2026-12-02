@@ -369,6 +369,11 @@ export class DirectoryStore<T extends DirectoryItem = DirectoryItem> {
     return this.byKey.size;
   }
 
+  /** All items, regardless of the host/search scope of the sidebar. Read with `version`. */
+  items(): IterableIterator<T> {
+    return this.byKey.values();
+  }
+
   /** Items waiting for the user across all hosts (app badge). */
   get waiting() {
     return this.all.waiting;

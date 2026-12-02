@@ -22,7 +22,7 @@ type Fetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 /** Every address a hostname resolves to; replaced in tests. */
 export type Lookup = (hostname: string) => Promise<string[]>;
 
-const resolveAll: Lookup = async (hostname) => (await dnsLookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address);
+export const resolveAll: Lookup = async (hostname) => (await dnsLookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address);
 
 const internal = new BlockList();
 for (const [network, prefix] of [
@@ -30,17 +30,26 @@ for (const [network, prefix] of [
   ["10.0.0.0", 8],
   ["100.64.0.0", 10], // carrier-grade NAT
   ["127.0.0.0", 8],
+  ["168.63.129.16", 32], // Azure platform virtual IP
   ["169.254.0.0", 16], // link-local, cloud metadata
   ["172.16.0.0", 12],
   ["192.0.0.0", 24],
+  ["192.0.2.0", 24], // documentation
+  ["192.88.99.0", 24], // deprecated 6to4 relay
   ["192.168.0.0", 16],
   ["198.18.0.0", 15], // benchmarking
+  ["198.51.100.0", 24], // documentation
+  ["203.0.113.0", 24], // documentation
   ["224.0.0.0", 4], // multicast
   ["240.0.0.0", 4], // reserved, broadcast
 ] as const) internal.addSubnet(network, prefix, "ipv4");
 for (const [network, prefix] of [
   ["::", 96], // unspecified, loopback, IPv4-compatible
+  ["64:ff9b::", 96], // NAT64 (can address internal IPv4)
   ["64:ff9b:1::", 48], // local-use NAT64
+  ["2001::", 32], // Teredo
+  ["2001:db8::", 32], // documentation
+  ["2002::", 16], // 6to4
   ["fc00::", 7], // unique local
   ["fe80::", 10], // link-local
   ["fec0::", 10], // site-local (deprecated)
@@ -60,10 +69,12 @@ export function isInternalAddress(address: string): boolean {
     const high = parseInt(mapped[1]!, 16), low = parseInt(mapped[2]!, 16);
     return internal.check(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`, "ipv4");
   }
-  return internal.check(normalized, "ipv6");
+  // IPv6 public unicast lives in 2000::/3. Fail closed on other address forms (including
+  // IPv4-translatable prefixes) rather than treating them as globally reachable.
+  return !/^[23][0-9a-f]{3}:/.test(normalized) || internal.check(normalized, "ipv6");
 }
 
-function parseHttpUrl(value: string | URL, base?: URL): URL {
+export function parseHttpUrl(value: string | URL, base?: URL): URL {
   let url: URL;
   try {
     url = new URL(value, base);
@@ -78,12 +89,12 @@ function parseHttpUrl(value: string | URL, base?: URL): URL {
 const BLOCKED = "URL must point to a public website, not a local or private network address";
 
 /** Rejects URLs whose host is, or resolves to, an internal address. */
-async function assertPublic(url: URL, lookup: Lookup): Promise<void> {
-  const host = url.hostname.replace(/\.$/, "").toLowerCase();
+export async function assertPublic(url: URL, lookup: Lookup): Promise<string[]> {
+  const host = url.hostname.replace(/\.$/, "").replace(/^\[|\]$/g, "").toLowerCase();
   if (host === "localhost" || host.endsWith(".localhost")) throw new Error(BLOCKED);
-  if (isIP(host.replace(/^\[|\]$/g, ""))) {
+  if (isIP(host)) {
     if (isInternalAddress(host)) throw new Error(BLOCKED);
-    return;
+    return [host];
   }
   let addresses: string[];
   try {
@@ -92,6 +103,7 @@ async function assertPublic(url: URL, lookup: Lookup): Promise<void> {
     throw new Error("Download failed: the website address could not be found");
   }
   if (!addresses.length || addresses.some(isInternalAddress)) throw new Error(BLOCKED);
+  return addresses;
 }
 
 /** Follows redirects by hand so every hop passes the same checks as the first URL. */

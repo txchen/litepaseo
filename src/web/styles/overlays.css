@@ -633,6 +633,7 @@
 
 /* Command Center, Archived Workspaces, Add Project, Undo Toast */
 .cc-overlay {
+  z-index: var(--z-overlay-nested);
   align-items: flex-start;
   padding-top: min(12vh, 96px);
 }

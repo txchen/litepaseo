@@ -46,6 +46,14 @@ test("message images outside the agent's workspace are served through the daemon
     assert.equal((await get("/etc/passwd")).status, 415);
     assert.equal((await get("/Users/me/a.svg")).status, 415);
     assert.equal(reads.length, 2);
+    const svg = await app.request("/api/hosts/h/agents/a1/image?path=/Users/me/a.svg&preview=1", {
+      headers: { authorization: "Bearer test-token" },
+    });
+    assert.equal(svg.status, 200);
+    assert.equal(svg.headers.get("content-type"), "image/svg+xml");
+    assert.equal(svg.headers.get("x-content-type-options"), "nosniff");
+    assert.match(svg.headers.get("content-security-policy") ?? "", /^sandbox; default-src 'none';/);
+    assert.deepEqual(reads.at(-1)?.slice(0, 2), ["/Users/me", "a.svg"]);
   } finally {
     store.close();
     rmSync(directory, { recursive: true, force: true });

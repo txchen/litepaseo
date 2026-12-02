@@ -144,6 +144,7 @@ async function showOlder() {
         v-for="r in rows"
         :key="store.epoch + ':' + r.seqStart"
         :entry="r.row"
+        :disclosure-scope="base + ':' + store.epoch"
         :final="r.seqStart !== lastSeq || !running"
       />
       <div v-if="historyRows" class="older">

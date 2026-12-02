@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onActivated, onDeactivated, onUnmounted, provide, ref, shallowRef, watch } from "vue";
+import { computed, defineAsyncComponent, inject, nextTick, onActivated, onDeactivated, onUnmounted, provide, ref, shallowRef, watch, type ShallowRef } from "vue";
 import { SUGGESTIONS } from "./suggestions.ts";
 import type { AgentBackgroundWorkItem, AgentSummary, PromptIndex, PromptMarker, ProviderSubagent, TimelineMessage, TimelinePage, TimelineRow, TimelineSnapshot, TimelineStreamMessage } from "../shared/wire.ts";
 import { TimelineStore, type RowRef } from "./timeline-store.ts";
@@ -9,11 +9,19 @@ import { openStream } from "./event-stream.ts";
 import { TIMELINE_CONTEXT, turnFooters, type TimelineContext } from "./timeline-display.ts";
 import { trackTimelineOpen, type OpenWait } from "./open-timing.ts";
 import { formatElapsed } from "./elapsed.ts";
+import { attachSelectionActions } from "./selection-actions.ts";
+import { dismissTableTools } from "./table-tools.ts";
+import { attachLinkPreview, HOVER_PREVIEW_MEDIA } from "./link-preview-card.ts";
 import TimelineRowView from "./TimelineRowView.vue";
 import ChatOutline from "./ChatOutline.vue";
 import ProviderIcon from "./ProviderIcon.vue";
 import Icon from "./Icon.vue";
 import { prefs } from "./preferences.ts";
+import { groupDisplayRows } from "./tool-grouping.ts";
+import { todoContent } from "./block-content.ts";
+import TodoChecklist from "./TodoChecklist.vue";
+
+const BlockDetailsPanel = defineAsyncComponent(() => import("./BlockDetailsPanel.vue"));
 
 /**
  * One agent's conversation: its live timeline stream, history paging in both directions, the
@@ -39,8 +47,11 @@ const props = defineProps<{
   suggestionsReady?: boolean;
   /** Optimistic user messages shown at 0 ms until daemon timeline rows replace them. */
   optimistic?: OptimisticStore;
-  /** False when hidden behind a file/terminal tab or compact list view. */
+  /** False when hidden behind a file/terminal tab or compact list view (stream stays alive when subagents panel is open). */
   paneActive?: boolean;
+  /** False whenever the conversation timeline itself is not visible on screen (closes drawers & hover overlays). */
+  timelineVisible?: boolean;
+  onAddToChat?: (key: string, text: string) => void;
 }>();
 const emit = defineEmits<{
   /** A failed history read or jump, for the app's error line. */
@@ -82,6 +93,7 @@ if (suggestions)
 /** False while the conversation is cached out of view. */
 let inView = true;
 const isActivePane = () => inView && (props.paneActive ?? true);
+const isTimelineVisible = () => inView && (props.timelineVisible ?? props.paneActive ?? true);
 
 const store = shallowRef(new TimelineStore());
 const timelineNotice = ref("");
@@ -93,6 +105,49 @@ const historyNewer = ref<number[]>([]);
 const paging = ref<"before" | "after" | null>(null);
 const timelineElement = ref<HTMLElement | null>(null);
 let disposed = false;
+let detachSelection: (() => void) | undefined;
+let detachPreview: (() => void) | undefined;
+let hoverMedia: MediaQueryList | undefined;
+function syncLinkPreview() {
+  if (!hoverMedia?.matches || !prefs.linkHoverPreviews || !timelineElement.value || !isTimelineVisible()) {
+    detachPreview?.();
+    detachPreview = undefined;
+    return;
+  }
+  detachPreview ??= attachLinkPreview({
+    root: timelineElement.value,
+    workspace: () => context.value.workspace || context.value.cwd,
+    session: () => context.value.session,
+    stat: (cwd, path) => props.api(`/hosts/${encodeURIComponent(props.agent.hostId)}/fs/stat?` + new URLSearchParams({ cwd, path })),
+    preview: (url) => props.api("/link-preview?" + new URLSearchParams({ url })),
+  });
+}
+function addToChat(text: string) {
+  if (isTimelineVisible()) props.onAddToChat?.(props.agent.key, text);
+}
+function hideTimelineActions() {
+  detachSelection?.();
+  detachSelection = undefined;
+  dismissTableTools(timelineElement.value);
+  detachPreview?.();
+  detachPreview = undefined;
+  hoverMedia?.removeEventListener("change", syncLinkPreview);
+  hoverMedia = undefined;
+}
+function showTimelineActions() {
+  if (!timelineElement.value || !isTimelineVisible()) return;
+  detachSelection ??= attachSelectionActions(timelineElement.value, props.onAddToChat ? addToChat : undefined);
+  if (!hoverMedia) {
+    hoverMedia = window.matchMedia(HOVER_PREVIEW_MEDIA);
+    hoverMedia.addEventListener("change", syncLinkPreview);
+  }
+  syncLinkPreview();
+}
+watch(timelineElement, () => {
+  hideTimelineActions();
+  showTimelineActions();
+}, { flush: "post" });
+watch(() => prefs.linkHoverPreviews, syncLinkPreview);
 
 const visibleRows = computed(() => {
   if (historyRows.value) return historyRows.value;
@@ -122,7 +177,7 @@ const turnsWithNativeMetrics = computed(() => {
   }
   return set;
 });
-const displayRows = computed(() => {
+const densityRows = computed(() => {
   const density = prefs.chatDensity;
   const nativeTurns = turnsWithNativeMetrics.value;
   return visibleRows.value.filter((r) => {
@@ -137,6 +192,103 @@ const displayRows = computed(() => {
     return false;
   });
 });
+interface VisibleBlock extends RowRef {
+  members?: ShallowRef<TimelineRow>[];
+  footerSeq: number;
+  footerRow: ShallowRef<TimelineRow>;
+}
+const displayRows = computed((previous: VisibleBlock[] | undefined): VisibleBlock[] => {
+  const source = visibleRows.value;
+  const bySeq = new Map(source.map((r) => [r.seqStart, r]));
+  const kept = new Set(densityRows.value.map((r) => r.seqStart));
+  const prior = new Map(previous?.map((r) => [r.seqStart, r]));
+  return groupDisplayRows(source.map((r) => r.row.value), context.value.cwd).flatMap((group) => {
+    if (group.members ? !group.members.some((r) => kept.has(r.seqStart)) : !kept.has(group.row.seqStart)) return [];
+    const first = bySeq.get(group.row.seqStart)!;
+    const footerRow = bySeq.get(group.footerSeq)!.row;
+    const members = group.members?.map((r) => bySeq.get(r.seqStart)!.row);
+    const old = prior.get(first.seqStart);
+    // Streaming mutates a row ref; don't re-render unrelated rows or their group bodies.
+    if (old && old.row === first.row && old.footerRow === footerRow &&
+        old.members?.length === members?.length && (!members || members.every((r, i) => old.members![i] === r))) return [old];
+    return [{ ...first, members, footerRow, footerSeq: group.footerSeq }];
+  });
+});
+
+const selectedBlock = shallowRef<{ seq: number; epoch: string; step: number } | null>(null);
+let detailsTrigger: HTMLElement | null = null;
+const activeBlock = computed(() => {
+  const selection = selectedBlock.value;
+  if (!selection) return null;
+  const displayed = displayRows.value;
+  return selection.epoch === store.value.epoch ? displayed.find((r) => r.seqStart === selection.seq) ?? null : null;
+});
+const turnBlocks = computed(() => {
+  const active = activeBlock.value;
+  if (!active) return [];
+  const turn = active.row.value.turnId;
+  return turn ? displayRows.value.filter((r) => r.row.value.turnId === turn &&
+    ["tool_call", "reasoning", "todo"].includes(r.row.value.item.type)) : [active];
+});
+const blockIndex = computed(() => activeBlock.value ? turnBlocks.value.indexOf(activeBlock.value) : -1);
+const detailsStreaming = computed(() => !!activeBlock.value && !settledBlock(activeBlock.value));
+function settledBlock(block: VisibleBlock) {
+  const last = block.footerRow.value;
+  return last.item.type === "tool_call" ? (last.item.status ?? "running") !== "running"
+    : props.settled || block.footerSeq !== lastTimelineSeq.value;
+}
+function selectBlock(seq: number, step: number) {
+  selectedBlock.value = { seq, epoch: store.value.epoch, step };
+  void nextTick(() => {
+    if (selectedBlock.value?.seq !== seq) return;
+    const el = timelineElement.value;
+    const row = el?.querySelector<HTMLElement>(`[data-seq-start="${seq}"]`);
+    if (!el || !row) return;
+    const rect = row.getBoundingClientRect(), viewport = el.getBoundingClientRect();
+    if (rect.top < viewport.top || rect.top > viewport.bottom - 48) {
+      followLatest = false;
+      setScrollTop(el, el.scrollTop + rect.top - viewport.top - 16);
+    }
+  });
+}
+function openBlock(seq: number, step: number, trigger: HTMLElement) {
+  if (!isActivePane()) return;
+  detailsTrigger = trigger;
+  selectBlock(seq, step);
+}
+function moveBlock(delta: number) {
+  const block = turnBlocks.value[blockIndex.value + delta];
+  if (block) selectBlock(block.seqStart, 0);
+}
+function closeBlock(restoreFocus = false) {
+  selectedBlock.value = null;
+  if (restoreFocus) detailsTrigger?.focus({ preventScroll: true });
+  detailsTrigger = null;
+}
+watch(activeBlock, (block) => { if (selectedBlock.value && !block) closeBlock(); });
+
+const pinned = ref(false);
+const pinCollapsed = ref(false);
+function togglePin() {
+  pinned.value = !pinned.value;
+  pinCollapsed.value = false;
+}
+const latestPinnedRow = computed((previous: { epoch: string; entry: RowRef } | null | undefined) => {
+  if (!pinned.value) return null;
+  const s = store.value;
+  s.membership.value;
+  const live = s.rows.findLast((r) => r.row.value.item.type === "todo");
+  const historical = historyRows.value?.findLast((r) => r.row.value.item.type === "todo");
+  const latest = historical && historical.seqStart > (live?.seqStart ?? -1) ? historical : live;
+  // Keep the checklist if history paging or trimming moves past its row.
+  if (previous?.epoch === s.epoch && (!latest || latest.seqStart < previous.entry.seqStart)) return previous;
+  return latest ? { epoch: s.epoch, entry: latest } : null;
+});
+const pinnedTodo = computed(() => {
+  const latest = latestPinnedRow.value?.entry.row.value.item;
+  return latest ? todoContent(latest) : null;
+});
+
 const openMetrics = ref<number | null>(null);
 function turnMetricsSummary(metrics: { label: string; value: string }[]) {
   const skip = new Set(["model", "elapsed"]);
@@ -214,7 +366,7 @@ watch(suggestionTarget, scheduleSuggestion, { immediate: true });
 // timeline flush over the rendered window only (≤ RENDER_WINDOW rows).
 const turnMeta = computed(() => {
   const rows = visibleRows.value.map((r) => r.row.value);
-  const displayed = prefs.chatDensity === "full" ? undefined : new Set(displayRows.value.map((r) => r.seqStart));
+  const displayed = new Set(displayRows.value.map((r) => r.footerSeq));
   const a = props.agent;
   const lastFinished = (!!historyRows.value && historyNewer.value.length > 0) || !(a.turnActive ?? a.state === "running");
   return turnFooters(rows, lastFinished, new Date(), displayed);
@@ -804,6 +956,7 @@ async function jumpToPrompt(seq: number, exact = false) {
 }
 
 function pauseLiveWork() {
+  closeBlock();
   stream?.close();
   stream = null;
   clearTimeout(elapsedTimer);
@@ -830,6 +983,17 @@ watch(() => props.paneActive ?? true, (visible) => {
     pauseLiveWork();
   }
 });
+watch(() => props.timelineVisible ?? props.paneActive ?? true, (visible) => {
+  if (!inView) return;
+  if (visible) {
+    const el = timelineElement.value;
+    if (el) setScrollTop(el, followLatest && !historyRows.value ? el.scrollHeight : savedTop);
+    showTimelineActions();
+  } else {
+    closeBlock();
+    hideTimelineActions();
+  }
+});
 
 // Out of view: inert until it comes back. In view again: the reader's place, then a fresh
 // stream (its reset re-renders only rows that changed meanwhile).
@@ -837,6 +1001,7 @@ onDeactivated(() => {
   inView = false;
   opening.abandon();
   pauseLiveWork();
+  hideTimelineActions();
 });
 onActivated(() => {
   if (inView) return; // the first mount
@@ -850,10 +1015,12 @@ onActivated(() => {
   emit("backgroundWork", props.agent.key, backgroundWork.value);
   // Still opening: the first rows connect the stream when they land.
   resumeLiveWork();
+  showTimelineActions();
 });
 
 onUnmounted(() => {
   disposed = true;
+  hideTimelineActions();
   opening.abandon();
   latestAbort.abort();
   stream?.close();
@@ -897,49 +1064,53 @@ defineExpose({
         </div>
         <p v-if="timelineNotice" class="notice"><Icon name="alert" :size="14" />{{ timelineNotice }}</p>
         <template v-for="r in displayRows" :key="`${store.epoch}:${r.seqStart}`">
-          <TimelineRowView :entry="r.row" :final="r.seqStart !== lastTimelineSeq || settled" :data-seq-start="r.seqStart" />
-          <div v-if="turnMeta.get(r.seqStart)" class="turn-footer">
+          <TimelineRowView :entry="r.row" :members="r.members" :final="r.seqStart !== lastTimelineSeq || settled"
+            :disclosure-scope="agent.key + ':' + store.epoch" :data-seq-start="r.seqStart"
+            :class="{ 'is-details-active': activeBlock?.seqStart === r.seqStart }"
+            :on-open-details="openBlock" :pinned="pinned" :on-toggle-pin="togglePin"
+            :on-add-to-chat="onAddToChat ? addToChat : undefined" />
+          <div v-if="turnMeta.get(r.footerSeq)" class="turn-footer">
             <button
-              v-if="turnMeta.get(r.seqStart)!.messages.length"
+              v-if="turnMeta.get(r.footerSeq)!.messages.length"
               type="button"
               class="turn-item turn-copy"
-              :aria-label="copiedTurn === r.seqStart ? 'Copied' : 'Copy turn'"
-              :title="copiedTurn === r.seqStart ? 'Copied' : 'Copy turn'"
-              @click="copyTurn(r.seqStart, turnMeta.get(r.seqStart)!.messages)"
+              :aria-label="copiedTurn === r.footerSeq ? 'Copied' : 'Copy turn'"
+              :title="copiedTurn === r.footerSeq ? 'Copied' : 'Copy turn'"
+              @click="copyTurn(r.footerSeq, turnMeta.get(r.footerSeq)!.messages)"
             >
-              <Icon :name="copiedTurn === r.seqStart ? 'check' : 'copy'" :size="14" />{{ copiedTurn === r.seqStart ? "Copied" : "Copy" }}
+              <Icon :name="copiedTurn === r.footerSeq ? 'check' : 'copy'" :size="14" />{{ copiedTurn === r.footerSeq ? "Copied" : "Copy" }}
             </button>
-            <span v-if="footerModel && r.row.value.provider === agent.provider" class="turn-item" :title="'Model: ' + footerModel">
-              <ProviderIcon :provider="r.row.value.provider" />{{ footerModel }}
+            <span v-if="footerModel && r.footerRow.value.provider === agent.provider" class="turn-item" :title="'Model: ' + footerModel">
+              <ProviderIcon :provider="r.footerRow.value.provider" />{{ footerModel }}
             </span>
-            <span class="turn-item" :title="'Finished ' + turnMeta.get(r.seqStart)!.at"><Icon name="clock" :size="14" />{{ turnMeta.get(r.seqStart)!.at }}</span>
-            <span v-if="turnMeta.get(r.seqStart)!.took" class="turn-item" :title="'Worked for ' + turnMeta.get(r.seqStart)!.took">
-              <Icon name="hourglass" :size="14" />{{ turnMeta.get(r.seqStart)!.took }}
+            <span class="turn-item" :title="'Finished ' + turnMeta.get(r.footerSeq)!.at"><Icon name="clock" :size="14" />{{ turnMeta.get(r.footerSeq)!.at }}</span>
+            <span v-if="turnMeta.get(r.footerSeq)!.took" class="turn-item" :title="'Worked for ' + turnMeta.get(r.footerSeq)!.took">
+              <Icon name="hourglass" :size="14" />{{ turnMeta.get(r.footerSeq)!.took }}
             </span>
             <button
-              v-if="(turnMeta.get(r.seqStart)!.metrics ?? r.row.value.turnMetrics)?.length"
+              v-if="(turnMeta.get(r.footerSeq)!.metrics ?? r.footerRow.value.turnMetrics)?.length"
               type="button"
               class="turn-item turn-stats-btn"
-              :aria-expanded="openMetrics === r.seqStart"
-              :title="(turnMeta.get(r.seqStart)!.metrics ?? r.row.value.turnMetrics)!.map((m) => m.label + ': ' + m.value).join(' · ')"
-              @click="openMetrics = openMetrics === r.seqStart ? null : r.seqStart"
+              :aria-expanded="openMetrics === r.footerSeq"
+              :title="(turnMeta.get(r.footerSeq)!.metrics ?? r.footerRow.value.turnMetrics)!.map((m) => m.label + ': ' + m.value).join(' · ')"
+              @click="openMetrics = openMetrics === r.footerSeq ? null : r.footerSeq"
             >
-              <Icon name="gauge" :size="13" />{{ turnMetricsSummary((turnMeta.get(r.seqStart)!.metrics ?? r.row.value.turnMetrics)!) }}
+              <Icon name="gauge" :size="13" />{{ turnMetricsSummary((turnMeta.get(r.footerSeq)!.metrics ?? r.footerRow.value.turnMetrics)!) }}
             </button>
           </div>
-          <div v-else-if="r.row.value.turnMetrics?.length" class="turn-footer">
+          <div v-else-if="r.footerRow.value.turnMetrics?.length" class="turn-footer">
             <button
               type="button"
               class="turn-item turn-stats-btn"
-              :aria-expanded="openMetrics === r.seqStart"
-              :title="r.row.value.turnMetrics.map((m) => m.label + ': ' + m.value).join(' · ')"
-              @click="openMetrics = openMetrics === r.seqStart ? null : r.seqStart"
+              :aria-expanded="openMetrics === r.footerSeq"
+              :title="r.footerRow.value.turnMetrics.map((m) => m.label + ': ' + m.value).join(' · ')"
+              @click="openMetrics = openMetrics === r.footerSeq ? null : r.footerSeq"
             >
-              <Icon name="gauge" :size="13" />{{ turnMetricsSummary(r.row.value.turnMetrics) }}
+              <Icon name="gauge" :size="13" />{{ turnMetricsSummary(r.footerRow.value.turnMetrics) }}
             </button>
           </div>
-          <div v-if="(turnMeta.get(r.seqStart)?.metrics ?? r.row.value.turnMetrics)?.length && openMetrics === r.seqStart" class="turn-metrics-card" role="region" aria-label="Turn stats">
-            <div v-for="(m, mi) in (turnMeta.get(r.seqStart)?.metrics ?? r.row.value.turnMetrics)!" :key="mi" class="turn-metric" :class="m.tone && 'is-' + m.tone">
+          <div v-if="(turnMeta.get(r.footerSeq)?.metrics ?? r.footerRow.value.turnMetrics)?.length && openMetrics === r.footerSeq" class="turn-metrics-card" role="region" aria-label="Turn stats">
+            <div v-for="(m, mi) in (turnMeta.get(r.footerSeq)?.metrics ?? r.footerRow.value.turnMetrics)!" :key="mi" class="turn-metric" :class="m.tone && 'is-' + m.tone">
               <span class="turn-metric-label">{{ m.label }}</span>
               <span class="turn-metric-value">{{ m.value }}</span>
             </div>
@@ -994,6 +1165,20 @@ defineExpose({
         </div>
       </div>
     </div>
+    <aside v-if="pinnedTodo && paneActive !== false && !activeBlock" class="row-todo pinned-checklist" aria-label="Pinned checklist">
+      <TodoChecklist :todo="pinnedTodo" :collapsed="pinCollapsed" heading="Pinned checklist">
+        <template #actions>
+          <button type="button" class="icon-btn" :aria-label="pinCollapsed ? 'Expand checklist' : 'Collapse checklist'" :aria-expanded="!pinCollapsed" @click="pinCollapsed = !pinCollapsed">
+            <Icon :name="pinCollapsed ? 'chevron-right' : 'arrow-up'" :size="14" />
+          </button>
+          <button type="button" class="icon-btn" aria-label="Unpin checklist" title="Unpin checklist" @click="togglePin"><Icon name="pin-off" :size="14" /></button>
+        </template>
+      </TodoChecklist>
+    </aside>
+    <BlockDetailsPanel v-if="activeBlock && paneActive !== false" :entry="activeBlock.row" :members="activeBlock.members"
+      :initial-step="selectedBlock?.step ?? 0" :streaming="detailsStreaming"
+      :index="blockIndex" :count="turnBlocks.length" @navigate="moveBlock" @close="closeBlock(true)"
+      @image-click="emit('timelineClick', $event)" />
     <ChatOutline v-if="prefs.showChatOutline && outlinePrompts.length >= 2 && canHoverOutline" :prompts="outlinePrompts" :active-seq="activePromptSeq" @jump="jumpToPrompt" />
   </div>
 </template>

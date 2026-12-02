@@ -192,7 +192,10 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
   app.get("/api/hosts/:host/agents/:agent/image", async (c) => {
     const hostId = c.req.param("host");
     const path = hostPath.parse(c.req.query("path"));
-    const mime = imageMime(path);
+    // Only the tool thumbnail opts into SVG. Treat even direct navigations as inert,
+    // opaque-origin documents with no script, resource loads, or same-origin access.
+    const svgPreview = c.req.query("preview") === "1" && /\.svg$/i.test(path);
+    const mime = svgPreview ? "image/svg+xml" : imageMime(path);
     if (!mime) return c.json({ error: "Not an image" }, 415);
     const { driver } = hosts.get(hostId);
     const cwd = hosts.agents.get(`${hostId}:${c.req.param("agent")}`)?.cwd;
@@ -218,6 +221,7 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
       "Content-Type": mime,
       "Cache-Control": "private, max-age=86400",
       "Content-Disposition": "inline",
+      ...(svgPreview ? { "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" } : {}),
     });
   });
 

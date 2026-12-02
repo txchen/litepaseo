@@ -13,8 +13,11 @@ export interface UserPreferences {
   sendShortcut: SendShortcutMode;
   defaultDeliveryMode: DefaultDeliveryPref;
   autoExpandReasoning: boolean;
+  autoExpandFailedTools: boolean;
+  touchOpenBlockDetails: boolean;
   chatDensity: ChatDensityMode;
   showChatOutline: boolean;
+  linkHoverPreviews: boolean;
 }
 
 const KEY = "litepaseo-prefs-v1";
@@ -25,8 +28,11 @@ const DEFAULTS: UserPreferences = {
   sendShortcut: "enter",
   defaultDeliveryMode: "auto",
   autoExpandReasoning: false,
+  autoExpandFailedTools: false,
+  touchOpenBlockDetails: false,
   chatDensity: "full",
   showChatOutline: true,
+  linkHoverPreviews: true,
 };
 
 function load(): UserPreferences {
@@ -45,11 +51,14 @@ function load(): UserPreferences {
           ? parsed.defaultDeliveryMode
           : "auto",
       autoExpandReasoning: parsed.autoExpandReasoning === true,
+      autoExpandFailedTools: parsed.autoExpandFailedTools === true,
+      touchOpenBlockDetails: parsed.touchOpenBlockDetails === true,
       chatDensity:
         parsed.chatDensity === "collapse-tools" || parsed.chatDensity === "collapse-turns"
           ? parsed.chatDensity
           : "full",
       showChatOutline: parsed.showChatOutline !== false,
+      linkHoverPreviews: parsed.linkHoverPreviews !== false,
     };
   } catch {
     return { ...DEFAULTS };

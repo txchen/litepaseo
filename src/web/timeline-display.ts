@@ -52,32 +52,101 @@ export interface ToolDisplay {
   meta: string;
 }
 
-/** The program a shell line runs, past `cd … &&` and env assignments. */
-export function shellProgram(command: string): string {
-  const segments = command.split(/&&|\|\||;|\|/).map((p) => p.trim()).filter(Boolean);
-  for (const segment of segments) {
-    const words = segment.split(/\s+/).filter((w) => !/^[A-Z_][A-Z0-9_]*=/.test(w));
-    const program = (words[0] ?? "").replace(/^.*\//, "");
-    if (program && program !== "cd" && program !== "timeout" && program !== "sudo" && program !== "env") return program;
-    if (program === "timeout" || program === "sudo" || program === "env") {
-      const next = words.slice(1).find((w) => !/^-|^\d+[smh]?$/.test(w));
-      if (next) return next.replace(/^.*\//, "");
+const SHELL_ICONS: [RegExp, string][] = [
+  [/^(npm|npx|pnpm|pnpx|yarn|bun|bunx)$/, "npm"],
+  [/^(node|deno|tsx|ts-node|vitest|jest|tsc|eslint|prettier|vite)$/, "js"],
+  [/^(rg|grep|egrep|find|fd|ag|ls|tree|locate)$/, "search"],
+  [/^git$/, "branch"],
+  [/^(gh|glab)$/, "git-pr"],
+  [/^(curl|wget|http)$/, "globe"],
+  [/^(cat|head|tail|less|sed|awk|wc|jq)$/, "terminal"],
+  [/^(python|pip|pipx|uv|uvx|poetry|ruff)$/, "python"],
+  [/^(rustc|cargo|rustup)$/, "rust"],
+  [/^(go|gofmt)$/, "go"],
+  [/^(docker|docker-compose|podman|kubectl|helm)$/, "docker"],
+  [/^(psql|sqlite|sqlite3|mysql|redis-cli|mongosh)$/, "database"],
+  [/^(aws|gcloud|az|terraform|pulumi|wrangler)$/, "cloud"],
+  [/^(pytest|playwright|cypress|mocha)$/, "flask"],
+  [/^(make|cmake|ninja|gradle)$/, "hammer"],
+  [/^(ssh|scp|rsync)$/, "network"],
+];
+const knownShellIcon = (program: string) => SHELL_ICONS.find(([re]) => re.test(program))?.[1];
+const SETUP = new Set(["cd", "export", "set"]);
+const WRAPPERS: Record<string, readonly string[]> = {
+  sudo: ["-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-R", "--chroot", "-p", "--prompt", "-T", "--command-timeout", "-r", "--role", "-t", "--type"],
+  env: ["-u", "--unset", "-C", "--chdir"], timeout: ["-s", "--signal", "-k", "--kill-after"],
+  nohup: [], time: ["-f", "--format", "-o", "--output"], command: [], exec: ["-a"],
+};
+const LAUNCHER_OPTIONS = ["-p", "--package", "-c", "--call", "--with", "--with-editable", "--with-requirements", "--from", "--python"];
+const ASSIGNMENT = /^[a-z_]\w*=/i;
+const OPERATORS = /^(?:&&|\|\||[;|&\n])$/;
+const programName = (word: string) => word.split(/[/\\]/).at(-1)!.toLowerCase().replace(/\.exe$/, "")
+  .replace(/^(python|pip|node|ruby|perl|php|gcc|clang|go)\d+(?:\.\d+)*$/, "$1");
+const innerProgram = (word: string) => programName(word.replace(/@[^@/]+$/, ""));
+
+function shellSegment(words: string[]): string {
+  let i = 0;
+  const skipOptions = (values: readonly string[]) => {
+    while (words[i]?.startsWith("-")) {
+      const opt = words[i++];
+      if (opt === "--") break;
+      if (values.includes(opt)) i++;
     }
+  };
+  while (i < words.length) {
+    const word = words[i++];
+    if (ASSIGNMENT.test(word)) continue;
+    const program = programName(word);
+    if (SETUP.has(program)) return "";
+    if (Object.hasOwn(WRAPPERS, program)) {
+      skipOptions(WRAPPERS[program]);
+      if (program === "timeout" && /^\d+(?:\.\d+)?[smhd]?$/.test(words[i] ?? "")) i++;
+      continue;
+    }
+    const subcommand = /^(?:pnpm|npm|yarn)$/.test(program) && words[i] === (program === "yarn" ? "dlx" : "exec");
+    if (subcommand || /^(?:npx|pnpx|bunx|uvx)$/.test(program)) {
+      if (subcommand) i++;
+      skipOptions(LAUNCHER_OPTIONS);
+      const inner = words[i] ? innerProgram(words[i]) : "";
+      if (knownShellIcon(inner)) return inner;
+    }
+    return program;
   }
   return "";
 }
-const SHELL_ICONS: [RegExp, string][] = [
-  [/^(npm|npx|pnpm|yarn|bun|bunx)$/, "npm"],
-  [/^(node|deno|tsx|ts-node|vitest|jest)$/, "js"],
-  [/^(rg|grep|egrep|find|fd|ag|ls|tree|locate)$/, "search"],
-  [/^git$/, "branch"],
-  [/^(curl|wget|http)$/, "globe"],
-  [/^(cat|head|tail|less|sed|awk|wc|jq)$/, "terminal"],
+
+/** Best-effort recognizer, not a shell interpreter. Split only on unquoted operators. */
+export function shellProgram(command: string): string {
+  const tokens = command.match(/&&|\|\||[;|&\n]|(?:\\[^\n]|'[^']*'|"(?:(?:\\.)|[^"\\])*"|[^\s;|&'"\\])+/g) ?? [];
+  let segment: string[] = [];
+  for (const token of tokens) {
+    if (OPERATORS.test(token)) {
+      const program = shellSegment(segment);
+      if (program) return program;
+      segment = [];
+    } else {
+      segment.push(token.replace(/^(["'])(.*)\1$/, "$2").replace(/\\([ '"])/g, "$1"));
+    }
+  }
+  return shellSegment(segment);
+}
+export const shellIcon = (command: string) => knownShellIcon(shellProgram(command)) ?? "terminal";
+
+export interface McpTool { server: string; tool: string }
+const FILE_EXTENSION = /^(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kt|sh|bash|ps1|toml|jsonc?|ya?ml|mdx?|txt|log|ini|env|lock|conf|cfg|sql|css|scss|html?|xml|svg|png|jpe?g|webp|gif|bmp|avif|exe)$/i;
+/** Known provider spellings; dotted names that look like filenames are left alone. */
+export function parseMcpTool(name: string): McpTool | null {
+  const explicit = /^mcp__([\w.-]+?)__([\w.-]+)$/i.exec(name) ?? /^([\w.-]+)\s+\/\s+([\w.-]+)$/.exec(name);
+  if (explicit) return { server: explicit[1], tool: explicit[2] };
+  const dotted = /^([\w-]+)\.([\w-]+)$/.exec(name);
+  if (!dotted || FILE_EXTENSION.test(dotted[2]) || /^(?:dockerfile|makefile|readme|license)$/i.test(dotted[1])) return null;
+  return { server: dotted[1], tool: dotted[2] };
+}
+const MCP_ICONS: [RegExp, string][] = [
+  [/^(github|gitlab|gitea|bitbucket)$/, "git-pr"], [/^(postgres(?:ql)?|sqlite|mysql|redis|supabase)$/, "database"],
+  [/^(aws|cloudflare|gcp|azure)$/, "cloud"], [/^(playwright|puppeteer|browser)$/, "globe"], [/^(filesystem|fs)$/, "folder"],
 ];
-export const shellIcon = (command: string) => {
-  const program = shellProgram(command);
-  return SHELL_ICONS.find(([re]) => re.test(program))?.[1] ?? "terminal";
-};
+const prettyMcp = (name: string) => humanize(name.replace(/[.-]/g, " "));
 
 /** "/home/me/code/a/b/c/file.ts" → "/home/me/code/…/file.ts" inside a one-line command. */
 export function elidePaths(text: string) {
@@ -93,30 +162,64 @@ const lineCount = (text: unknown) => {
   return t.split("\n").length - (t.endsWith("\n") ? 1 : 0);
 };
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
-function diffMeta(diff: string) {
-  if (!diff) return "";
+export function diffStats(diff: string) {
   let add = 0, del = 0;
   for (const line of diff.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++")) add++;
-    else if (line.startsWith("-") && !line.startsWith("---")) del++;
+    if (line.startsWith("+") && !line.startsWith("+++ ")) add++;
+    else if (line.startsWith("-") && !line.startsWith("--- ")) del++;
   }
-  return add || del ? `+${add} −${del}` : "";
+  return { add, del };
+}
+function diffMeta(diff: string) {
+  if (!diff) return "";
+  const { add, del } = diffStats(diff);
+  return add || del ? "+" + add + " −" + del : "";
+}
+
+function fileKind(name: string): "read" | "edit" | "write" | null {
+  if (/^(read|view|cat)/.test(name)) return "read";
+  if (/^(edit|patch|apply|multiedit|str_replace)/.test(name)) return "edit";
+  return name.startsWith("write") ? "write" : null;
+}
+/** Real file arguments, not a display summary or an input description. */
+export function fileTool(item: Item) {
+  const d = (item.detail ?? {}) as Item;
+  if (d.type === "read" || d.type === "write" || d.type === "edit")
+    return str(d.filePath) ? { kind: d.type as "read" | "write" | "edit", path: String(d.filePath) } : null;
+  if (d.type !== "unknown" && d.type !== undefined) return null;
+  const name = String(item.name ?? "");
+  if (parseMcpTool(name)) return null;
+  const kind = fileKind(name.toLowerCase()), input = d.input;
+  const path = str(input?.path) ?? str(input?.file_path) ?? str(input?.filePath);
+  return kind && path ? { kind, path } : null;
+}
+export const toolStatus = (item: Item) => String(item.status ?? "running");
+const TOOL_IMAGE = /\.(?:png|jpe?g|webp|gif|bmp|avif|svg)$/i;
+export function toolImagePath(item: Item): string | undefined {
+  const file = fileTool(item);
+  return file?.kind === "read" && TOOL_IMAGE.test(file.path) ? file.path : undefined;
 }
 
 /** A tool call as one line, as Paseo shows it: an icon that names the action, then the subject. */
 export function toolDisplay(item: Item, cwd?: string): ToolDisplay {
   const d = (item.detail ?? {}) as Item;
-  const input = (d.type === "unknown" && d.input && typeof d.input === "object" ? d.input : {}) as Item;
+  const input = ((d.type === "unknown" || !d.type) && d.input && typeof d.input === "object" ? d.input : {}) as Item;
   const path = (p: unknown) => stripCwd(String(p ?? ""), cwd);
   const name = String(item.name ?? "");
   const make = (kind: string, icon: string, verb: string, summary: string, showName = false, meta = ""): ToolDisplay =>
     ({ kind, icon, name: verb, summary, showName, meta });
   const shell = (command: string) => make("shell", shellIcon(command), "Run", elidePaths(command.split("\n")[0]));
+  const read = (file: unknown) => make("read", toolImagePath(item) ? "image" : "eye", "Read", path(file));
+  const mcp = d.type === "unknown" || d.type === "plain_text" || !d.type ? parseMcpTool(name) : null;
+  if (mcp) {
+    const icon = MCP_ICONS.find(([pattern]) => pattern.test(mcp.server.toLowerCase()))?.[1] ?? "plug";
+    return make("mcp", icon, prettyMcp(mcp.server), prettyMcp(mcp.tool), true);
+  }
   switch (d.type) {
     case "shell":
       return shell(String(d.command ?? ""));
     case "read":
-      return make("read", "eye", "Read", path(d.filePath));
+      return read(d.filePath);
     case "edit":
       return make("edit", "edit", "Edit", path(d.filePath), false, diffMeta(editDiff(item)));
     case "write":
@@ -139,9 +242,10 @@ export function toolDisplay(item: Item, cwd?: string): ToolDisplay {
   const file = str(input.path) ?? str(input.file_path) ?? str(input.filePath);
   const subject = str(input.command) ?? str(input.cmd) ?? file ?? str(input.pattern) ?? str(input.query) ?? str(input.url) ?? str(input.description) ?? "";
   if (/^(bash|shell|exec|run|terminal)/.test(lower)) return shell(subject);
-  if (/^(read|view|cat)/.test(lower)) return make("read", "eye", "Read", path(subject));
-  if (/^(edit|patch|apply|multiedit|str_replace)/.test(lower)) return make("edit", "edit", "Edit", path(subject), false, diffMeta(editDiff(item)));
-  if (lower.startsWith("write")) return make("write", "edit", "Write", path(subject), false, input.content ? plural(lineCount(input.content), "line") : "");
+  const kind = fileKind(lower);
+  if (kind === "read") return read(file ?? subject);
+  if (kind === "edit") return make("edit", "edit", "Edit", path(file ?? subject), false, diffMeta(editDiff(item)));
+  if (kind === "write") return make("write", "edit", "Write", path(file ?? subject), false, input.content ? plural(lineCount(input.content), "line") : "");
   if (/(grep|glob|find|search|ls)$/.test(lower)) return make("search", "search", "Search", subject);
   if (/fetch|browse|http/.test(lower)) return make("fetch", "globe", "Fetch", subject, true);
   if (lower === "thinking") return make("plain", "bulb", "Thinking", "", true);
@@ -379,6 +483,25 @@ function normalize(path: string) {
   }
   return prefix + out.join("/");
 }
+/** Literal tool file arguments (unlike Markdown links, ? and # can be in the name). */
+export function normalizeToolPath(path: string, cwd: string): string | null {
+  if (/^file:\/\//i.test(path)) {
+    try { path = decodeURIComponent(new URL(path).pathname); } catch { return null; }
+  } else if (!DRIVE.test(path) && /^[a-z][a-z\d+.-]*:/i.test(path)) return null;
+  if (/^~[\\/]/.test(path)) {
+    const home = homeOf(cwd);
+    if (!home) return path;
+    path = home + "/" + path.slice(2);
+  }
+  if (/^\/[a-z]:[\\/]/i.test(path) || isAbsolutePath(path)) return normalize(path);
+  if (cwd) return normalize(cwd + "/" + path);
+  const parts: string[] = [];
+  for (const part of path.split("/")) {
+    if (part === ".." && parts.length && parts.at(-1) !== "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return parts.join("/") || null;
+}
 /** The home directory a workspace path sits in (`/home/me`, `/Users/me`, `C:/Users/me`), if any. */
 function homeOf(workspace: string) {
   return workspace ? /^(\/home\/[^/]+|\/Users\/[^/]+|\/root|[A-Z]:\/Users\/[^/]+)(?=\/|$)/.exec(normalize(workspace))?.[1] ?? null : null;
@@ -479,15 +602,25 @@ function mapProse(markdown: string, fn: (text: string) => string) {
 
 const deepLink = (context: FileLinkContext, params: string) => mdHref(`/?session=${encodeURIComponent(context.session)}&${params}`);
 /** The Markdown link for a local target: open (file), reveal (directory) or copy (anything else). */
-function localLink(shown: string, found: { path: string } & Partial<LineRange>, context: FileLinkContext) {
-  const relative = isAbsolutePath(found.path) ? within(found.path, context.workspace) : null;
-  if (relative !== null && found.path.endsWith("/"))
-    return `[${shown}](${deepLink(context, `dir=${encodeURIComponent(relative || ".")}`)} ${mdTitle((relative || ".") + "/")})`;
-  if (relative) {
+function fileLinkDestination(found: { path: string } & Partial<LineRange>, context?: FileLinkContext) {
+  const relative = context?.session && isAbsolutePath(found.path) ? within(found.path, context.workspace) : null;
+  if (context && relative !== null && found.path.endsWith("/"))
+    return { href: deepLink(context, `dir=${encodeURIComponent(relative || ".")}`), title: (relative || ".") + "/" };
+  if (context && relative) {
     const lines = found.line ? formatLineRange({ line: found.line, end: found.end }) : "";
-    return `[${shown}](${deepLink(context, `file=${encodeURIComponent(relative)}${lines ? `&line=${lines}` : ""}`)} ${mdTitle(relative + (lines ? `:${lines}` : ""))})`;
+    return { href: deepLink(context, `file=${encodeURIComponent(relative)}${lines ? `&line=${lines}` : ""}`), title: relative + (lines ? `:${lines}` : "") };
   }
-  return `[${shown}](${COPY_PREFIX}${mdHref(encodeURIComponent(found.path))} ${mdTitle(COPY_TITLE)})`;
+  return { href: COPY_PREFIX + mdHref(encodeURIComponent(found.path)), title: COPY_TITLE };
+}
+function localLink(shown: string, found: { path: string } & Partial<LineRange>, context: FileLinkContext) {
+  const { href, title } = fileLinkDestination(found, context);
+  return `[${shown}](${href} ${mdTitle(title)})`;
+}
+
+/** Structured citations carry a literal file path and a separate optional line range. */
+export function fileReferenceHref(path: string, range?: LineRange, context?: FileLinkContext): string {
+  const full = normalizeToolPath(path, context?.cwd || context?.workspace || "") ?? path;
+  return fileLinkDestination({ path: /[\\/]$/.test(path) && !full.endsWith("/") ? full + "/" : full, ...range }, context).href;
 }
 const resolveIn = (context: FileLinkContext) => ({ cwd: context.cwd || context.workspace, home: homeOf(context.workspace || context.cwd) });
 

@@ -100,7 +100,9 @@ try {
     unread: host === "alpha",
     ...extra,
   });
-  const workspacesEvent = { type: "workspaces-snapshot", generation: "wgen-1", seq: 1, workspaces: [thread("alpha"), thread("beta")] };
+  const workspacesEvent = { type: "workspaces-snapshot", generation: "wgen-1", seq: 1, workspaces: [
+    thread("alpha", { branch: "board-feature", labels: ["Board Ready"], diffStat: { additions: 12, deletions: 3 } }), thread("beta"),
+  ] };
   // A second agent in beta's thread, to switch between.
   const helper = { ...summary("beta", []), key: "beta:helper", id: "helper", title: "beta helper", activityAt: 0, state: "done", unread: false };
   const hostsEvent = {
@@ -111,6 +113,8 @@ try {
     ],
   };
   const resumes = [];
+  let boardFixtures = [];
+  const boardReplies = [], boardStops = [];
   await page.route("**/api/stream**", async (route) => {
     const url = new URL(route.request().url());
     if (url.searchParams.get("generation") !== "gen-1")
@@ -127,6 +131,7 @@ try {
               { header: "Notes", question: "Any notes?" },
             ] } }]),
             helper,
+            ...boardFixtures,
           ],
         }),
       );
@@ -139,6 +144,13 @@ try {
         value: { ...summary("alpha", []), key: "alpha:new-1", id: "new-1", workspaceId: "w-new", title: "Brand new session", activityAt: 9 },
       });
     for (const a of archivedAgents) changes.push({ key: `${a.host}:${a.agentId}`, value: null });
+    if (boardFixtures.length) {
+      const seq = 100 + boardReplies.length;
+      if (Number(url.searchParams.get("since")) >= seq) return route.fulfill(sse(hostsEvent));
+      for (const a of boardFixtures) changes.push({ key: a.key, value: boardReplies.some(({ agentId }) => agentId === a.id)
+        ? { ...a, state: "done", attention: false, pendingPermissions: [] } : a });
+      return route.fulfill(sse(hostsEvent, { type: "changes", generation: "gen-1", seq, changes }));
+    }
     return route.fulfill(
       changes.length
         ? sse(hostsEvent, { type: "changes", generation: "gen-1", seq: 2 + changes.length, changes })
@@ -302,8 +314,14 @@ try {
       return route.fulfill({ status: messageFailure ? 502 : 200, json: messageFailure ? { error: "Delivery outcome unknown" } : { status: "acknowledged" } });
     }
     if (p.includes("/permissions/")) {
-      permissions.push({ host, ...route.request().postDataJSON() });
+      const agentId = p.split("/")[5], body = route.request().postDataJSON();
+      if (agentId.startsWith("board-")) boardReplies.push({ host, agentId, permissionId: decodeURIComponent(p.split("/").at(-1)), ...body });
+      else permissions.push({ host, ...body });
       return route.fulfill({ json: { status: "acknowledged" } });
+    }
+    if (p.endsWith("/stop") && p.split("/")[5] === "board-run") {
+      boardStops.push(host);
+      return route.fulfill({ json: { ok: true } });
     }
     return route.continue();
   });
@@ -832,10 +850,186 @@ try {
   await page.getByText("8% left").waitFor();
   await page.getByRole("button", { name: "Close" }).last().click();
 
-  // Kanban: live agent lanes by default.
-  await page.getByRole("button", { name: "Kanban", exact: true }).click();
+  // Kanban: live agent lanes by default. Opening the board doesn't load any histories.
+  const streamCountBeforeBoard = timelineOpens.length, latestCountBeforeBoard = latestOpens.length;
+  const kanban = page.getByRole("button", { name: "Kanban", exact: true });
+  await kanban.click();
   await page.locator(".lane-review .task-card", { hasText: "alpha conversation" }).waitFor();
   assert.equal(await page.locator(".lane-needs_input .task-card").count(), 0);
+  assert.equal(latestOpens.length, latestCountBeforeBoard);
+  assert.equal(timelineOpens.length, streamCountBeforeBoard);
+
+  // Track the board's 1-second clock independently of the app's longer periodic work.
+  await page.evaluate(() => {
+    const start = window.setInterval, stop = window.clearInterval;
+    window.boardClocks = new Set();
+    window.setInterval = (fn, delay, ...args) => {
+      const id = start(fn, delay, ...args);
+      if (delay === 1000) window.boardClocks.add(id);
+      return id;
+    };
+    window.clearInterval = (id) => { window.boardClocks.delete(id); stop(id); };
+  });
+  const activeClocks = () => page.evaluate(() => window.boardClocks.size);
+  assert.equal(await activeClocks(), 0);
+  const boardAgent = (host, id, title, patch, pending = []) => ({
+    ...summary(host, pending), key: `${host}:board-${id}`, id: `board-${id}`, title,
+    activityAt: Date.now(), unread: false, ...patch,
+  });
+  boardFixtures = [
+    boardAgent("alpha", "allow", "Board allow", {}, [{ id: "p/allow", kind: "tool", name: "Bash", title: "Run unit tests" }]),
+    boardAgent("beta", "deny", "Board deny", { provider: "claude" }, [{ id: "p-deny", kind: "tool", name: "Write", title: "Write notes" }]),
+    boardAgent("beta", "question", "Board question", {}, [{ id: "p-question", kind: "question", name: "request_user_input", title: "Choose an option", input: {
+      questions: [{ header: "Scope", question: "Choose scope", options: [{ label: "Small" }, { label: "Large" }] }],
+    } }]),
+    boardAgent("alpha", "run", "Board runner", { state: "running", status: "running", turnStartedAt: Date.now() - 84_000, parentAgentId: "shared-id", contextUsed: 950_000 }),
+    boardAgent("alpha", "settled", "Board settled child", { state: "done", parentAgentId: "shared-id", activityAt: 1 }),
+  ];
+  const previewRequests = [];
+  let holdPreview = false;
+  let releasePreview;
+  await page.route("**/api/hosts/*/agents/board-*/timeline/latest", async (route) => {
+    const id = new URL(route.request().url()).pathname.split("/")[5];
+    previewRequests.push(id);
+    assert.equal(route.request().method(), "GET");
+    if (id === "board-settled" && holdPreview) await new Promise(resolve => { releasePreview = resolve; });
+    await route.fulfill({ json: {
+      type: "reset", epoch: id, hasOlder: false, startCursor: null,
+      rows: [{ item: { type: "user_message", text: "Please check the board" } },
+        { item: { type: "assistant_message", text: "Earlier answer" } },
+        { item: { type: "assistant_message", text: "**Preview ready**\n\n" + "Long reply. ".repeat(60) } }],
+    } }).catch(error => { if (id !== "board-settled") throw error; });
+  });
+  await resync();
+  const boardUI = page.locator(".board-view");
+  const boardCard = (title) => boardUI.getByRole("article", { name: title, exact: true });
+  const runner = boardCard("Board runner"), alphaBoardCard = boardCard("alpha conversation");
+  await runner.waitFor();
+  await expect(runner.getByRole("img", { name: "Context: 950000 / 1000000 (95%)" })).toHaveClass(/is-danger/);
+  await expect(runner.getByText("Board Ready", { exact: true })).toBeVisible();
+  await expect(runner.locator(".board-diff")).toHaveText("+12−3");
+  await expect.poll(activeClocks).toBe(1);
+  const elapsed = await runner.locator(".board-elapsed").textContent();
+  await expect(runner.locator(".board-elapsed")).not.toHaveText(elapsed);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  assert.equal(await activeClocks(), 0, "no elapsed clock in a hidden tab");
+  await page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event("visibilitychange")); });
+  await expect.poll(activeClocks).toBe(1);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(boardUI.getByRole("tab", { name: "Needs you (3)" })).toHaveAttribute("aria-selected", "true");
+  await expect(boardUI.locator(".lane")).toHaveCount(1);
+  assert.equal(await activeClocks(), 0, "no elapsed clock for an inactive mobile lane");
+  await boardUI.getByRole("tab", { name: "Running (1)" }).click();
+  await expect(runner).toBeVisible();
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.equal(await boardUI.evaluate(el => el.scrollWidth > el.clientWidth + 1), false, `board fits ${width}px`);
+    assert.ok(await boardUI.getByRole("tab", { name: "Running (1)" }).evaluate(el => el.getBoundingClientRect().height) >= 44);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(boardUI.locator(".lane")).toHaveCount(4);
+
+  await page.keyboard.press("/");
+  const boardSearch = boardUI.getByRole("searchbox", { name: "Search agents" });
+  await expect(boardSearch).toBeFocused();
+  await boardSearch.fill("BOARD-FEATURE");
+  await expect(runner).toBeVisible();
+  await expect(boardCard("Board deny")).toHaveCount(0);
+  await expect(boardUI.getByText(/\d+ hidden by filters/)).toBeVisible();
+  await expect(boardUI.locator(".lane-needs_input").getByText("2 hidden", { exact: true })).toBeVisible();
+  await boardUI.getByRole("button", { name: "Clear filters" }).click();
+  await boardUI.getByLabel("Host", { exact: true }).selectOption("beta");
+  await expect(runner).toHaveCount(0);
+  await expect(boardCard("Board deny")).toBeVisible();
+  await boardUI.getByRole("button", { name: "Clear filters" }).click();
+  await boardUI.getByLabel("Label", { exact: true }).selectOption("Board Ready");
+  await expect(runner).toBeVisible();
+  await expect(boardCard("Board deny")).toHaveCount(0);
+  await boardUI.getByRole("button", { name: "Clear filters" }).click();
+  await boardUI.getByLabel("Provider", { exact: true }).selectOption("claude");
+  await expect(boardCard("Board deny")).toBeVisible();
+  await expect(runner).toHaveCount(0);
+  assert.equal(await activeClocks(), 0);
+  await page.keyboard.press("Escape");
+  await boardUI.getByLabel("Done window").selectOption("24h");
+  await expect(boardCard("Board settled child")).toHaveCount(0);
+  await boardUI.getByRole("button", { name: "Clear filters" }).click();
+  await boardUI.getByLabel("Nest settled subagents").check();
+  await expect(boardCard("Board settled child")).toHaveCount(0);
+  await expect(runner).toBeVisible();
+  await alphaBoardCard.getByText("2 subagents", { exact: true }).click();
+  await expect(alphaBoardCard.getByRole("button", { name: "Board settled child" })).toBeVisible();
+  assert.equal(previewRequests.length, 0, "filters, nesting and expansion don't fetch previews");
+
+  await boardCard("Board allow").getByRole("button", { name: "Allow", exact: true }).click();
+  await boardCard("Board deny").getByRole("button", { name: "Deny", exact: true }).click();
+  assert.deepEqual(boardReplies, [
+    { host: "alpha", agentId: "board-allow", permissionId: "p/allow", behavior: "allow" },
+    { host: "beta", agentId: "board-deny", permissionId: "p-deny", behavior: "deny" },
+  ]);
+  assert.equal(previewRequests.length, 0, "card permission actions don't open previews");
+  await resync();
+  await expect(boardUI.locator(".lane-needs_input .task-card")).toHaveCount(1);
+  const drawer = page.locator(".board-detail");
+  await boardCard("Board question").getByRole("button", { name: "Answer", exact: true }).click();
+  await expect(drawer.getByRole("heading", { name: "Board question" })).toBeVisible();
+  await expect(drawer.getByText("First prompt", { exact: true })).toBeVisible();
+  await expect(drawer.locator(".markdown strong")).toHaveText("Preview ready");
+  await drawer.getByRole("button", { name: "Show full text" }).click();
+  await expect(drawer.getByRole("button", { name: "Show less" })).toBeVisible();
+  await drawer.getByLabel("Small", { exact: true }).check();
+  await drawer.getByRole("button", { name: "Allow / submit" }).click();
+  assert.deepEqual(boardReplies.at(-1), { host: "beta", agentId: "board-question", permissionId: "p-question", behavior: "allow", updatedInput: { answers: { Scope: "Small" } } });
+
+  // Select a nested child whose preview is still loading, then move to a different card.
+  holdPreview = true;
+  await alphaBoardCard.getByRole("button", { name: "Board settled child" }).click();
+  await expect.poll(() => !!releasePreview).toBe(true);
+  const aborted = page.waitForEvent("requestfailed", { predicate: request => request.url().includes("/board-settled/timeline/latest") });
+  await runner.click();
+  await aborted;
+  releasePreview();
+  await expect(drawer.getByRole("heading", { name: "Board runner" })).toBeVisible();
+  await expect(drawer.locator(".markdown strong")).toHaveText("Preview ready");
+  await page.keyboard.press("ArrowRight");
+  await expect(drawer.getByRole("heading", { name: "Brand new session" })).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(drawer.getByRole("heading", { name: "alpha conversation" })).toBeVisible();
+  await page.keyboard.press("h");
+  await expect(drawer.getByRole("heading", { name: "Board runner" })).toBeVisible();
+  assert.equal(previewRequests.filter(id => id === "board-run").length, 1, "reselecting a card in the same drawer uses the preview cache");
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await runner.getByRole("button", { name: "Stop", exact: true }).click();
+  const confirmStop = page.getByRole("alertdialog", { name: /Stop.*Board runner/ });
+  await confirmStop.getByRole("button", { name: "Cancel" }).click();
+  assert.deepEqual(boardStops, []);
+  await runner.getByRole("button", { name: "Stop", exact: true }).click();
+  await confirmStop.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect.poll(() => boardStops.length).toBe(1);
+
+  await page.setViewportSize({ width: 320, height: 844 });
+  await boardUI.getByRole("tab", { name: "Running (1)" }).click();
+  await runner.click();
+  const mobileDrawer = page.getByRole("dialog", { name: "Board runner" });
+  await expect(mobileDrawer).toBeVisible();
+  assert.equal(await mobileDrawer.evaluate(el => el.scrollWidth > el.clientWidth + 1), false);
+  assert.equal(await activeClocks(), 0, "a modal sheet covers the running card");
+  await page.mouse.click(5, 5);
+  await expect(mobileDrawer).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(alphaBoardCard).toBeVisible();
+  await alphaBoardCard.click();
+  await expect(drawer.getByRole("heading", { name: "alpha conversation" })).toBeVisible();
+  assert.equal(timelineOpens.length, streamCountBeforeBoard, "board previews never open timeline streams");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".timeline").getByText("Hello from alpha", { exact: true })).toBeVisible();
+  assert.equal(await activeClocks(), 0, "unmounting the board clears its elapsed clock");
+  await kanban.click();
   await page.getByRole("radio", { name: "Plan", exact: true }).click();
   await page.getByPlaceholder("New task").fill("Validate two hosts");
   await page.getByRole("button", { name: "Add task", exact: true }).click();

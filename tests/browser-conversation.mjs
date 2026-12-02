@@ -29,9 +29,57 @@ const row = (seq) => ({
     : seq % 2
     ? { type: "user_message", text: `question ${seq}`, messageId: `msg-${seq}`, ...(seq === TOTAL - 1 ? { imageUrls: ["/fixture-image.png"] } : {}) }
     : { type: "assistant_message", text: seq === TOTAL
-      ? "Final answer\n\n```ts\nconst answer: number = 42; // the answer\n```\n\n![Agent diagram](/code/app/docs/diagram.png) ![Flow](docs/flow.svg) ![Lost](/tmp/lost.png)\n\nSee [the report](/code/app/docs/report.md), [the handler](src/server.ts#L120-L122), [the report source](docs/report.md:3), [the docs folder](docs/) and [the spec](/tmp/spec.md)."
+      ? "Final answer\n\n```ts\nconst answer: number = 42; // the answer\n```\n\n![Agent diagram](/code/app/docs/diagram.png) ![Flow](docs/flow.svg) ![Lost](/tmp/lost.png)\n\nSee [the report](/code/app/docs/report.md), [the handler](src/server.ts#L120-L122), [the report source](docs/report.md:3), [the docs folder](docs/) and [the spec](/tmp/spec.md).\n\n| Name | Value |\n| --- | --- |\n| Alpha | `x` |\n| Beta | y |\n| Gamma | z |"
       : `answer ${seq}\n\nA second paragraph so that rows have some height.` },
 });
+const waveRow = (seq, item, turnId = "wave-first") => ({ ...row(seq), item, turnId });
+const waveShell = (label, seqEnd = 8) => ({
+  ...waveRow(8, { type: "tool_call", name: "shell", callId: "wave-shell", status: "running",
+    detail: { type: "shell", command: "npm test", output: `${"log line\n".repeat(150)}${label}` } }, "wave-second"),
+  seqEnd,
+});
+const waveRows = [
+  waveRow(1, { type: "user_message", text: "Wave three fixture" }),
+  waveRow(2, { type: "reasoning", text: `**Check output**\n\n${"Think ".repeat(230)}END_OF_SECTION\n\n## Confirm layout\nSecond topic.` }),
+  waveRow(3, { type: "todo", phaseName: "Verify rollout", items: [
+    { id: "a", text: "Build", completed: true }, { id: "b", text: "Release", status: "pending", blockerReason: "Awaiting review" },
+  ] }),
+  waveRow(4, { type: "tool_call", name: "Read", callId: "wave-read", status: "completed", detail: { type: "read", filePath: "docs/wave.png" } }),
+  waveRow(5, { type: "tool_call", name: "Edit", callId: "wave-edit1", status: "failed",
+    detail: { type: "edit", filePath: "/code/app/src/wave.ts", oldString: "zero", newString: "first" }, error: "fixture edit failed" }),
+  waveRow(6, { type: "tool_call", name: "Edit", callId: "wave-edit2", status: "completed",
+    detail: { type: "edit", filePath: "src/./wave.ts", oldString: "first", newString: "second\nthird" } }),
+  waveRow(7, { type: "user_message", text: "Start checks" }, "wave-second"),
+  waveShell("initial log tail"),
+];
+const extensionRows = [
+  waveRow(1, { type: "user_message", text: "Wave four fixture" }),
+  waveRow(2, { type: "assistant_message", text: [
+    "Before the notices.",
+    '<paseo-system kind="agent-message" source-agent-title="Worker">',
+    '<title>Review ready</title>',
+    'The **review is complete**.',
+    '</paseo-system>',
+    "",
+    ':::writing{variant="email" title="Project update"}',
+    'Hello, this is the project update.',
+    '---tone Short',
+    '你好 Team',
+    ':::',
+    "",
+    ':::followups',
+    ':followup{label="Check rollout" prompt="Verify the rollout checklist."}',
+    ':::',
+    "",
+    'Review :codex-file-citation{path="src/server.ts" line="7"} and [local report](docs/report.md) or [the example website](https://example.org/preview).',
+    "",
+    '```markdown',
+    '# Preview heading',
+    '',
+    '**Bold draft**',
+    '```',
+  ].join("\n") }),
+];
 const sse = (...events) => ({
   status: 200,
   headers: { "content-type": "text/event-stream" },
@@ -45,8 +93,16 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
 
   let status = "running", seq = 1, diffFailure = false, provider = "claude", rejectNextSend = false, timelineDelay = 0, serverVersion = null;
+  let waveFixture = false, extensionFixture = false;
+  const waveOps = [];
+  const previewRequests = [];
+  await page.route("**/api/link-preview?**", (route) => {
+    previewRequests.push(route.request().url());
+    return route.fulfill({ json: { title: "Docs <example>" } });
+  });
   const queue = [];
   const messages = [], pages = [], rewinds = [], fileReads = [];
   const agent = () => ({
@@ -72,6 +128,8 @@ try {
     // The latest rows: through a plain request first (the page opens with it), and from the
     // stream when the browser does not hold them.
     const latest = () => {
+      if (extensionFixture) return { type: "reset", epoch: "extension", hasOlder: false, startCursor: null, rows: extensionRows, seq: 2 };
+      if (waveFixture) return { type: "reset", epoch: "wave", hasOlder: false, startCursor: null, rows: waveRows, seq: 8 };
       const rows = [];
       for (let s = TOTAL - LIVE + 1; s <= TOTAL; s++) rows.push(row(s));
       return { type: "reset", epoch: "e1", hasOlder: true, startCursor: { epoch: "e1", seq: TOTAL - LIVE + 1 }, rows, seq: TOTAL };
@@ -82,6 +140,7 @@ try {
     }
     if (p.endsWith("/timeline/stream")) {
       if (timelineDelay) await new Promise((r) => setTimeout(r, timelineDelay));
+      if (waveFixture) return route.fulfill(sse({ type: "ops", ops: waveOps.splice(0) }));
       return route.fulfill(sse({ type: "ops", ops: [latest()] }));
     }
     if (p.endsWith("/timeline/prompts")) {
@@ -123,6 +182,10 @@ try {
       const entries = dir === "." ? [{ name: "docs", path: "docs", kind: "directory", size: 0 }, { name: "src", path: "src", kind: "directory", size: 0 }]
         : dir === "docs" ? [{ name: "report.md", path: "docs/report.md", kind: "file", size: 9 }] : [];
       return route.fulfill({ json: { path: dir, entries } });
+    }
+    if (p.endsWith("/fs/stat")) {
+      previewRequests.push(route.request().url());
+      return route.fulfill({ json: { exists: true, isDirectory: false, size: 2048 } });
     }
     if (p.endsWith("/fs/read")) {
       fileReads.push(url.searchParams.get("path"));
@@ -209,6 +272,103 @@ try {
     "keywords are colored",
   );
 
+  const draft = page.locator(".composer textarea");
+  const selectText = async (locator) => {
+    await locator.scrollIntoViewIfNeeded();
+    await locator.evaluate(async (el) => {
+      // Let the scroll event from bringing the text into view finish before setting a selection.
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const selection = getSelection(), range = document.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+  };
+  const selectionActions = page.getByRole("group", { name: "Selected text actions" });
+  await draft.fill("Existing draft");
+  await selectText(code.locator("code"));
+  await selectionActions.getByRole("button", { name: "Copy", exact: true }).click();
+  await selectionActions.getByRole("button", { name: "✓ Copied", exact: true }).waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^const answer: number = 42;/);
+  await selectionActions.getByRole("button", { name: "Add to chat" }).click();
+  assert.match(await draft.inputValue(), /^Existing draft\n\n```ts\nconst answer: number = 42;.*\n```$/);
+  assert.ok(await draft.evaluate((el) => document.activeElement === el));
+  await selectionActions.waitFor({ state: "hidden" });
+  await draft.fill("");
+  await selectText(code.locator("code"));
+  await selectionActions.waitFor();
+  await page.keyboard.press("Escape");
+  await selectionActions.waitFor({ state: "hidden" });
+
+  const table = page.locator(".row-assistant .table-wrap");
+  const tools = table.getByRole("group", { name: "Table actions" });
+  await tools.getByRole("button", { name: "Copy MD", exact: true }).click();
+  const fullTable = "| Name | Value |\n| --- | --- |\n| Alpha | `x` |\n| Beta | y |\n| Gamma | z |";
+  const clipboardText = () => page.evaluate(() => navigator.clipboard.readText());
+  await tools.getByRole("button", { name: "Copied" }).waitFor();
+  assert.equal(await clipboardText(), fullTable);
+  await tools.getByRole("button", { name: "More table actions" }).click();
+  const pngClipboardSize = async () => {
+    await tools.getByRole("button", { name: "Copy PNG" }).click();
+    await tools.locator(".table-extra-actions").getByRole("button", { name: "Copied" }).waitFor();
+    return page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      const image = await createImageBitmap(await item.getType("image/png"));
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(image, 0, 0);
+      const result = { width: image.width, height: image.height, paddingAlpha: ctx.getImageData(0, 0, 1, 1).data[3] };
+      image.close();
+      return result;
+    });
+  };
+  await table.locator("table").evaluate((el) => {
+    el.style.border = "2px solid";
+    for (const row of el.rows) row.style.height = "48.375px";
+  });
+  const fullPng = await pngClipboardSize();
+  assert.equal(fullPng.paddingAlpha, 0, "PNG padding is transparent");
+  const alpha = table.getByRole("cell", { name: "Alpha" });
+  const betaValue = table.getByRole("cell", { name: "y", exact: true });
+  await alpha.click();
+  await tools.getByRole("button", { name: "Copy selected" }).click();
+  await tools.getByRole("button", { name: "Copied" }).waitFor();
+  assert.equal(await clipboardText(), "Alpha");
+  await table.getByText("Alpha", { exact: true }).dblclick();
+  await selectionActions.waitFor();
+  assert.equal(await page.evaluate(() => getSelection().toString()), "Alpha", "double-click retains native text selection");
+  await page.keyboard.press("Escape");
+  assert.equal(await table.locator(".table-cell-selected").count(), 0);
+  await table.scrollIntoViewIfNeeded();
+  const a = await alpha.boundingBox(), b = await betaValue.boundingBox();
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await table.locator(".table-cell-selected").count(), 4);
+  const selectedPng = await pngClipboardSize();
+  assert.equal(selectedPng.width, fullPng.width);
+  assert.ok(selectedPng.height < fullPng.height, "selected rows export a shorter PNG");
+  const expectedPngHeight = await table.locator("table").evaluate((el) => {
+    const style = getComputedStyle(el);
+    const rows = [...el.rows].slice(0, 3); // Header, Alpha and Beta.
+    const height = rows.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0);
+    return Math.floor((Math.ceil(height + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)) + 40) * Math.max(2, devicePixelRatio));
+  });
+  assert.equal(selectedPng.height, expectedPngHeight, "selected PNG rounds only after summing retained row heights and borders");
+  await tools.getByRole("button", { name: "Add to chat" }).click();
+  assert.equal(await draft.inputValue(), fullTable.replace("\n| Gamma | z |", ""));
+  assert.equal(await table.locator(".table-cell-selected").count(), 0);
+  await alpha.click({ modifiers: ["ControlOrMeta"] });
+  await betaValue.click({ modifiers: ["ControlOrMeta"] });
+  assert.equal(await table.locator(".table-cell-selected").count(), 4);
+  await alpha.click({ modifiers: ["ControlOrMeta"] });
+  assert.equal(await table.locator(".table-cell-selected").count(), 2);
+  await draft.click();
+  assert.equal(await table.locator(".table-cell-selected").count(), 0);
+  await draft.fill("");
+
   const agentImage = page.locator('.prose img[alt="Agent diagram"]');
   await agentImage.waitFor();
   await agentImage.evaluate(img => img.decode());
@@ -220,8 +380,11 @@ try {
   // the same deep link), paths outside the workspace are copied instead.
   const reportLink = page.locator(".prose a", { hasText: /^the report$/ });
   assert.equal(await reportLink.getAttribute("href"), "/?session=alpha%3Aa1&file=docs%2Freport.md");
-  await reportLink.click();
+  await selectText(code.locator("code"));
+  await selectionActions.waitFor();
+  await reportLink.evaluate((el) => el.click()); // Switch panes without a pointerdown hiding the bar first.
   await page.locator(".file-view .file-bar-path", { hasText: "docs/report.md" }).waitFor();
+  assert.equal(await page.locator(".selection-actions").count(), 0);
   assert.deepEqual(fileReads, ["docs/report.md"]);
   // Relative links in an open Markdown file resolve against its own directory.
   const notesLink = page.locator(".file-markdown a", { hasText: "the notes" });
@@ -284,43 +447,98 @@ try {
   await attachedImage.scrollIntoViewIfNeeded();
   await page.waitForFunction(() => document.querySelector(".user-images img")?.naturalWidth > 0);
   await attachedImage.click();
-  await page.getByRole("dialog", { name: "Image", exact: true }).waitFor();
+  const attachedPreview = page.getByRole("dialog", { name: "Image", exact: true });
+  await attachedPreview.waitFor();
+  for (const [name, presses, limit] of [["Zoom in", 10, "800%"], ["Zoom out", 7, "25%"]]) {
+    await page.keyboard.press("0");
+    const button = attachedPreview.getByRole("button", { name });
+    await button.focus();
+    for (let i = 0; i < presses; i++) await page.keyboard.press("Enter");
+    assert.equal(await attachedPreview.locator("output").textContent(), limit);
+    assert.ok(await button.isDisabled(), `${name} is unavailable at the zoom limit`);
+    assert.ok(await button.evaluate((el) => el === document.activeElement), `${name} keeps focus at the zoom limit`);
+    await page.keyboard.press("n");
+    assert.equal(await page.locator("section.new-session").count(), 0, "zoom bounds do not leak background shortcuts");
+    await page.keyboard.press("Tab");
+    assert.ok(await attachedPreview.evaluate((el) => el.contains(document.activeElement)), "Tab stays inside the dialog at the zoom limit");
+  }
   await page.keyboard.press("Escape");
 
-  // Square and tall previews must scroll to both ends, with a reachable close button.
-  for (const [width,height,shape] of [[1280,720,'square'],[390,844,'tall'],[844,390,'square'],[390,844,'wide']]) {
-    await page.setViewportSize({width,height});
-    await attachedImage.evaluate(async (img, shape) => { img.src = '/fixture-image.png?shape=' + shape; await img.decode(); },shape);
+  // Square, tall and wide previews fit the stage before zoom on desktop and both mobile orientations.
+  for (const [width, height, shape, dimensions] of [[1280, 720, "square", "1600 × 1600"], [390, 844, "tall", "600 × 2400"], [844, 390, "square", "1600 × 1600"], [390, 844, "wide", "2400 × 400"]]) {
+    await page.setViewportSize({ width, height });
+    await attachedImage.evaluate(async (img, shape) => { img.src = '/fixture-image.png?shape=' + shape; await img.decode(); }, shape);
     await attachedImage.click();
-    const preview = page.getByRole('dialog',{name:'Image',exact:true});
-    await preview.locator('img').evaluate(img => img.decode());
-    const before = await preview.evaluate(el => ({height:el.clientHeight,scrollHeight:el.scrollHeight,top:el.querySelector('img').getBoundingClientRect().top}));
-    assert.ok(before.top >= 0,'the top is reachable without negative scrolling');
-    if (shape !== 'wide') {
-      assert.ok(before.scrollHeight > before.height,'large images have a real scroll range');
-      await page.mouse.move(width / 2, height / 2);
-      await page.mouse.wheel(0, 250);
-      await page.waitForFunction(() => document.querySelector('.lightbox').scrollTop > 0);
-      await preview.focus();
-      await page.keyboard.press('Home');
-      await page.waitForFunction(() => document.querySelector('.lightbox').scrollTop === 0);
-      await page.keyboard.press('End');
-      await page.waitForFunction(() => { const el=document.querySelector('.lightbox'); return el.scrollTop + el.clientHeight >= el.scrollHeight - 2; });
-      const bottom = await preview.locator('img').evaluate(el => el.getBoundingClientRect().bottom);
-      assert.ok(bottom <= height,'image bottom is reachable');
-    }
-    const point = await preview.locator('img').evaluate(el => { const r=el.getBoundingClientRect(); return {x:r.left+r.width/2,y:(Math.max(r.top,0)+Math.min(r.bottom,innerHeight))/2}; });
-    await page.mouse.click(point.x,point.y);
-    assert.equal(await preview.count(),1,'clicking the image does not dismiss the preview');
-    const close = preview.getByRole('button',{name:'Close image'});
+    const preview = page.getByRole("dialog", { name: "Image", exact: true });
+    const image = preview.locator("img");
+    await preview.getByText(dimensions, { exact: true }).waitFor();
+    const before = await image.boundingBox();
+    assert.ok(before.x >= 0 && before.y >= 0 && before.x + before.width <= width && before.y + before.height <= height, "fit makes every edge reachable");
+    const center = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+    const zoom = () => page.locator(".lightbox output").evaluate((el) => parseInt(el.textContent, 10));
+    await page.mouse.move(center.x, center.y);
+    await page.mouse.wheel(0, -250);
+    await page.waitForFunction(() => parseInt(document.querySelector('.lightbox output').textContent, 10) > 100);
+    const zoomed = await zoom();
+    await page.mouse.wheel(0, 125);
+    await page.waitForFunction((zoomed) => parseInt(document.querySelector('.lightbox output').textContent, 10) < zoomed, zoomed);
+    await page.mouse.dblclick(center.x, center.y);
+    assert.equal(await zoom(), 100);
+    await page.keyboard.press("+");
+    assert.equal(await zoom(), 125);
+    await page.keyboard.press("0");
+    assert.equal(await zoom(), 100);
+    await preview.getByRole("button", { name: "Zoom in" }).click();
+    await preview.getByRole("button", { name: "Reset zoom" }).click();
+    assert.equal(await zoom(), 100);
+    await page.mouse.click(center.x, center.y);
+    assert.equal(await preview.count(), 1, "clicking the image does not dismiss the preview");
+    const close = preview.getByRole("button", { name: "Close image" });
     const box = await close.boundingBox();
-    assert.ok(box.y >= 0 && box.y + box.height <= height,'close stays on screen');
-    await page.keyboard.press('n');
-    assert.equal(await page.locator('section.new-session').count(),0,'preview does not trigger background shortcuts');
-    await page.keyboard.press('Tab');
-    assert.equal(await close.evaluate(el => document.activeElement === el),true);
-    await close.click();
-    assert.equal(await preview.count(),0);
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height, "close stays on screen");
+    await page.keyboard.press("n");
+    assert.equal(await page.locator("section.new-session").count(), 0, "preview does not trigger background shortcuts");
+    await preview.getByRole("button", { name: "Next image" }).focus();
+    await page.keyboard.press("Tab");
+    assert.ok(await preview.getByRole("button", { name: "Zoom out" }).evaluate((el) => document.activeElement === el), "Tab wraps within the dialog");
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await preview.getByRole("button", { name: "Next image" }).evaluate((el) => document.activeElement === el));
+    await preview.getByText("1 / 3", { exact: true }).waitFor();
+    await page.keyboard.press("+");
+    await page.keyboard.press("ArrowRight");
+    await preview.getByText("2 / 3", { exact: true }).waitFor();
+    assert.equal(await image.getAttribute("alt"), "Agent diagram");
+    assert.equal(await zoom(), 100, "gallery navigation resets zoom");
+    await preview.getByRole("button", { name: "Previous image" }).click();
+    await preview.getByText("1 / 3", { exact: true }).waitFor();
+    if (shape === "tall") {
+      const cdp = await page.context().newCDPSession(page);
+      let timestamp = Date.now() / 1000;
+      const touch = (type, ...points) => cdp.send("Input.dispatchTouchEvent", {
+        type, timestamp: timestamp += 0.05,
+        touchPoints: points.map(([dx, dy], id) => ({ x: center.x + dx, y: center.y + dy, id })),
+      });
+      await touch("touchStart", [-15, 0], [15, 0]);
+      await touch("touchMove", [-45, 0], [45, 0]);
+      await touch("touchEnd");
+      assert.ok(await zoom() > 100, "two fingers pinch to zoom");
+      const beforePan = await image.boundingBox();
+      await touch("touchStart", [0, 0]);
+      await touch("touchMove", [0, 70]);
+      await touch("touchEnd");
+      assert.ok((await image.boundingBox()).y > beforePan.y, "one finger pans when zoomed");
+      await touch("touchStart", [0, 0]);
+      await touch("touchEnd");
+      await touch("touchStart", [0, 0]);
+      await touch("touchEnd");
+      assert.equal(await zoom(), 100, "double-tap returns to fit");
+      await touch("touchStart", [0, 0]);
+      await touch("touchMove", [0, 150]);
+      await touch("touchEnd");
+      await cdp.detach();
+    } else if (shape === "wide") await page.keyboard.press("Escape");
+    else await close.click();
+    await preview.waitFor({ state: "hidden" });
   }
   await page.setViewportSize({width:1280,height:900});
 
@@ -630,8 +848,224 @@ try {
   await page.locator('.tree-row[data-path="docs/report.md"]').click();
   await page.locator(".file-view .file-bar-path", { hasText: "docs/report.md" }).waitFor();
   assert.equal(new URL(page.url()).search, "");
+  // Wave 3 fixture is isolated so history coverage still checks all 400 unmerged rows.
+  waveFixture = true;
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.evaluate(() => {
+    const prefs = JSON.parse(localStorage.getItem("litepaseo-prefs-v1") ?? "{}");
+    localStorage.setItem("litepaseo-prefs-v1", JSON.stringify({ ...prefs, autoExpandFailedTools: true, touchOpenBlockDetails: true }));
+  });
+  const waveRequests = [];
+  page.on("request", (request) => waveRequests.push(request.url()));
+  await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
+  const group = page.locator('.row-tool[data-seq-start="5"]');
+  await group.locator(".line-count", { hasText: "×2" }).waitFor();
+  await group.locator(".line-meta", { hasText: "+3 −2" }).waitFor();
+  assert.equal(await page.locator('.row-tool[data-seq-start="6"]').count(), 0);
+  assert.ok(await group.evaluate((el) => el.classList.contains("is-failed") && el.open), "group failure auto-opens");
+  await group.locator(".tool-error", { hasText: "fixture edit failed" }).waitFor();
+  await group.getByRole("button", { name: "Next step" }).click();
+  await group.locator(".tool-diff", { hasText: "+third" }).waitFor();
+  assert.equal(await group.evaluate((el) => el.nextElementSibling.classList.contains("turn-footer")), true);
+  await group.locator("summary .line-text").click();
+  await group.locator(".tool-body").waitFor({ state: "detached" });
+
+  const structured = page.locator('.row-reasoning[data-seq-start="2"]');
+  await structured.locator("summary .line-text").click();
+  await structured.locator(".reasoning-title", { hasText: "Confirm layout" }).waitFor();
+  assert.ok(!(await structured.locator(".reasoning-text").textContent()).includes("END_OF_SECTION"));
+  await structured.getByRole("button", { name: "Show more" }).click();
+  await structured.getByText("END_OF_SECTION", { exact: false }).waitFor();
+  await structured.locator("summary .line-text").click();
+  await structured.locator(".reasoning-text").waitFor({ state: "detached" });
+
+  const readImage = page.locator('.row-tool[data-seq-start="4"]');
+  assert.equal(await readImage.locator("img").count(), 0);
+  assert.ok(!waveRequests.some((url) => url.includes("wave.png")), "collapsed Read has no image request");
+  assert.ok(!waveRequests.some((url) => /BlockDetailsPanel-.*\.js$/.test(url)), "panel chunk loads on demand");
+  await group.getByRole("button", { name: "Open in details" }).click();
+  const panel = page.getByRole("dialog", { name: "Block details" });
+  await panel.getByText("4 / 4", { exact: true }).waitFor();
+  await panel.getByText("2 / 2", { exact: true }).waitFor();
+  await panel.getByRole("button", { name: "Copy", exact: true }).click();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /\+third/);
+  await page.keyboard.press("w");
+  assert.equal(await panel.getByRole("button", { name: "Wrap" }).getAttribute("aria-pressed"), "false");
+  const resize = panel.getByRole("separator", { name: "Resize block details" });
+  const originalWidth = (await panel.boundingBox()).width;
+  await resize.focus();
+  await page.keyboard.press("ArrowLeft");
+  assert.ok((await panel.boundingBox()).width > originalWidth);
+  await panel.getByRole("button", { name: "Previous block" }).click();
+  await panel.getByText("3 / 4", { exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector(".block-details img")?.naturalWidth > 0);
+  assert.equal(await readImage.locator("img").count(), 0);
+  await panel.getByRole("link", { name: "Open image preview" }).click();
+  const gallery = page.getByRole("dialog", { name: "Image", exact: true });
+  await gallery.waitFor();
+  await page.keyboard.press("Escape");
+  await gallery.waitFor({ state: "hidden" });
+  await page.keyboard.press("ArrowLeft");
+  await panel.getByText("2 / 4", { exact: true }).waitFor();
+  await panel.getByText("Awaiting review", { exact: false }).waitFor();
+  await page.keyboard.press("ArrowRight");
+  await panel.getByText("3 / 4", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  assert.equal(await group.locator(".tool-body").count(), 0, "details do not change the inline override");
+
+  const todoRow = page.locator('.row-todo[data-seq-start="3"]');
+  await todoRow.getByRole("button", { name: "Pin checklist", exact: true }).click();
+  const pin = page.getByRole("complementary", { name: "Pinned checklist" });
+  await pin.getByText("1 / 2", { exact: true }).waitFor();
+  await pin.getByRole("button", { name: "Collapse checklist" }).click();
+  await pin.getByText("Awaiting review", { exact: false }).waitFor({ state: "detached" });
+  await pin.getByRole("button", { name: "Expand checklist" }).click();
+  waveOps.push({ type: "upsert", row: waveRow(9, { type: "todo", items: [{ text: "New checkpoint", status: "completed" }] }, "wave-second"), seq: 9 });
+  await pin.getByText("New checkpoint", { exact: true }).waitFor();
+  await pin.locator(".todo-complete").waitFor();
+  await pin.getByRole("button", { name: "Unpin checklist" }).click();
+  await pin.waitFor({ state: "detached" });
+
+  const shell = page.locator('.row-tool[data-seq-start="8"]');
+  await shell.getByRole("button", { name: "Open in details" }).click();
+  const output = panel.getByRole("region", { name: "Block content" });
+  const atBottom = (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+  await page.waitForFunction(() => {
+    const el = document.querySelector(".block-details-body");
+    return el && el.scrollHeight > el.clientHeight && el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+  });
+  waveOps.push({ type: "upsert", row: waveShell("following output\n".repeat(40), 10), seq: 10 });
+  await output.getByText("following output", { exact: false }).waitFor();
+  assert.ok(await output.evaluate(atBottom));
+  await output.evaluate((el) => { el.scrollTop = 0; });
+  const back = panel.getByRole("button", { name: "Back to latest" });
+  await back.waitFor();
+  waveOps.push({ type: "upsert", row: waveShell("new output\n".repeat(60), 11), seq: 11 });
+  await output.getByText("new output", { exact: false }).waitFor();
+  assert.equal(await output.evaluate((el) => el.scrollTop), 0);
+  await back.click();
+  assert.ok(await output.evaluate(atBottom));
+  await panel.getByRole("button", { name: "Increase font size" }).click();
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
+  const tap = async (locator) => {
+    await locator.scrollIntoViewIfNeeded();
+    const box = await locator.boundingBox();
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  await tap(group.locator(".line-text"));
+  await panel.waitFor();
+  assert.equal(await panel.getAttribute("aria-modal"), "true");
+  assert.ok(await panel.getByRole("button", { name: "Reset font size" }).isEnabled(), "zoom survives reopening");
+  const drawerHeight = (await panel.boundingBox()).height;
+  await panel.getByRole("button", { name: "Expand block details" }).click();
+  assert.ok((await panel.boundingBox()).height > drawerHeight);
+  const pinchBox = await output.boundingBox();
+  const mid = { x: pinchBox.x + pinchBox.width / 2, y: pinchBox.y + pinchBox.height / 2 };
+  const fontOffset = (el) => parseInt(el.style.getPropertyValue("--details-font-offset"), 10);
+  const originalOffset = await output.evaluate(fontOffset);
+  const pinch = (type, offsets) => cdp.send("Input.dispatchTouchEvent", {
+    type, touchPoints: offsets.map((dx, id) => ({ x: mid.x + dx, y: mid.y, id })),
+  });
+  await pinch("touchStart", [-20, 20]);
+  await pinch("touchMove", [-55, 55]);
+  await pinch("touchEnd", []);
+  assert.ok((await output.evaluate(fontOffset)) > originalOffset, "drawer pinches to zoom");
+  await panel.getByRole("button", { name: "Close block details" }).click();
+  await panel.waitFor({ state: "detached" });
+  await tap(group.locator(".line-icon"));
+  await group.locator(".tool-body").waitFor();
+  assert.equal(await panel.count(), 0, "leading icon always opens inline");
+
+  extensionFixture = true;
+  waveFixture = false;
+  const previewsBefore = previewRequests.length;
+  await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
+  await page.locator(".assistant-segments .markstream-vue").first().waitFor({ state: "attached" });
+  const hoverReportLink = page.locator(".assistant-segments .prose a", { hasText: /^local report$/ });
+  await hoverReportLink.waitFor();
+  assert.equal(await page.evaluate(() => matchMedia("(hover: hover) and (pointer: fine)").matches), false);
+  await hoverReportLink.dispatchEvent("pointerover", { pointerType: "mouse", bubbles: true });
+  await page.waitForTimeout(410); // exceeds the hover threshold; touch must not attach delegated listeners
+  assert.equal(previewRequests.length, previewsBefore);
+  assert.equal(await page.locator(".link-hover-card").count(), 0);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.detach();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  // Chromium restores its desktop pointer capabilities on the next navigation.
+  await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
+  assert.equal(await page.evaluate(() => matchMedia("(hover: hover) and (pointer: fine)").matches), true);
+
+  const notice = page.locator(".system-notice-card");
+  await notice.getByText("Review ready", { exact: true }).waitFor();
+  await notice.getByText("Worker", { exact: true }).waitFor();
+  await notice.locator("summary").click();
+  await notice.locator("strong", { hasText: "review is complete" }).waitFor();
+  const writing = page.locator(".codex-writing");
+  await writing.getByText("Email", { exact: true }).waitFor();
+  await writing.getByRole("button", { name: "Short" }).click();
+  await writing.getByText("你好 Team", { exact: true }).waitFor();
+  await writing.getByText("1 word · 2 characters", { exact: true }).waitFor();
+  await writing.getByRole("button", { name: "Copy", exact: true }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "你好 Team");
+  await draft.fill("");
+  await page.getByRole("button", { name: "Check rollout" }).click();
+  assert.equal(await draft.inputValue(), "Verify the rollout checklist.");
+  const citation = page.locator(".assistant-segments .prose a", { hasText: /^server\.ts:7$/ });
+  assert.match(await citation.getAttribute("href"), /[?&]file=src%2Fserver\.ts&line=7/);
+
+  const markdownCode = page.locator(".chat-code", { hasText: "Preview heading" });
+  const markdownSource = markdownCode.locator("pre.code[data-language=markdown]");
+  await markdownSource.waitFor();
+  await markdownCode.getByRole("button", { name: "Wrap", exact: true }).click();
+  assert.equal(await markdownSource.locator("code").evaluate((el) => getComputedStyle(el).whiteSpace), "pre-wrap");
+  await markdownCode.getByRole("button", { name: "Copy", exact: true }).click();
+  await markdownCode.getByRole("button", { name: "Copied", exact: true }).waitFor();
+  assert.equal((await page.evaluate(() => navigator.clipboard.readText())).trimEnd(), "# Preview heading\n\n**Bold draft**");
+  await markdownCode.getByRole("button", { name: "Preview", exact: true }).click();
+  await markdownCode.getByRole("heading", { name: "Preview heading" }).waitFor();
+  await markdownCode.locator(".chat-code-preview strong", { hasText: "Bold draft" }).waitFor();
+  await markdownCode.getByRole("button", { name: "Raw", exact: true }).click();
+  await markdownSource.waitFor();
+
+  assert.equal(previewRequests.length, previewsBefore, "nothing is prefetched");
+  await hoverReportLink.scrollIntoViewIfNeeded();
+  // Hover previews intentionally dismiss on scroll. Let the raw/preview layout and scroll settle.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await hoverReportLink.hover();
+  const hover = page.getByRole("group", { name: "Link preview" });
+  await hover.getByText("report.md", { exact: true }).waitFor();
+  await hover.getByText("2.0 KiB", { exact: true }).waitFor();
+  assert.equal(new URL(previewRequests.at(-1)).searchParams.get("path"), "docs/report.md");
+  const copyPath = hover.getByRole("button", { name: "Copy path" });
+  await copyPath.hover();
+  await copyPath.click();
+  await hover.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "/code/app/docs/report.md");
+  await hoverReportLink.hover();
+  await hover.waitFor();
+  await page.keyboard.press("Escape");
+  await hover.waitFor({ state: "hidden" });
+  const webLink = page.locator(".assistant-segments .prose a", { hasText: /^the example website$/ });
+  await webLink.hover();
+  await hover.getByText("example.org", { exact: true }).waitFor();
+  await hover.getByText("Docs <example>", { exact: true }).waitFor();
+  assert.equal(await hover.locator("example").count(), 0, "titles are text, not HTML");
+  await page.mouse.move(1, 1);
+  await hover.waitFor({ state: "hidden" });
+  await hoverReportLink.hover();
+  await hover.getByRole("button", { name: "Open", exact: true }).click();
+  await page.locator(".file-view .file-bar-path", { hasText: "docs/report.md" }).waitFor();
+  await hover.waitFor({ state: "hidden" });
+
   assert.deepEqual(errors, []);
-  console.log("PASS browser conversation: highlighted code, queued messages (remove/edit/interrupt/auto-send), auto-paging history both ways, turn footer, rewind, outline rail preview + jump, local file links; no page errors");
+  console.log("PASS browser conversation: history, queue, rewind, outline, local links, grouped tools, block details, structured cards, code actions and link previews; no page errors");
 } finally {
   await browser?.close();
   run("stop"); // returns once the instance has exited

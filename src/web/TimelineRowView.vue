@@ -1,57 +1,142 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type ShallowRef } from "vue";
+import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type ShallowRef } from "vue";
 import type { TimelineRow } from "../shared/wire.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { loadMarkstream, markstream } from "./markstream-loader.ts";
 import { attachQuoteCopyButtons } from "./paste-links.ts";
-import { TIMELINE_CONTEXT, editDiff, formatMessageTimestamp, reasoningHeadline, rewriteFileLinks, rewriteImageSources, rewriteIssueLinks, rewriteMessageImages, toolDisplay, toolOutput } from "./timeline-display.ts";
+import { attachTableTools } from "./table-tools.ts";
+import { TIMELINE_CONTEXT, formatMessageTimestamp, rewriteFileLinks, rewriteImageSources, rewriteIssueLinks, rewriteMessageImages, type FileLinkContext } from "./timeline-display.ts";
+import { splitAssistantContent, splitUserSystemEnvelopes } from "./structured-content.ts";
+import { rewriteCodexCitations } from "./codex-blocks.ts";
+import { clipDetail, todoContent, toolContent } from "./block-content.ts";
+import { disclosures } from "./disclosure-store.ts";
+import { liveHeadline, parseReasoning } from "./reasoning-format.ts";
+import { summarizeToolGroup, toolStepIndex } from "./tool-grouping.ts";
 import Icon from "./Icon.vue";
 import PluginRow from "./PluginRow.vue";
 import RewindMenu from "./RewindMenu.vue";
+import ToolDetailsContent from "./ToolDetailsContent.vue";
+import StepPager from "./StepPager.vue";
+import TodoChecklist from "./TodoChecklist.vue";
+import ReasoningSectionBody from "./ReasoningSectionBody.vue";
+import CodexBlockCard from "./CodexBlockCard.vue";
+import SystemNoticeCard from "./SystemNoticeCard.vue";
 import { prefs } from "./preferences.ts";
 import type { RewindMode } from "../shared/wire.ts";
 
 // Receives the row's own ref: only this component re-renders when the row changes.
-const props = defineProps<{ entry: ShallowRef<TimelineRow>; final: boolean }>();
+const props = defineProps<{
+  entry: ShallowRef<TimelineRow>;
+  members?: ShallowRef<TimelineRow>[];
+  final: boolean;
+  disclosureScope?: string;
+  pinned?: boolean;
+  onOpenDetails?: (seq: number, step: number, trigger: HTMLElement) => void;
+  onTogglePin?: () => void;
+  onAddToChat?: (text: string) => void;
+}>();
 const context = inject(TIMELINE_CONTEXT, null);
 const row = computed(() => props.entry.value);
 const item = computed(() => row.value.item as Record<string, any>);
-const open = ref(item.value.type === "reasoning" && prefs.autoExpandReasoning);
-/** Large outputs are cut for display: a 2 MB log must not freeze the page when expanded. */
-const MAX_DETAIL = 20_000;
-const MAX_DIFF_LINES = 600;
+const members = computed(() => props.members?.map((member) => member.value) ?? [row.value]);
+const step = ref(0);
+const manualStep = ref(false);
+const index = computed(() => toolStepIndex(step.value, members.value.length));
+function setStep(next: number) {
+  manualStep.value = true;
+  step.value = next;
+}
+const tool = computed(() => item.value.type === "tool_call" ? summarizeToolGroup(members.value, context?.value.cwd) : null);
+const disclosureMembers = computed(() => members.value.map((member) => ({
+  key: `${props.disclosureScope ?? context?.value.session ?? context?.value.base}:${member.item.callId || member.seqStart}`,
+  failed: member.item.status === "failed",
+})));
+const disclosureVersion = ref(0);
+const open = computed(() => {
+  disclosureVersion.value;
+  return disclosureMembers.value.some(({ key, failed }) => disclosures.get(key) ??
+    (item.value.type === "reasoning" ? prefs.autoExpandReasoning : prefs.autoExpandFailedTools && failed));
+});
+watch(
+  [open, () => disclosureMembers.value.map((m) => m.failed).join(",")],
+  ([isOpen]) => {
+    if (!isOpen || manualStep.value || members.value.length <= 1) return;
+    const failedIndex = disclosureMembers.value.findLastIndex((m) => m.failed);
+    if (failedIndex >= 0) step.value = failedIndex;
+  },
+  { immediate: true },
+);
+function toggleInline() {
+  const next = !open.value;
+  for (const { key } of disclosureMembers.value) disclosures.set(key, next);
+  disclosureVersion.value++;
+}
+const rawOpen = ref(false);
 
-const assistantText = computed(() => {
-  const text = String(item.value.text ?? "");
+const fileContext = computed<FileLinkContext | undefined>(() => {
+  const ctx = context?.value;
+  return ctx?.session ? { session: ctx.session, cwd: ctx.cwd, workspace: ctx.workspace ?? ctx.cwd, localHost: ctx.localHost } : undefined;
+});
+function rewriteAssistant(source: string) {
+  const links = fileContext.value;
+  const text = rewriteCodexCitations(source, links);
   const ctx = context?.value;
   if (!ctx) return rewriteIssueLinks(text);
-  if (!ctx.session) return rewriteIssueLinks(rewriteImageSources(text, ctx.base));
-  const links = { session: ctx.session, cwd: ctx.cwd, workspace: ctx.workspace ?? ctx.cwd, localHost: ctx.localHost };
+  if (!links) return rewriteIssueLinks(rewriteImageSources(text, ctx.base));
   return rewriteIssueLinks(rewriteFileLinks(rewriteMessageImages(text, ctx.base, links), links));
-});
-const assistantEl = ref<HTMLElement | null>(null);
-function decorateQuotes() {
-  void nextTick(() => attachQuoteCopyButtons(assistantEl.value));
 }
-onMounted(() => {
-  if (item.value.type === "assistant_message") decorateQuotes();
+const userSegments = computed(() =>
+  item.value.type === "user_message" ? splitUserSystemEnvelopes(String(item.value.text ?? "")) : null,
+);
+const assistantContent = computed(() => {
+  if (item.value.type !== "assistant_message") return "";
+  const source = String(item.value.text ?? "");
+  const segments = splitAssistantContent(source);
+  return segments ? segments.map((segment) =>
+    segment.type === "markdown" ? { ...segment, text: rewriteAssistant(segment.text) } : segment,
+  ) : rewriteAssistant(source);
 });
-watch([assistantText, markstream, () => props.final], () => {
-  if (item.value.type === "assistant_message") decorateQuotes();
+const renderBody = (text: string) => renderMarkdown(rewriteAssistant(text));
+const assistantEl = ref<HTMLElement | null>(null);
+let tables: ReturnType<typeof attachTableTools>;
+let decorating = true;
+function decorateMarkdown() {
+  if (item.value.type !== "assistant_message" && !tables) return;
+  void nextTick(() => {
+    if (!decorating) return;
+    const el = assistantEl.value;
+    if (!el) {
+      tables?.destroy();
+      tables = undefined;
+      return;
+    }
+    attachQuoteCopyButtons(el);
+    tables = attachTableTools(el, { onAddToChat: props.onAddToChat });
+  });
+}
+onMounted(decorateMarkdown);
+onActivated(() => {
+  if (decorating) return;
+  decorating = true;
+  decorateMarkdown();
 });
+onDeactivated(() => {
+  decorating = false;
+  // Retain the wrapper and its height so KeepAlive restores the same scroll anchor.
+  tables?.dismiss();
+});
+onBeforeUnmount(() => {
+  decorating = false;
+  tables?.destroy();
+});
+watch([assistantEl, assistantContent, markstream, () => props.final], decorateMarkdown);
 // Markstream arrives asynchronously; until then the built-in renderer (escapes all input,
 // only http(s)/mailto links and this app's own images) shows the same message.
 const fallbackHtml = computed(() =>
-  !markstream.value && item.value.type === "assistant_message" ? renderMarkdown(assistantText.value) : "",
+  !markstream.value && typeof assistantContent.value === "string" ? renderMarkdown(assistantContent.value) : "",
 );
 if (!markstream.value && item.value.type === "assistant_message") void loadMarkstream();
 
-const tool = computed(() => {
-  const i = item.value;
-  if (i.type !== "tool_call") return null;
-  const display = toolDisplay(i, context?.value.cwd);
-  return { ...display, summary: display.summary.split("\n")[0], status: String(i.status ?? "running") };
-});
 /** The provider subagent this tool call started, when the provider reported one. */
 const subagent = computed(() => {
   const i = item.value;
@@ -62,51 +147,49 @@ const openSubagent = (event: Event) => {
   event.preventDefault();
   if (subagent.value) context?.value.openSubagent?.(subagent.value.id);
 };
-/** Thinking shows its first line, as Paseo does; the rest opens on click. */
-const headline = computed(() => (item.value.type === "reasoning" ? reasoningHeadline(String(item.value.text ?? "")) : ""));
-/** The one-line headline is cut off on screen (ellipsis): opening shows the whole line. */
+const thought = computed(() => String(item.value.text ?? ""));
+const headline = computed(() => item.value.type === "reasoning" ? liveHeadline(thought.value, !props.final) : "");
 const headlineClipped = ref(false);
 function measureHeadline(event: Event) {
   const text = (event.currentTarget as HTMLElement).querySelector<HTMLElement>(".line-text");
   headlineClipped.value = !!text && text.scrollWidth > text.clientWidth + 1;
 }
-function onReasoningClick(event: MouseEvent) {
-  measureHeadline(event); // touch has no hover: measure at the tap
-  if (!expandable.value) event.preventDefault();
-}
-const reasoningMore = computed(() => {
-  const text = String(item.value.text ?? "").trim();
-  return text.length > headline.value.length + 4;
-});
-/** Thinking opens when there is more than its first line, or that line does not fit. */
+const reasoningMore = computed(() => thought.value.trim().length > headline.value.length + 4);
 const expandable = computed(() => reasoningMore.value || headlineClipped.value || open.value);
-const clip = (text: string) => (text.length > MAX_DETAIL ? text.slice(0, MAX_DETAIL) + "\n… (truncated)" : text);
-// Only computed while expanded: collapsed rows cost nothing beyond their summary line.
+let pointer = "";
+function rememberPointer(event: PointerEvent) {
+  pointer = event.pointerType;
+}
+function touchesDetails(event: MouseEvent) {
+  return props.onOpenDetails && prefs.touchOpenBlockDetails && event.detail > 0 &&
+    ((event as PointerEvent).pointerType || pointer) === "touch";
+}
+function openDetails(event: MouseEvent) {
+  props.onOpenDetails?.(row.value.seqStart, index.value, event.currentTarget as HTMLElement);
+}
+function onSummaryClick(event: MouseEvent) {
+  event.preventDefault();
+  const leading = (event.target as Element).closest(".line-icon");
+  if (!leading && touchesDetails(event)) return openDetails(event);
+  if (item.value.type === "reasoning") {
+    measureHeadline(event);
+    if (!expandable.value && !leading) return;
+  }
+  toggleInline();
+}
+function onTodoClick(event: MouseEvent) {
+  if (touchesDetails(event)) openDetails(event);
+}
+const sections = computed(() => open.value ? parseReasoning(thought.value) : []);
+// The work for a body (or its thumbnail) only starts when that disclosure is open.
 const detail = computed(() => {
   if (!open.value || !tool.value) return null;
-  const i = item.value;
-  const d = (i.detail ?? {}) as Record<string, any>;
-  const diff = editDiff(i);
-  const lines = diff ? diff.split("\n") : [];
-  const output = clip(toolOutput(i));
-  const input = d.type === "unknown" && d.input !== undefined ? clip(JSON.stringify(d.input, null, 2)) : "";
-  return {
-    command: d.type === "shell" || tool.value.kind === "shell" ? String(d.command ?? (d.input as any)?.command ?? tool.value.summary) : "",
-    exitCode: typeof d.exitCode === "number" ? d.exitCode : null,
-    diff: lines.slice(0, MAX_DIFF_LINES).map((text) => ({
-      text,
-      kind: text.startsWith("@@") ? "hunk" : text.startsWith("+") && !text.startsWith("+++") ? "add" : text.startsWith("-") && !text.startsWith("---") ? "del" : "",
-    })),
-    diffMore: Math.max(0, lines.length - MAX_DIFF_LINES),
-    input: tool.value.kind === "shell" ? "" : input,
-    output,
-    error: i.error ? clip(typeof i.error === "string" ? i.error : JSON.stringify(i.error, null, 2)) : "",
-  };
+  const ctx = context?.value;
+  return toolContent(members.value[index.value].item, tool.value.kind, ctx?.base, ctx?.cwd);
 });
-const todo = computed(() => (item.value.type === "todo" ? (item.value.items as any[]) : []));
-const raw = computed(() => (open.value ? clip(JSON.stringify(item.value, null, 2)) : ""));
+const todo = computed(() => todoContent(row.value.item));
+const raw = computed(() => rawOpen.value ? clipDetail(JSON.stringify(item.value, null, 2)) : "");
 const label = computed(() => String(item.value.type).replaceAll("_", " "));
-const onToggle = (event: Event) => (open.value = (event.target as HTMLDetailsElement).open);
 // User messages: time, rewind (when the provider supports it) and copy, shown on hover.
 const userTime = computed(() => {
   if (item.value.type !== "user_message") return "";
@@ -138,7 +221,20 @@ async function copyMessage() {
 
 <template>
   <div v-if="item.type === 'user_message'" class="row row-user">
-    <div class="bubble" tabindex="-1"><div v-if="userImages.length" class="user-images">
+    <template v-if="userSegments">
+      <div class="assistant-segments">
+        <div v-if="userImages.length" class="bubble" tabindex="-1"><div class="user-images">
+          <a v-for="(url, index) in userImages" :key="url" :href="url" target="_blank" rel="noopener noreferrer" >
+            <img :src="url" :alt="`Attached image ${Number(index) + 1}`" loading="lazy" />
+          </a>
+        </div></div>
+        <template v-for="(segment, index) in userSegments" :key="index">
+          <SystemNoticeCard v-if="segment.type === 'system'" :notice="segment" :render-body="renderBody" />
+          <div v-else class="bubble" tabindex="-1">{{ segment.text }}</div>
+        </template>
+      </div>
+    </template>
+    <div v-else class="bubble" tabindex="-1"><div v-if="userImages.length" class="user-images">
       <a v-for="(url, index) in userImages" :key="url" :href="url" target="_blank" rel="noopener noreferrer" >
         <img :src="url" :alt="`Attached image ${Number(index) + 1}`" loading="lazy" />
       </a>
@@ -153,49 +249,72 @@ async function copyMessage() {
   </div>
 
   <div v-else-if="item.type === 'assistant_message'" ref="assistantEl" class="row row-assistant" :data-seq-end="row.seqEnd">
-    <component :is="markstream" v-if="markstream" :content="assistantText" :final="final" />
-    <div v-else class="prose" v-html="fallbackHtml"></div>
+    <template v-if="typeof assistantContent === 'string'">
+      <component :is="markstream" v-if="markstream" :content="assistantContent" :final="final" />
+      <div v-else class="prose" v-html="fallbackHtml"></div>
+    </template>
+    <div v-else class="assistant-segments">
+      <template v-for="(segment, index) in assistantContent" :key="index">
+        <template v-if="segment.type === 'markdown'">
+          <component :is="markstream" v-if="markstream" :content="segment.text" :final="final || index < assistantContent.length - 1" />
+          <div v-else class="prose" v-html="renderMarkdown(segment.text)"></div>
+        </template>
+        <SystemNoticeCard v-else-if="segment.type === 'system'" :notice="segment" :render-body="renderBody" @decorate="decorateMarkdown" />
+        <CodexBlockCard v-else :block="segment" :final="final" :file-context="fileContext" :render-body="renderBody"
+          :on-add-to-chat="onAddToChat" @decorate="decorateMarkdown" />
+      </template>
+    </div>
   </div>
 
-  <details v-else-if="item.type === 'reasoning'" class="row row-line row-reasoning" :class="{ 'is-static': !expandable }" :open="open || undefined" @toggle="onToggle">
-    <summary :tabindex="expandable ? undefined : -1" @pointerenter="measureHeadline" @focus="measureHeadline" @click="onReasoningClick">
+  <details v-else-if="item.type === 'reasoning'" class="row row-line row-reasoning" :class="{ 'is-static': !expandable }" :open="open">
+    <summary @pointerenter="measureHeadline" @focus="measureHeadline" @pointerdown="rememberPointer" @click="onSummaryClick">
       <span class="line-icon"><Icon name="bulb" :size="15" /></span>
       <span class="line-text">{{ headline || "Thinking" }}</span>
+      <button v-if="onOpenDetails" type="button" class="icon-btn line-details" title="Open in details" aria-label="Open in details" @click.stop.prevent="openDetails">
+        <Icon name="panel" :size="14" />
+      </button>
     </summary>
-    <div v-if="open" class="reasoning-text">{{ item.text }}</div>
-  </details>
-
-  <details v-else-if="tool" class="row row-line row-tool" :class="['is-' + tool.status, 'kind-' + tool.kind]" @toggle="onToggle">
-    <summary :title="tool.name + (tool.status === 'failed' ? ' · failed' : tool.status === 'canceled' ? ' · canceled' : '')">
-      <span class="line-icon">
-        <span v-if="tool.status === 'running'" class="status-dot is-running"></span>
-        <Icon v-else :name="tool.status === 'failed' ? 'close' : tool.icon" :size="15" />
-      </span>
-      <span v-if="tool.showName || !tool.summary" class="line-name">{{ tool.name }}</span>
-      <span class="line-text" :class="{ mono: tool.kind !== 'sub_agent' && tool.kind !== 'plain' && tool.kind !== 'unknown' }">{{ tool.summary }}</span>
-      <span v-if="tool.meta" class="line-meta">{{ tool.meta }}</span>
-      <span v-else-if="tool.status === 'canceled'" class="line-meta">canceled</span>
-      <button v-if="subagent" type="button" class="line-open" title="Open the subagent conversation" @click="openSubagent">Open</button>
-    </summary>
-    <div v-if="detail" class="tool-body">
-      <pre v-if="detail.command" class="tool-pre tool-command"><span class="tool-prompt">$</span> {{ detail.command }}</pre>
-      <pre v-if="detail.diff.length" class="tool-pre tool-diff"><span v-for="(line, n) in detail.diff" :key="n" :class="line.kind && 'diff-' + line.kind">{{ line.text }}
-</span><span v-if="detail.diffMore" class="diff-hunk">… {{ detail.diffMore }} more lines</span></pre>
-      <pre v-if="detail.input" class="tool-pre">{{ detail.input }}</pre>
-      <pre v-if="detail.output" class="tool-pre tool-output">{{ detail.output }}</pre>
-      <pre v-if="detail.error" class="tool-pre tool-error">{{ detail.error }}</pre>
-      <p v-if="detail.exitCode !== null && detail.exitCode !== 0 && !detail.error" class="tool-exit">exit {{ detail.exitCode }}</p>
-      <p v-if="!detail.command && !detail.diff.length && !detail.input && !detail.output && !detail.error" class="tool-exit">No output</p>
+    <div v-if="open" class="reasoning-text">
+      <section v-for="(section, n) in sections" :key="n" class="reasoning-section">
+        <div v-if="section.title" class="reasoning-title">{{ section.title }}</div>
+        <ReasoningSectionBody :body="section.body" />
+      </section>
     </div>
   </details>
 
-  <div v-else-if="item.type === 'todo'" class="row row-todo">
-    <div class="todo-title"><Icon name="list" :size="14" /> Plan</div>
-    <ul>
-      <li v-for="(t, i) in todo" :key="t.id ?? i" :class="{ done: t.completed, active: t.status === 'in_progress' }">
-        <span class="check" :class="{ done: t.completed }"></span>{{ t.text }}
-      </li>
-    </ul>
+  <details v-else-if="tool" class="row row-line row-tool" :class="['is-' + tool.status, 'kind-' + tool.kind, { 'is-failed': tool.failed }]" :open="open">
+    <summary :title="tool.name + (tool.failed ? ' · failed' : tool.status === 'canceled' ? ' · canceled' : '')" @pointerdown="rememberPointer" @click="onSummaryClick">
+      <span class="line-icon">
+        <span v-if="tool.status === 'running'" class="status-dot is-running"></span>
+        <Icon v-else :name="tool.icon" :size="15" />
+      </span>
+      <span v-if="tool.showName || !tool.summary" class="line-name">{{ tool.name }}</span>
+      <span class="line-text" :class="{ mono: !['sub_agent', 'plain', 'unknown', 'mcp'].includes(tool.kind) }">{{ tool.summary }}</span>
+      <span v-if="members.length > 1" class="line-count" :title="`${members.length} calls`">×{{ members.length }}</span>
+      <span v-if="tool.meta" class="line-meta">{{ tool.meta }}</span>
+      <span v-else-if="tool.status === 'canceled'" class="line-meta">canceled</span>
+      <button v-if="subagent" type="button" class="line-open" title="Open the subagent conversation" @click.stop="openSubagent">Open</button>
+      <button v-if="onOpenDetails" type="button" class="icon-btn line-details" title="Open in details" aria-label="Open in details" @click.stop.prevent="openDetails">
+        <Icon name="panel" :size="14" />
+      </button>
+    </summary>
+    <div v-if="detail" class="tool-body">
+      <StepPager v-if="members.length > 1" :index="index" :count="members.length" @step="setStep($event)" />
+      <ToolDetailsContent :detail="detail" />
+    </div>
+  </details>
+
+  <div v-else-if="item.type === 'todo'" class="row row-todo" :tabindex="onOpenDetails ? -1 : undefined" @pointerdown="rememberPointer" @click="onTodoClick">
+    <TodoChecklist :todo="todo">
+      <template v-if="onOpenDetails || onTogglePin" #actions>
+        <button v-if="onTogglePin" type="button" class="icon-btn" :aria-label="pinned ? 'Unpin checklist' : 'Pin checklist'" :title="pinned ? 'Unpin checklist' : 'Pin checklist'" :aria-pressed="pinned" @click.stop="onTogglePin()">
+          <Icon :name="pinned ? 'pin-off' : 'pin'" :size="14" />
+        </button>
+        <button v-if="onOpenDetails" type="button" class="icon-btn line-details" title="Open in details" aria-label="Open in details" @click.stop="openDetails">
+          <Icon name="panel" :size="14" />
+        </button>
+      </template>
+    </TodoChecklist>
   </div>
 
   <div v-else-if="item.type === 'error'" class="row row-callout is-error">
@@ -212,11 +331,11 @@ async function copyMessage() {
 
   <PluginRow v-else-if="item.type === 'plugin'" :item="item" :seq-start="row.seqStart" />
 
-  <details v-else class="row row-line row-tool" @toggle="onToggle">
+  <details v-else class="row row-line row-tool" @toggle="rawOpen = ($event.currentTarget as HTMLDetailsElement).open">
     <summary>
       <span class="line-icon"><Icon name="tool" :size="15" /></span>
       <span class="line-name">{{ label }}</span>
     </summary>
-    <div v-if="open" class="tool-body"><pre class="tool-pre">{{ raw }}</pre></div>
+    <div v-if="rawOpen" class="tool-body"><pre class="tool-pre">{{ raw }}</pre></div>
   </details>
 </template>

@@ -18,6 +18,7 @@ import RenameAgent from "./RenameAgent.vue";
 import ProjectMenu from "./ProjectMenu.vue";
 import ProjectSettings from "./ProjectSettings.vue";
 import ImagePreview from "./ImagePreview.vue";
+import type { GalleryImage } from "./image-zoom.ts";
 import Sidebar, { type Tab } from "./Sidebar.vue";
 import ChatHeader from "./ChatHeader.vue";
 import ConversationView from "./ConversationView.vue";
@@ -149,6 +150,18 @@ const composer = useComposer({
   baselineSeqEnd: () => conversation.value?.latestSeqEnd() ?? -1,
 });
 const { prompt, autosize, queueSummary, offerSuggestion, dictationReady, showNotice } = composer;
+function addTimelineTextToChat(key: string, text: string) {
+  if (key !== selectedKey.value || !chatPaneVisible.value || activeFile.value || terminalActive.value || !text) return;
+  prompt.value = prompt.value.trim() ? `${prompt.value}\n\n${text}` : text;
+  showNotice("Added to chat.");
+  void nextTick(() => {
+    if (key !== selectedKey.value) return;
+    autosize();
+    const textarea = composer.element.value;
+    textarea?.focus({ preventScroll: true });
+    textarea?.setSelectionRange(textarea.value.length, textarea.value.length);
+  });
+}
 const suggestionsReady = ref(false);
 watch(authenticated, (ok) => {
   if (!ok) { suggestionsReady.value = false; return; }
@@ -288,14 +301,35 @@ watch([active, workspaceCwd, activeHostLocal], ([a, workspace, localHost]) => {
     };
 }, { immediate: true });
 provide(TIMELINE_CONTEXT, timelineContext);
-/** Clicking an image in a message opens it full size. */
-const lightbox = ref<string | null>(null);
+const lightbox = ref<{ images: GalleryImage[]; index: number } | null>(null);
+const timelineImage = ".row-assistant .prose img, .row-user .user-images img, .row-user .system-notice-card .prose img, .tool-thumbnail img";
 function onTimelineClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
-  if (target instanceof HTMLImageElement && target.closest(".prose, .user-images")) { event.preventDefault(); lightbox.value = target.currentSrc || target.src; return; }
+  const thumbnail = target?.closest?.(".tool-thumbnail");
+  const clickedImage = thumbnail ? thumbnail.querySelector("img") : target;
+  if (thumbnail && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return;
+  if (clickedImage instanceof HTMLImageElement && clickedImage.matches(timelineImage) && !clickedImage.closest("[inert]") && event.currentTarget instanceof HTMLElement) {
+    const images: GalleryImage[] = [];
+    let index = -1;
+    for (const img of Array.from(event.currentTarget.querySelectorAll<HTMLImageElement>(timelineImage))) {
+      const src = img.currentSrc || img.src;
+      if (!src || !img.getClientRects().length || img.closest("[inert]")) continue;
+      const entry = { src, alt: img.alt };
+      if (images.at(-1)?.src !== src) images.push(entry);
+      if (img === clickedImage) {
+        index = images.length - 1;
+        images[index] = entry;
+      }
+    }
+    if (index >= 0) {
+      event.preventDefault();
+      lightbox.value = { images, index };
+      return;
+    }
+  }
   // Local links (rewritten by rewriteFileLinks): open a file tab, show a directory in the Files
   // panel, or copy a path this app cannot open. Modified clicks open the deep link in a new tab.
-  const link = target?.closest?.(".prose a");
+  const link = target?.closest?.(".prose a, a.codex-file-link");
   const file = parseFileLink(link?.getAttribute("href"));
   if (!file) return;
   if (file.kind === "copy") {
@@ -690,6 +724,7 @@ async function restoreArchivedWorkspace(hostId: string, workspaceId: string) {
 }
 
 function onGlobalKey(event: KeyboardEvent) {
+  if (event.defaultPrevented) return;
   const target = event.target as HTMLElement | null;
   const typing = !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
   if (event.key === "Escape" && lightbox.value) {
@@ -920,6 +955,9 @@ function syncUsageTimer() {
   if (!authenticated.value || document.hidden) return;
   usageTimer = setInterval(() => void loadUsage(), 5 * 60_000);
 }
+const timelineVisible = computed(
+  () => tab.value === "chat" && (!isCompact.value || detailOpen.value) && !activeFile.value && !terminalActive.value,
+);
 const chatPaneVisible = computed(
   () =>
     tab.value === "chat" &&
@@ -1073,8 +1111,11 @@ onUnmounted(() => {
         v-else-if="tab === 'board'"
         v-model:board="board"
         :store="agentDirectory"
+        :workspace-store="directory"
         :active="active"
         :host-labels="hostLabels"
+        :host-filter="hostFilter"
+        :query="query"
         :api="api"
         :action="action"
         :busy="busy"
@@ -1137,6 +1178,7 @@ onUnmounted(() => {
             :key="active.key"
             :agent="active"
             :pane-active="chatPaneVisible"
+            :timeline-visible="timelineVisible"
             :api="api"
             :context="timelineContext"
             :host-label="hostLabels.get(active.hostId) ?? ''"
@@ -1144,6 +1186,7 @@ onUnmounted(() => {
             :footer-model="footerModel"
             :suggestions-ready="suggestionsReady"
             :optimistic="composer.optimistic"
+            :on-add-to-chat="addTimelineTextToChat"
             @error="(message) => (error = message)"
             @subagents="(key, list) => key === active?.key && (providerSubagents = list)"
             @background-work="(key, list) => key === active?.key && (backgroundWork = list)"
@@ -1320,7 +1363,7 @@ onUnmounted(() => {
       @rename="(a) => (renamingAgent = a)"
       @close-agent="closeAgent"
     />
-    <ImagePreview v-if="lightbox" :src="lightbox" @close="lightbox = null" />
+    <ImagePreview v-if="lightbox" v-model:index="lightbox.index" :images="lightbox.images" @close="lightbox = null" />
     <RenameThread v-if="renaming" :thread="renaming" :busy="busy" @close="renaming = null" @save="renameThread" />
     <RenameAgent v-if="renamingAgent" :agent="renamingAgent" :busy="busy" @close="renamingAgent = null" @save="renameAgent" />
     <CommandCenter

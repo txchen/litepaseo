@@ -10,6 +10,8 @@ export default defineConfig({
     format: "esm",
     platform: "node",
     dts: false,
+    // Reuse the entity table already in the lockfile; the CLI needs no additional runtime dependency.
+    deps: { onlyBundle: ["entities"] },
     outExtensions: () => ({ js: ".mjs" }),
   },
 });

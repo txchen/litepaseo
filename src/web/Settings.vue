@@ -361,8 +361,20 @@ onMounted(() => {
           <input v-model="uiPrefs.autoExpandReasoning" class="switch" type="checkbox" />
         </label>
         <label class="card-row switch-row">
+          <div class="grow"><div class="row-title">Auto-expand failed tools</div><div class="row-sub">Show failed tool output inline unless you closed that call.</div></div>
+          <input v-model="uiPrefs.autoExpandFailedTools" class="switch" type="checkbox" />
+        </label>
+        <label class="card-row switch-row">
+          <div class="grow"><div class="row-title">Open block details on touch</div><div class="row-sub">Tap a tool, thinking block, or plan to open details. Tap the leading icon to expand tools and thinking inline.</div></div>
+          <input v-model="uiPrefs.touchOpenBlockDetails" class="switch" type="checkbox" />
+        </label>
+        <label class="card-row switch-row">
           <div class="grow"><div class="row-title">Chat outline rail</div><div class="row-sub">Show the prompt jump rail on wide screens.</div></div>
           <input v-model="uiPrefs.showChatOutline" class="switch" type="checkbox" />
+        </label>
+        <label class="card-row switch-row">
+          <div class="grow"><div class="row-title">Link hover previews</div><div class="row-sub">Show file info and page titles when hovering links on desktop.</div></div>
+          <input v-model="uiPrefs.linkHoverPreviews" class="switch" type="checkbox" />
         </label>
       </div>
 

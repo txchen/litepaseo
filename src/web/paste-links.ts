@@ -49,10 +49,10 @@ export function htmlToMarkdownWithLinks(html: string): string | null {
   return convertedLinks > 0 && out ? out : null;
 }
 
-/** Extracts clean text from a blockquote element, excluding injected copy controls. */
+/** Extracts clean text from a blockquote element, excluding injected controls. */
 export function extractQuoteBody(blockquote: HTMLElement): string {
   const clone = blockquote.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll(".quote-copy-btn").forEach((el) => el.remove());
+  clone.querySelectorAll(".quote-copy-btn, .table-actions, .chat-code-header").forEach((el) => el.remove());
   // Preserve paragraph / list boundaries cleanly without leaving trailing whitespace.
   const lines: string[] = [];
   const walk = (node: Node): void => {

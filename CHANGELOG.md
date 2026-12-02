@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.15.0
+
+- **Selection floating bar (`Copy` & `Add to chat`)**: selecting text in replies, reasoning, tool output, or prompts opens a floating bar to copy or quote straight into the composer (automatically formatting code surfaces as fenced blocks with language tags and prose as blockquotes).
+- **Markdown table tools & native PNG export**: tables gain a corner menu for **Copy Markdown**, **Copy PNG** (zero-dependency `SVG foreignObject` + 2D Canvas export with padding, shadow, and total-pixel memory budget), and **Add to chat**, plus drag/multi-cell selection that copies or exports selected rows with headers.
+- **Zoomable multi-image gallery viewer**: upgraded `ImagePreview` with cursor-centered wheel/pinch zoom (0.25×–8×), drag panning, double-click/double-tap reset, drag-to-dismiss, natural pixel dimensions, and `←`/`→` navigation across images in the conversation.
+- **Upgraded live Agents Kanban (`AgentBoard`)**:
+  - Added search, Host/Project/Label/Provider filters, `Done` time windows (`24h` / `7d` / `All`), sorting (Recent / Oldest / Project / Title / Context), hidden-card counts with one-click reset, and collapsible nested subagents.
+  - Added richer cards with project icons, git branch & diff badges, provider/model/thinking pills, inline SVG context-usage rings, visibility-gated elapsed timers, and direct **Allow / Deny** permission approval without leaving the board.
+  - Added an on-demand card detail side panel / mobile bottom sheet (previewing first prompt, latest reply, structured `PermissionForm`, usage, and subagents), `J/K/H/L/Enter///Esc` keyboard navigation, and single-column tabbed lanes on mobile.
+- **Tool call row enhancements**:
+  - Grouped consecutive same-file `read` / `write` / `edit` calls in the same turn into one compact row with count badges, cumulative `+add −del` stats, and an inline step pager.
+  - Persisted row disclosure states in a bounded LRU store across windowing and `KeepAlive` switches, added an **Auto-expand failed tools** preference, improved Shell/MCP command parsing and icons, and added lazy inline thumbnails (with sandboxed SVG preview) for image `read` calls.
+- **Lazy-loaded Block Details panel / bottom drawer**: inspect tool calls, reasoning, and todos in a resizable desktop side panel or mobile bottom sheet with turn-wide `‹ ›` navigation, streaming tail-follow + **Back to latest**, line-wrap toggle, copy, and persistent font-size / pinch zoom (with an optional touch-drawer preference in Settings).
+- **Structured reasoning & pinned live Todo checklist**: reasoning blocks parse standalone bold/heading sections with live latest-section headlines while streaming and long-paragraph folding; Todo cards show a progress ring and a **Pin** control that keeps a floating live checklist synced to the latest plan.
+- **Desktop link hover preview cards**: hovering local file links or external web links on fine-pointer desktop devices shows an actionable preview card (file size via metadata-only `/fs/stat`, or SSRF-safe DNS-pinned `/api/link-preview` page title with 64 KiB cap, 4s timeout, and LRU cache), controllable via **Settings → Link hover previews**.
+- **Structured extension cards & enhanced code blocks**: collapsible cards for `<system-notice>`, `<task-notification>`, `<irc>`, and `<paseo-system>` envelopes (in both assistant and incoming user rows); Codex `::code-comment`, `:codex-file-citation`, `:::writing` (tone tabs, word/CJK count, folding), and follow-up chips; and `CodeBlock` headers with language label, **Wrap**, **Copy**, and **Preview / Raw** toggle for Markdown/plain-text fences.
+
 ## 0.14.5
 
 - **Fix mobile (iPhone PWA) horizontal viewport shift and chat header overflow**:

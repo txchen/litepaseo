@@ -118,6 +118,7 @@ async function showStatus() {
       </div>
     </div>
   </div>
+  <h2 v-if="features.connectedClients" id="hs-devices" class="section-label">Connected devices</h2>
   <section v-if="features.connectedClients" class="card">
     <div class="card-row"><strong class="grow">Connected devices</strong><button class="btn btn-outline btn-sm" :disabled="devicesBusy" @click="loadDevices">{{ devices ? 'Refresh' : 'Devices' }}</button></div>
     <p v-if="devices && !devices.length" class="card-row subtle">No connected devices.</p>
@@ -129,6 +130,7 @@ async function showStatus() {
       </div>
     </div>
   </section>
+  <h2 v-if="features.tailscale" id="hs-tailscale" class="section-label">Tailscale</h2>
   <div v-if="features.tailscale" class="card card-row">
     <div class="grow">
       <div class="row-title">Tailscale · {{ tailscale?.state ?? 'unavailable' }}</div>

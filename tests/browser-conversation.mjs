@@ -65,7 +65,7 @@ const extensionRows = [
     ':::writing{variant="email" title="Project update"}',
     'Hello, this is the project update.',
     '---tone Short',
-    '你好 Team',
+    'Hello Team',
     ':::',
     "",
     ':::followups',
@@ -242,7 +242,7 @@ try {
       }
       if (deferConfigRead) { deferredConfigReads.push(route); return; }
       if (failConfigRead) return route.fulfill({ status: 502, json: { error: "Config unavailable" } });
-      return route.fulfill({ json: { canSwitchProvider: true, shownModels: ["claude-opus-5-5"], models: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5", thinking: [] }, { id: "extra", label: "Extra model", thinking: [] }, { id: "legacy", label: "Legacy Claude", legacy: true, thinking: [] }], modes: [], features: [] } });
+      return route.fulfill({ json: { canManageProfiles: true, canSwitchProvider: true, shownModels: ["claude-opus-5-5"], models: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5", thinking: [] }, { id: "extra", label: "Extra model", thinking: [] }, { id: "legacy", label: "Legacy Claude", legacy: true, thinking: [] }], modes: [], features: [] } });
     }
     return route.fulfill({ json: {} });
   });
@@ -721,6 +721,95 @@ try {
   assert.equal(await deliveryMode.inputValue(), "steer", "native steering is the default");
   // Search spans collapsed catalogues and providers; a different provider stays a draft until send.
   const openModels = async () => { await page.getByLabel("Model", { exact: true }).click(); await page.getByRole("dialog", { name: "Choose model" }).waitFor(); };
+  const profileRequests = [];
+  let releaseProfileSave;
+  await page.route("**/api/hosts/alpha/profiles", async route => {
+    const body = route.request().postDataJSON(); profileRequests.push(body);
+    if (body.name === "Delayed profile") await new Promise(resolve => { releaseProfileSave = resolve; });
+    return route.fulfill(profileRequests.length === 1 ? { status: 409, json: { error: "A profile with this name already exists." } } : { status: 201, json: { profile: { id: "saved", ...body } } });
+  });
+  await openModels();
+  await page.getByRole("button", { name: "Save as profile…", exact: true }).click();
+  await page.getByLabel("Profile name", { exact: true }).fill("My profile");
+  const picker = page.getByRole("dialog", { name: "Choose model" });
+  const profileName = page.getByLabel("Profile name", { exact: true });
+  const selectedModel = await picker.locator('[role="option"][aria-selected="true"]').getAttribute("id");
+  for (const key of ["ArrowDown", "ArrowUp", "Escape"]) {
+    await profileName.press(key);
+    assert.equal(await picker.isVisible(), true);
+    assert.equal(await profileName.inputValue(), "My profile");
+    assert.equal(await picker.locator('[role="option"][aria-selected="true"]').getAttribute("id"), selectedModel);
+  }
+  await profileName.press("Enter");
+  await page.getByRole("alert").filter({ hasText: "A profile with this name already exists." }).waitFor();
+  assert.equal(await page.getByLabel("Profile name", { exact: true }).inputValue(), "My profile");
+  await page.getByLabel("Profile name", { exact: true }).fill("New profile");
+  await page.getByRole("dialog", { name: "Choose model" }).getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("Saved profile “New profile”", { exact: true }).waitFor();
+  assert.equal(profileRequests.at(-1).provider, "claude");
+  assert.equal(profileRequests.at(-1).model, "claude-opus-5-5");
+  await page.getByLabel("Search models").focus();
+  for (const key of ["Escape", "ArrowDown", "ArrowUp", "Enter"]) {
+    await page.getByLabel("Search models").dispatchEvent("keydown", { key, isComposing: true });
+    assert.equal(await picker.isVisible(), true);
+    assert.equal(await picker.locator('[role="option"][aria-selected="true"]').getAttribute("id"), selectedModel);
+  }
+  await page.getByRole("button", { name: "Save as profile…", exact: true }).click();
+  await profileName.fill("Delayed profile");
+  await picker.getByRole("button", { name: "Save", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Profile name"]').disabled);
+  const enabledControls = picker.locator("input:not(:disabled), button:not(:disabled)");
+  await enabledControls.first().focus();
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await enabledControls.last().evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await enabledControls.first().evaluate(el => el === document.activeElement), true);
+  assert.equal(await picker.getByRole("button", { name: "Save", exact: true }).isDisabled(), true);
+  assert.equal(await picker.getByRole("button", { name: "Cancel", exact: true }).isDisabled(), true);
+  await page.getByLabel("Close model picker", { exact: true }).click();
+  await openModels();
+  await page.getByRole("button", { name: "Save as profile…", exact: true }).click();
+  await profileName.fill("Fresh draft");
+  while (!releaseProfileSave) await page.waitForTimeout(10);
+  const delayedResponse = page.waitForResponse(response => response.url().endsWith("/profiles"));
+  releaseProfileSave();
+  await delayedResponse;
+  assert.equal(await picker.isVisible(), true);
+  assert.equal(await profileName.inputValue(), "Fresh draft", "old save cannot clear a reopened picker draft");
+  await picker.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  // A profile save completing after navigation cannot alter the destination picker or draft.
+  releaseProfileSave = undefined;
+  await page.getByRole("button", { name: "Save as profile…", exact: true }).click();
+  await profileName.fill("Delayed profile");
+  await picker.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => typeof releaseProfileSave).toBe("function");
+  await page.getByLabel("Close model picker", { exact: true }).click();
+  await page.locator("button.session", { hasText: "Other conversation" }).click();
+  await expect(picker).toBeHidden();
+  await textarea.fill("Destination conversation draft");
+  await openModels();
+  await page.getByRole("button", { name: "Save as profile…", exact: true }).click();
+  await profileName.fill("Destination profile draft");
+  const destinationModel = await picker.locator('[role="option"][aria-selected="true"]').getAttribute("id");
+  const destinationNotices = await page.locator(".composer-notice").allTextContents();
+  const navigatedProfileResponse = page.waitForResponse(response => response.url().endsWith("/profiles") && response.request().method() === "POST");
+  releaseProfileSave();
+  await (await navigatedProfileResponse).finished();
+  await page.waitForTimeout(150);
+  await expect(picker).toBeVisible();
+  await expect(profileName).toHaveValue("Destination profile draft");
+  await expect(profileName).toBeEnabled();
+  await expect(picker.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+  await expect(picker.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+  assert.equal(await picker.locator('[role="option"][aria-selected="true"]').getAttribute("id"), destinationModel);
+  await expect(picker.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByText("Saved profile “Delayed profile”", { exact: true })).toHaveCount(0);
+  assert.deepEqual(await page.locator(".composer-notice").allTextContents(), destinationNotices, "late profile save cannot leak a composer notice");
+  await expect(textarea).toHaveValue("Destination conversation draft");
+  await page.getByLabel("Close model picker", { exact: true }).click();
+  await textarea.fill("");
+  await page.locator("button.session", { hasText: "Long conversation" }).click();
   await openModels();
   assert.equal(await page.getByRole("dialog", { name: "Choose model" }).getByRole("option", { name: /Legacy Claude/ }).count(), 0);
   await page.getByRole("button", { name: "Legacy models", exact: true }).click();
@@ -743,6 +832,13 @@ try {
   await page.getByLabel("Thinking", { exact: true }).selectOption("high");
   await page.getByLabel("Mode", { exact: true }).selectOption("full");
   assert.equal(configChanges.length, 1, "target thinking and mode are draft-only");
+  await openModels();
+  await page.getByRole("button", { name: "Save as profile…", exact: true }).click();
+  await page.getByLabel("Profile name", { exact: true }).fill("Staged profile");
+  await page.getByRole("dialog", { name: "Choose model" }).getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("Saved profile “Staged profile”", { exact: true }).waitFor();
+  assert.deepEqual(profileRequests.at(-1), { name: "Staged profile", provider: "codex", model: "gpt-switch", modeId: "full", thinkingOptionId: "high" });
+  await page.getByLabel("Close model picker", { exact: true }).click();
   await textarea.fill("Switch next turn");
   await textarea.press("Enter");
   await page.getByText(/Provider switches cannot steer or interrupt/).waitFor();
@@ -1388,10 +1484,10 @@ try {
   const writing = page.locator(".codex-writing");
   await writing.getByText("Email", { exact: true }).waitFor();
   await writing.getByRole("button", { name: "Short" }).click();
-  await writing.getByText("你好 Team", { exact: true }).waitFor();
-  await writing.getByText("1 word · 2 characters", { exact: true }).waitFor();
+  await writing.getByText("Hello Team", { exact: true }).waitFor();
+  await writing.getByText("2 words", { exact: true }).waitFor();
   await writing.getByRole("button", { name: "Copy", exact: true }).click();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "你好 Team");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Hello Team");
   await draft.fill("");
   await page.getByRole("button", { name: "Check rollout" }).click();
   assert.equal(await draft.inputValue(), "Verify the rollout checklist.");

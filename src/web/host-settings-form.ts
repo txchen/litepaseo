@@ -89,6 +89,7 @@ function optional(fields: Record<string, string>) {
 export function toDraft(config: Config): Draft {
   const c = clone(config);
   const values = omit(c, LIST_KEYS);
+  if (c.relay) values.relay = { ...c.relay, requireProtectedSecurity: c.relay.requireProtectedSecurity ?? true };
   values.tools = { ...c.tools, enabled: c.tools?.enabled ?? true, groups: { ...DEFAULT_DAEMON_TOOL_GROUPS, ...c.tools?.groups } };
   const providers: Record<string, ProviderDraft> = {};
   for (const [id, p] of Object.entries((c.providers ?? {}) as Record<string, any>))

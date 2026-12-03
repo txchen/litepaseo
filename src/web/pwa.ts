@@ -65,6 +65,7 @@ function keyBytes(base64url: string) {
 
 export interface PushPrefs {
   attention: boolean;
+  failures: boolean;
   turns: boolean;
 }
 

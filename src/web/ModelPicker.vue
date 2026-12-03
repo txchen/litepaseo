@@ -4,12 +4,26 @@ import type { AgentConfigOptions, ProviderOption } from "../shared/wire.ts";
 import { modelSelection, searchModels } from "./model-selection.ts";
 const props = defineProps<{
   provider: string; current: string | null; options: AgentConfigOptions; hostPath: string;
-  api: (path: string) => Promise<any>;
+  api: (path: string, method?: string, body?: unknown) => Promise<any>;
+  profileConfig?: { provider: string; model: string | null; modeId: string | null; thinkingOptionId: string | null };
 }>();
-const emit = defineEmits<{ select: [provider: ProviderOption, model: string]; close: [] }>();
+const emit = defineEmits<{ select: [provider: ProviderOption, model: string]; close: []; notice: [text: string] }>();
+const profileEditing = ref(false), profileName = ref(""), profileError = ref(""), profileBusy = ref(false);
+async function saveProfile() {
+  if (!props.profileConfig?.model || profileBusy.value) return;
+  profileBusy.value = true; profileError.value = "";
+  try {
+    const { provider, model, modeId, thinkingOptionId } = props.profileConfig;
+    const { profile } = await props.api(props.hostPath + "/profiles", "POST", { name: profileName.value, provider, model, ...(modeId ? { modeId } : {}), ...(thinkingOptionId ? { thinkingOptionId } : {}) });
+    profileEditing.value = false; profileName.value = "";
+    emit("notice", `Saved profile “${profile.name}”`);
+  } catch (error) { profileError.value = (error as Error).message; }
+  finally { profileBusy.value = false; }
+}
 const search = ref("");
 const dialog = ref<HTMLElement | null>(null);
 const input = ref<HTMLInputElement | null>(null);
+const profileInput = ref<HTMLInputElement | null>(null);
 const providers = ref<ProviderOption[]>([]);
 const filter = ref(props.provider), more = ref(false), legacy = ref(false), index = ref(0), error = ref("");
 const currentProvider = computed<ProviderOption>(() => ({ id: props.provider, label: props.provider, status: "ready", defaultModeId: null,
@@ -23,13 +37,14 @@ const rows = computed(() => search.value.trim() ? searchModels(all.value, search
   [...groups.value.preferred, ...(more.value ? groups.value.more : []), ...(legacy.value ? groups.value.legacy : [])].map(model => ({ provider: groups.value.provider, model })));
 watch([search, filter, more, legacy], () => { index.value = 0; });
 function key(event: KeyboardEvent) {
-  if (event.key === "Escape") { event.preventDefault(); emit("close"); }
   if (event.key === "Tab") {
-    const items = dialog.value?.querySelectorAll<HTMLElement>('input, button');
+    const items = dialog.value?.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)');
     const first = items?.[0], last = items?.[items.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
   }
+  if (event.isComposing || event.target === profileInput.value) return;
+  if (event.key === "Escape") { event.preventDefault(); emit("close"); }
   if (event.target !== input.value) return;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault(); index.value = (index.value + (event.key === "ArrowDown" ? 1 : -1) + rows.value.length) % (rows.value.length || 1);
@@ -66,11 +81,23 @@ async function loadProviders(path: string, api: (path: string) => Promise<any>):
         </div>
         <p v-if="!rows.length">No matching models</p>
         <template v-if="!search.trim()"><button v-if="groups.more.length" type="button" :aria-expanded="more" @click="more = !more">More models</button><button v-if="groups.legacy.length" type="button" :aria-expanded="legacy" @click="legacy = !legacy">Legacy models</button></template>
+        <footer v-if="options.canManageProfiles && profileConfig?.provider && profileConfig.model" class="profile-footer">
+          <button v-if="!profileEditing" type="button" @click="profileEditing = true; profileError = ''">Save as profile…</button>
+          <form v-else @submit.prevent="saveProfile">
+            <input ref="profileInput" v-model="profileName" aria-label="Profile name" placeholder="Profile name" maxlength="100" required :disabled="profileBusy" />
+            <button type="submit" :disabled="profileBusy || !profileName.trim()">Save</button>
+            <button type="button" :disabled="profileBusy" @click="profileEditing = false">Cancel</button>
+            <p v-if="profileError" role="alert">{{ profileError }}</p>
+          </form>
+        </footer>
       </section>
     </div>
   </Teleport>
 </template>
 <style scoped>
+.profile-footer { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
+.profile-footer form { display: flex; flex-wrap: wrap; gap: 4px; }
+.profile-footer p { width: 100%; color: var(--danger); }
 .model-picker-backdrop { position: fixed; inset: 0; z-index: 1000; background: #0005; display: flex; align-items: center; justify-content: center; padding: 16px; }
 .model-picker { width: 440px; max-width: 100%; max-height: 80dvh; overflow: auto; background: var(--surface-0); color: var(--fg); border: 1px solid var(--border); border-radius: 16px; padding: 16px; box-shadow: 0 12px 48px #0004; }
 .search-row { display: flex; gap: 8px; } input { flex: 1; min-width: 0; padding: 10px; } button { padding: 8px 12px; cursor: pointer; border-radius: 8px; } .provider-filters { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }

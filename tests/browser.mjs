@@ -108,7 +108,7 @@ try {
   const hostsEvent = {
     type: "hosts",
     hosts: [
-      { id: "alpha", label: "Alpha", state: "connected", customIcons: true },
+      { id: "alpha", label: "Alpha", state: "connected", version: "0.19.0", customIcons: true },
       { id: "beta", label: "Beta", state: "connected" },
     ],
   };
@@ -191,7 +191,7 @@ try {
       },
     }),
   );
-  let hostConfig = { appendSystemPrompt: "Original host instructions", mcp: { injectIntoAgents: true }, browserTools: { enabled: false }, agentProfiles: [], terminalProfiles: [], metadataGeneration: { providers: [] }, providers: { codex: { enabled: true } } };
+  let hostConfig = { relay: { enabled: true }, appendSystemPrompt: "Original host instructions", mcp: { injectIntoAgents: true }, browserTools: { enabled: false }, agentProfiles: [], terminalProfiles: [], metadataGeneration: { providers: [] }, providers: { codex: { enabled: true } } };
   const hostSettingsWrites = [];
   const providerRefreshes = [];
   /** What a conversation holds (the plain request and the stream send the same). */
@@ -206,7 +206,7 @@ try {
         seqEnd: 1,
         timestamp: "t",
         provider: "codex",
-        item: { type: "assistant_message", text: markdownOverride ?? `Hello from ${host}\n\nHeading ${host}\n===\n\n[reference][dest]\n\n[dest]: https://example.com/${host}\n\n<script>window.markdownUnsafe = true</script>\n\n\`\`\`ts\nconst safe = "中文";\n\`\`\`` },
+        item: { type: "assistant_message", text: markdownOverride ?? `Hello from ${host}\n\nHeading ${host}\n===\n\n[reference][dest]\n\n[dest]: https://example.com/${host}\n\n<script>window.markdownUnsafe = true</script>\n\n\`\`\`ts\nconst safe = "English";\n\`\`\`` },
       },
       {
         seqStart: 2,
@@ -230,8 +230,9 @@ try {
     const host = p.split("/")[3];
     if (p.endsWith("/settings")) {
       if (route.request().method() === 'PATCH') { const body = route.request().postDataJSON(); hostSettingsWrites.push(body); hostConfig = { ...hostConfig, ...body.patch }; }
-      return route.fulfill({json: {config: hostConfig, revision: 'r' + hostSettingsWrites.length, features: {agentProfiles:true,daemonStatusRpc:true,connectedClients:true}, version:'0.15.3'}});
+      return route.fulfill({json: {config: hostConfig, revision: 'r' + hostSettingsWrites.length, features: {agentProfiles:true,daemonStatusRpc:true,connectedClients:true,relayConfig:true,relayProtectedSecurity:true,daemonToolsConfig:true,tailscale:true}, version:'0.15.3'}});
     }
+    if (/^\/api\/hosts\/[^/]+\/status$/.test(p)) return route.fulfill({ json: { tailscale: { state: "off" } } });
     if (p.endsWith('/lifecycle')) return route.fulfill({json:null});
     if (p.endsWith('/settings/providers') || p.endsWith('/settings/providers/refresh')) {
       const refresh = p.endsWith('/refresh');
@@ -499,7 +500,7 @@ try {
   await page.getByText("Hello from beta", { exact: true }).waitFor();
   await page.locator('.markstream-vue h1').filter({ hasText: 'Heading beta' }).waitFor();
   assert.equal(await page.locator('.markstream-vue a').getAttribute('href'), 'https://example.com/beta');
-  assert.match(await page.locator('.markstream-vue pre').textContent(), /const safe = "中文";/);
+  assert.match(await page.locator('.markstream-vue pre').textContent(), /const safe = "English";/);
   assert.equal(await page.evaluate(() => window.markdownUnsafe), undefined);
   assert.equal(await page.locator('.markstream-vue script').count(), 0);
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -512,7 +513,7 @@ try {
   const terminalInput = [];
   await page.route('**/api/hosts/*/terminals**', route => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('/stream')) return route.fulfill(sse({ t: 'o', d: Buffer.from('中文 😀 e\u0301 ┌──┐ \ue0b0\r\nready> ').toString('base64') }));
+    if (path.endsWith('/stream')) return route.fulfill(sse({ t: 'o', d: Buffer.from('English 😀 e\u0301 ┌──┐ \ue0b0\r\nready> ').toString('base64') }));
     if (path.endsWith('/input')) {
       terminalInput.push(route.request().postDataJSON());
       return route.fulfill({ json: { ok: true } });
@@ -546,9 +547,9 @@ try {
   await resync();
   await page.getByText('stream-tail-one', { exact: true }).waitFor();
   await page.evaluate(() => { window.stableParagraph = [...document.querySelectorAll('.markstream-vue p')].find(p => p.textContent === 'Stable paragraph'); });
-  markdownOverride += '-中文-two';
+  markdownOverride += '-English-two';
   await resync();
-  await page.getByText('stream-tail-one-中文-two', { exact: true }).waitFor();
+  await page.getByText('stream-tail-one-English-two', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.stableParagraph === [...document.querySelectorAll('.markstream-vue p')].find(p => p.textContent === 'Stable paragraph')), true);
   markdownOverride += '\n\n```ts\n' + 'const line = 1;\n'.repeat(300) + '```';
   await resync();
@@ -813,6 +814,15 @@ try {
   await page.getByRole('button', {name:/Hosts, /}).click();
   await page.locator('.card-row', {hasText:'Alpha'}).getByRole('button',{name:'Settings',exact:true}).click();
   await page.getByRole('heading',{name:'Alpha',exact:true}).waitFor();
+  await expect(page.getByLabel("Require protected relay sessions", { exact: true })).toBeChecked();
+  await page.getByLabel("Require protected relay sessions", { exact: true }).uncheck();
+  await page.getByLabel("Require protected relay sessions", { exact: true }).check();
+  await expect(page.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(0);
+  await page.locator(".hs-nav").getByRole("button", { name: "Tailscale", exact: true }).click();
+  await expect(page.locator("#hs-tailscale")).toBeInViewport();
+  await page.locator(".hs-nav").getByRole("button", { name: "Connected devices", exact: true }).click();
+  await expect(page.locator("#hs-devices")).toBeInViewport();
+  await expect(page.getByText("Offer enabled Paseo tools to agents on this host.")).toBeVisible();
   await page.getByRole("button", { name: "Devices", exact: true }).waitFor();
   assert.equal(deviceReads, 0);
   await page.getByRole("button", { name: "Devices", exact: true }).click();
@@ -1119,15 +1129,23 @@ try {
   // Settings → authenticator: enroll with a real TOTP code, sign out, sign back in with a code.
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByText("Push notifications").waitFor();
-  await page.getByLabel('Instance name',{exact:true}).fill('家里 · Build');
+  const hostShortcut = page.locator(".card-row", { hasText: "Alpha" });
+  await expect(hostShortcut).toContainText("Paseo 0.19.0");
+  await hostShortcut.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("heading", { name: "Alpha", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Back to hosts", exact: true }).click();
+  await page.getByRole("heading", { name: "Hosts", exact: true }).waitFor();
+  await expect(page.locator(".card-row", { hasText: "Alpha" })).toContainText("Paseo 0.19.0");
+  await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+  await page.getByLabel('Instance name',{exact:true}).fill('Home · Build');
   await page.getByRole('button',{name:'Save instance name',exact:true}).click();
   await page.getByText('Instance name saved.',{exact:true}).waitFor();
-  await expect(page).toHaveTitle(/家里 · Build · LitePaseo$/);
-  assert.equal(await page.locator('.instance-name').textContent(),'家里 · Build');
+  await expect(page).toHaveTitle(/Home · Build · LitePaseo$/);
+  assert.equal(await page.locator('.instance-name').textContent(),'Home · Build');
   const namedContext = await browser.newContext({ storageState: await page.context().storageState() });
   const namedInstance = await namedContext.newPage();
   await namedInstance.goto(`http://127.0.0.1:${port}`);
-  await expect(namedInstance).toHaveTitle('家里 · Build · LitePaseo');
+  await expect(namedInstance).toHaveTitle('Home · Build · LitePaseo');
   await page.getByLabel('Instance name',{exact:true}).fill('');
   await page.getByRole('button',{name:'Save instance name',exact:true}).click();
   await expect(namedInstance).toHaveTitle('LitePaseo'); // actual SSE updates another open tab
@@ -1178,6 +1196,36 @@ try {
   await brave.getByText("Brave turns push off by default. Open brave://settings/privacy").waitFor();
   await brave.close();
 
+  // Push preferences survive a page reload with the registered browser subscription.
+  const pushPage = await browser.newPage({ storageState: await page.context().storageState() });
+  let pushPrefs = { attention: true, failures: true, turns: true };
+  const pushWrites = [];
+  await pushPage.addInitScript(() => {
+    Object.defineProperty(Notification, "permission", { configurable: true, get: () => "granted" });
+    PushManager.prototype.getSubscription = async () => ({
+      endpoint: "https://push.example/browser",
+      toJSON: () => ({ endpoint: "https://push.example/browser", keys: { p256dh: "key", auth: "auth" } }),
+    });
+  });
+  await pushPage.route("**/api/stream**", route => route.fulfill(sse(hostsEvent, workspacesEvent)));
+  await pushPage.route("**/api/push/status", route => route.fulfill({ json: { subscribed: true, prefs: pushPrefs } }));
+  await pushPage.route("**/api/push/subscribe", route => {
+    pushPrefs = route.request().postDataJSON().prefs;
+    pushWrites.push(pushPrefs);
+    return route.fulfill({ json: { ok: true } });
+  });
+  await pushPage.goto(`http://127.0.0.1:${port}`);
+  await pushPage.getByRole("button", { name: "Settings", exact: true }).click();
+  const failureToggle = pushPage.getByRole("checkbox", { name: /When a turn fails/ });
+  await expect(failureToggle).toBeChecked();
+  await failureToggle.uncheck();
+  await expect(failureToggle).toBeEnabled();
+  assert.deepEqual(pushWrites, [{ attention: true, failures: false, turns: true }]);
+  await pushPage.reload();
+  await pushPage.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(failureToggle).not.toBeChecked();
+  await pushPage.close();
+
   // Phone: opening a conversation is a history entry; system back returns to the list.
   const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState() });
   phone.on("pageerror", (e) => errors.push(e.message));
@@ -1207,6 +1255,14 @@ try {
   await phone.route('**/api/usage**', route => route.fulfill({json: {accounts: [{key: 'codex', name: 'Codex (user@example.com)', windows: [{id: 'week', label: 'Weekly', shortLabel: 'wk', remainingPct: 72}], hosts: ['Alpha']}], unavailableHosts: []}}));
   await phone.goto(`http://127.0.0.1:${port}`);
   await phone.locator('.usage-summary').waitFor();
+  await phone.route("**/api/hosts/alpha/settings", route => route.fulfill({ json: { config: hostConfig, revision: "mobile", features: {}, version: "0.19.0" } }));
+  await phone.getByRole("button", { name: "Settings", exact: true }).click();
+  await phone.locator(".card-row", { hasText: "Alpha" }).getByRole("button", { name: "Settings", exact: true }).click();
+  await phone.getByRole("heading", { name: "Alpha", exact: true }).waitFor();
+  await phone.getByRole("button", { name: "Back to hosts", exact: true }).click();
+  await phone.getByRole("heading", { name: "Hosts", exact: true }).waitFor();
+  await phone.getByRole("button", { name: "Back", exact: true }).click();
+
   // Model the iPhone home-indicator inset: only the bottom toolbar owns this space.
   await phone.addStyleTag({content: ':root { --safe-area-bottom: 34px; }'});
   const footerLayout = await phone.evaluate(() => {

@@ -47,7 +47,7 @@ async function removeHost(host: HostState) {
           <span class="status-dot" :class="h.state === 'connected' ? 'is-idle-ok' : 'is-offline'"></span>
           <div class="grow">
             <div class="row-title">{{ h.label }}</div>
-            <div class="row-sub">{{ h.state }}</div>
+            <div class="row-sub">{{ h.state === 'connected' && h.version ? `Paseo ${h.version}` : h.state }}</div>
             <p v-if="h.diagnostic?.error" class="row-sub is-error" role="status">{{ h.diagnostic.error.message }}</p>
             <div v-if="h.diagnostic?.lastConnectedAt" class="row-sub">Last connected: {{ new Date(h.diagnostic.lastConnectedAt).toLocaleString() }}</div>
             <div v-if="h.diagnostic?.attempt" class="row-sub">Connection attempt {{ h.diagnostic.attempt }}</div>

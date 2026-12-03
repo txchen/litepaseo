@@ -115,3 +115,24 @@ test("provider rows: reported providers first, then new drafts, with the draft's
   assert.equal(fresh.saved, false);
   assert.equal(fresh.pendingToggle, false);
 });
+
+test("protected relay defaults are clean and only explicit disabling is patched", () => {
+  for (const relay of [{ enabled: true }, { enabled: true, requireProtectedSecurity: true }]) {
+    const saved = { relay };
+    const draft = toDraft(saved);
+    assert.equal(draft.values.relay.requireProtectedSecurity, true);
+    assert.deepEqual(buildPatch(saved, draft), {});
+    draft.values.relay.requireProtectedSecurity = false;
+    assert.deepEqual(buildPatch(saved, draft), { relay: { requireProtectedSecurity: false } });
+    draft.values.relay.requireProtectedSecurity = true;
+    assert.deepEqual(buildPatch(saved, draft), {});
+  }
+});
+
+test("explicitly unprotected enabled relay can enable protection with a sparse patch", () => {
+  const saved = { relay: { enabled: true, requireProtectedSecurity: false } };
+  const draft = toDraft(saved);
+  assert.deepEqual(buildPatch(saved, draft), {});
+  draft.values.relay.requireProtectedSecurity = true;
+  assert.deepEqual(buildPatch(saved, draft), { relay: { requireProtectedSecurity: true } });
+});

@@ -362,6 +362,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     const snapshot = await client.api.providers.snapshot();
     const entry = snapshot.entries.find((p) => p.provider === facts.provider);
     const options: AgentConfigOptions = {
+      canManageProfiles: client.driver.getLastServerInfoMessage?.()?.features?.agentProfiles === true,
       canSwitchProvider: client.driver.getLastServerInfoMessage?.()?.features?.providerSwitching === true && typeof client.driver.switchAgentProvider === "function",
       ...(entry?.shownModels ? { shownModels: entry.shownModels } : {}),
       models: (entry?.models ?? [])

@@ -125,8 +125,8 @@ export function registerHostSettings<E extends Env>(app: Hono<E>, hosts: Hosts) 
   const stopPruning = hosts.onHostsChanged(() => {
     for (const [host, job] of jobs) if (job.state !== "running" && !hosts.clients.has(host)) jobs.delete(host);
   });
-  app.use("/api/hosts/:host/settings", async (c, next) => {
-    if (c.req.method !== "PATCH") return next();
+  app.use("/api/hosts/:host/*", async (c, next) => {
+    if (!((c.req.method === "PATCH" && c.req.path.endsWith("/settings")) || (c.req.method === "POST" && c.req.path.endsWith("/profiles")))) return next();
     const host = c.req.param("host"),
       previous = writers.get(host) ?? Promise.resolve();
     let release!: () => void;
@@ -140,6 +140,37 @@ export function registerHostSettings<E extends Env>(app: Hono<E>, hosts: Hosts) 
     } finally {
       release();
       if (writers.get(host) === current) writers.delete(host);
+    }
+  });
+  app.post("/api/hosts/:host/profiles", async (c) => {
+    const input = z.object({
+      name: z.string().trim().min(1).max(100),
+      provider: z.string().trim().min(1).max(200),
+      model: z.string().trim().min(1).max(300).optional(),
+      modeId: z.string().trim().min(1).max(200).optional(),
+      thinkingOptionId: z.string().trim().min(1).max(200).optional(),
+    }).strict().safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "Invalid profile: check the name and configuration fields." }, 400);
+    const driver = hosts.get(c.req.param("host")).driver;
+    if (driver.getLastServerInfoMessage()?.features?.agentProfiles !== true)
+      return c.json({ error: "Agent profiles are unavailable on this host." }, 409);
+    try {
+      const { config } = await driver.getDaemonConfig();
+      const profiles = config.agentProfiles ?? [];
+      if (profiles.some(p => p.name.trim().toLowerCase() === input.data.name.toLowerCase()))
+        return c.json({ error: "A profile with this name already exists." }, 409);
+      const slug = input.data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "profile";
+      let id = slug;
+      for (let suffix = 2; profiles.some(p => p.id === id); suffix++) id = `${slug}-${suffix}`;
+      const profile = { id, ...input.data };
+      const next = [...profiles, profile];
+      await driver.patchDaemonConfig({ agentProfiles: next });
+      const saved = await driver.getDaemonConfig();
+      if (!retained(next, saved.config.agentProfiles))
+        return c.json({ error: "The host did not retain the profiles. Reload host settings before retrying." }, 409);
+      return c.json({ profile }, 201);
+    } catch {
+      return c.json({ error: "Could not save the profile. Reload host settings before retrying." }, 502);
     }
   });
   app.get("/api/hosts/:host/settings", async (c) => {

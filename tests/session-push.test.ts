@@ -96,6 +96,12 @@ test("cookie sign-in, CSRF header, revocation, and a daemon update becoming a pu
     const subscribe = { method: "POST", body: { subscription, prefs: { attention: true, turns: true } }, cookie };
     assert.equal((await call("/push/subscribe", subscribe)).status, 403);
     assert.equal((await call("/push/subscribe", { ...subscribe, csrf: true })).status, 200);
+    for (const prefs of [{ attention: true, turns: true }, { attention: true, failures: true, turns: false }, { attention: true, failures: false, turns: true }]) {
+      assert.equal((await call("/push/subscribe", { ...subscribe, body: { subscription, prefs }, csrf: true })).status, 200);
+      const status = await (await call("/push/status", { method: "POST", cookie, csrf: true, body: { endpoint: subscription.endpoint } })).json();
+      assert.deepEqual(status.prefs, { ...prefs, failures: prefs.failures ?? prefs.turns });
+    }
+    await call("/push/subscribe", { ...subscribe, csrf: true });
     assert.match((await (await call("/push/key", { cookie })).json()).publicKey, /^[\w-]{80,}$/);
 
     // A timeline subscription alone does not mean the conversation is visible.

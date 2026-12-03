@@ -340,3 +340,52 @@ test("while a device is in use, pushes wait; a conversation opened meanwhile is 
     assert.equal(t.sent.length, 1, "nobody at a device: no wait");
   } finally { t.cleanup(); }
 });
+
+for (const [failures, turns] of [[true, false], [false, true], [undefined, true], [undefined, false]] as const) {
+  test(`turn preference isolation: failures=${failures}, turns=${turns}`, async () => {
+    const t = setup();
+    try {
+      t.store.savePushSubscription({ endpoint: "https://push.example/split", sessionId: "s1", p256dh: "k", auth: "a", prefs: { attention: true, failures, turns }, created: 0 });
+      t.notifier.transition(summary({ status: "running" }), summary({ status: "error" }));
+      await t.settle();
+      assert.equal(t.sent.length, (failures ?? turns) ? 1 : 0);
+      t.notifier.transition(summary({ key: "h:b", status: "running", cwd: "/other", project: "other" }), summary({ key: "h:b", cwd: "/other", project: "other" }));
+      await t.settle();
+      assert.equal(t.sent.length, Number(failures ?? turns) + Number(turns));
+    } finally { t.cleanup(); }
+  });
+}
+
+test("digest cache separates failure-only and completion-only devices", async () => {
+  const t = setup();
+  try {
+    for (const [endpoint, failures, turns] of [["failures", true, false], ["completions", false, true]] as const)
+      t.store.savePushSubscription({ endpoint: `https://push.example/${endpoint}`, sessionId: "s1", p256dh: "k", auth: "a", prefs: { attention: true, failures, turns }, created: 0 });
+    t.notifier.transition(summary({ status: "running" }), summary({ status: "error" }));
+    await t.settle();
+    assert.deepEqual(t.sent.map(s => s.endpoint), ["https://push.example/failures"]);
+    t.notifier.transition(summary({ key: "h:b", status: "running" }), summary({ key: "h:b" }));
+    t.tick(PROJECT_COOLDOWN_MS);
+    await t.settle();
+    assert.deepEqual(t.sent.map(s => s.endpoint), ["https://push.example/failures", "https://push.example/completions"]);
+    assert.ok(!t.sent[1].message.body.includes("failed"));
+  } finally { t.cleanup(); }
+});
+
+test("digest cache isolates failures when attention and turns are identical", async () => {
+  const t = setup();
+  try {
+    for (const failures of [true, false])
+      t.store.savePushSubscription({ endpoint: `https://push.example/${failures}`, sessionId: "s1", p256dh: "k", auth: "a", prefs: { attention: true, turns: false, failures }, created: 0 });
+    t.notifier.transition(summary({ status: "running" }), summary({ status: "error" }));
+    await t.settle();
+    assert.deepEqual(t.sent.map(s => s.endpoint), ["https://push.example/true"]);
+    t.sent.length = 0;
+    t.notifier.transition(summary({ status: "error" }), summary({ status: "running" }));
+    t.notifier.transition(summary({ status: "running" }), summary());
+    await t.settle();
+    t.tick(PROJECT_COOLDOWN_MS);
+    await t.settle();
+    assert.deepEqual(t.sent, [], "ordinary finishes reach neither subscription");
+  } finally { t.cleanup(); }
+});

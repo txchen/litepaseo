@@ -401,7 +401,7 @@ function restoreProvider(id: string) {
         <label class="switch-row hs-inline-switch">
           <span class="grow">
             <span class="row-title">Paseo tools</span>
-            <span class="row-sub">Offer Paseo's orchestration tools to agents of this provider.</span>
+            <span class="row-sub">Offer the host's enabled Paseo agent tools to agents of this provider.</span>
           </span>
           <input
             type="checkbox"

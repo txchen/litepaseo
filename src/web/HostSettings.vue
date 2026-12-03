@@ -186,6 +186,8 @@ const sections = computed(() =>
     ["plugins", "Plugins", !!features.value.pluginManagement],
     ["relay", "Relay", !!draft.value?.values.relay && !!features.value.relayConfig],
     ["daemon", "Daemon", true],
+    ["tailscale", "Tailscale", !!features.value.tailscale],
+    ["devices", "Connected devices", !!features.value.connectedClients],
   ].filter(([, , shown]) => shown) as [string, string, boolean][],
 );
 function jump(id: string) {
@@ -265,7 +267,7 @@ onUnmounted(() => {
                 </div>
                 <input v-model="draft.values.relay.enabled" type="checkbox" class="switch" aria-label="Relay connections" />
               </label>
-              <label v-if="draft.values.relay.requireProtectedSecurity !== undefined" class="card-row switch-row">
+              <label v-if="features.relayProtectedSecurity || saved?.relay?.requireProtectedSecurity !== undefined" class="card-row switch-row">
                 <div class="grow">
                   <div class="row-title">Require protected relay sessions</div>
                   <div class="row-sub">Admit only relay sessions with end-to-end endpoint security.</div>

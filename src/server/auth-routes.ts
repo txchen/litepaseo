@@ -174,7 +174,7 @@ export function registerAuthRoutes(
           endpoint: z.string().url().max(2000).refine((u) => u.startsWith("https://")),
           keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }),
         }),
-        prefs: z.object({ attention: z.boolean(), turns: z.boolean() }),
+        prefs: z.object({ attention: z.boolean(), failures: z.boolean().optional(), turns: z.boolean() }),
       })
       .parse(await c.req.json());
     store.savePushSubscription({
@@ -182,7 +182,7 @@ export function registerAuthRoutes(
       sessionId: session.id,
       p256dh: input.subscription.keys.p256dh,
       auth: input.subscription.keys.auth,
-      prefs: input.prefs,
+      prefs: { ...input.prefs, failures: input.prefs.failures ?? input.prefs.turns },
       created: Date.now(),
     });
     return c.json({ ok: true });
@@ -190,7 +190,7 @@ export function registerAuthRoutes(
   app.post("/api/push/status", async (c) => {
     const input = endpoint.parse(await c.req.json());
     const found = store.pushSubscriptions().find((s) => s.endpoint === input.endpoint);
-    return c.json(found ? { subscribed: true, prefs: found.prefs } : { subscribed: false });
+    return c.json(found ? { subscribed: true, prefs: { ...found.prefs, failures: found.prefs.failures ?? found.prefs.turns } } : { subscribed: false });
   });
   app.post("/api/push/unsubscribe", async (c) => {
     const input = endpoint.parse(await c.req.json());

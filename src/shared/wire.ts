@@ -146,6 +146,7 @@ export interface HostDiagnostic {
   error?: { code: string; message: string };
 }
 export interface HostState {
+  version?: string | null;
   id: string;
   label: string;
   state: string;
@@ -368,6 +369,7 @@ export type AgentFeatureOption =
 
 /** What the composer can change on a running agent: loaded on demand, not streamed. */
 export interface AgentConfigOptions {
+  canManageProfiles?: boolean;
   canSwitchProvider?: boolean;
   shownModels?: string[];
   models: { id: string; label: string; legacy?: boolean; thinking: { id: string; label: string }[]; defaultThinkingId: string | null }[];

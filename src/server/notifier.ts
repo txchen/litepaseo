@@ -83,7 +83,7 @@ export function webPushSender(store: Store, subject: string): PushSender {
 }
 
 const projectTag = (agent: AgentSummary) => `project:${agent.hostId}:${agent.projectKey ?? agent.project}`;
-const prefFor = (kind: NotificationKind): keyof PushPrefs => (kind === "attention" ? "attention" : "turns");
+const wants = (prefs: PushPrefs, kind: NotificationKind) => kind === "attention" ? prefs.attention : kind === "turn-failed" ? prefs.failures ?? prefs.turns : prefs.turns;
 /** A turn is under way: the daemon's own flag when known, else the status. */
 const turnActive = (agent: AgentSummary) => agent.turnActive ?? agent.status === "running";
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -248,8 +248,7 @@ export class Notifier {
     if (now - (this.recent.get(dedupeKey) ?? -Infinity) < DEDUPE_MS) return;
     this.recent.set(dedupeKey, now);
     if (this.recent.size > 5000) this.recent.clear();
-    const pref = prefFor(kind);
-    if (this.isViewing(agent.key) || !this.store.pushSubscriptions().some((s) => s.prefs[pref])) return;
+    if (this.isViewing(agent.key) || !this.store.pushSubscriptions().some((s) => wants(s.prefs, kind))) return;
     // When the event happened, not when its preview was ready: a look meanwhile counts as seen.
     const at = this.now();
     const event = { kind, cancelled: false };
@@ -301,9 +300,9 @@ export class Notifier {
       digest.lastSent = now;
       const messages = new Map<string, PushMessage | null>();
       for (const subscription of this.store.pushSubscriptions()) {
-        const prefs = `${subscription.prefs.attention}:${subscription.prefs.turns}`;
+        const prefs = `${subscription.prefs.attention}:${subscription.prefs.failures ?? subscription.prefs.turns}:${subscription.prefs.turns}`;
         if (!messages.has(prefs)) {
-          const mine = shown.filter((e) => subscription.prefs[prefFor(e.kind)]);
+          const mine = shown.filter((e) => wants(subscription.prefs, e.kind));
           messages.set(prefs, mine.some((e) => released.has(e)) ? this.compose(tag, mine) : null);
         }
         const message = messages.get(prefs);

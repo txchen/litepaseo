@@ -1086,6 +1086,9 @@ onUnmounted(() => {
       <Settings
         v-if="tab === 'settings'"
         :request="api"
+        :hosts="hosts"
+        @open-hosts="settingsHost = null; tab = 'hosts'"
+        @open-host-settings="(host) => { settingsHost = hosts.find(h => h.id === host.id) ?? null; tab = 'hosts'; }"
         :instance-name="instanceName"
         @instance-changed="(name) => instanceName = name"
         :totp-enabled="!!authInfo?.totp"

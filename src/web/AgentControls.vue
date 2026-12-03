@@ -257,7 +257,7 @@ const RING = 2 * Math.PI * 7;
       </svg>
       <span>{{ context.percent }}%</span>
     </span>
-    <ModelPicker v-if="pickerOpen && options" :provider="agent.provider" :current="model" :options="options" :host-path="path.split('/agents/')[0]!" :api="api" @select="selectModel" @close="closePicker" />
+    <ModelPicker v-if="pickerOpen && options" :provider="agent.provider" :current="model" :options="options" :profile-config="{ provider: target?.provider.id ?? agent.provider, model, modeId: mode, thinkingOptionId: thinking }" @notice="emit('notice', $event)" :host-path="path.split('/agents/')[0]!" :api="api" @select="selectModel" @close="closePicker" />
   </div>
 </template>
 

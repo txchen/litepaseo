@@ -236,3 +236,48 @@ test("custom providers can be removed; built-ins and unsupported hosts refuse", 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("profile shortcut validates, serializes, preserves profiles and sanitizes failures", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lp-profiles-")), store = new Store(dir), hosts = new Hosts();
+  let config: any = { agentProfiles: [{ id: "review", name: "Original", provider: "codex" }] };
+  let supported = true, fail = false, retain = true;
+  hosts.clients.set("a", { driver: {
+    getLastServerInfoMessage: () => ({ features: { agentProfiles: supported } }),
+    getDaemonConfig: async () => { if (fail) throw new Error("secret diagnostic"); return { config }; },
+    patchDaemonConfig: async (patch: any) => { await new Promise(r => setTimeout(r, 5)); if (retain) config = { ...config, ...patch }; },
+  } } as never);
+  const app = createApp(store, hosts, "test-token", "/missing");
+  const post = (body: unknown) => app.request("/api/hosts/a/profiles", { method: "POST", headers: { authorization: "Bearer test-token", "content-type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await app.request("/api/hosts/a/profiles", { method: "POST" })).status, 401);
+    for (const body of [{ name: " ", provider: "codex" }, { name: "x", provider: "codex", extra: true }, { name: "x", provider: "codex", model: "" }]) assert.equal((await post(body)).status, 400);
+    const results = await Promise.all([post({ name: "Review", provider: "codex", model: "m" }), post({ name: "Second", provider: "pi" })]);
+    assert.deepEqual(results.map(r => r.status), [201, 201]);
+    assert.equal((await results[0].json()).profile.id, "review-2");
+    assert.equal(config.agentProfiles.length, 3);
+    const headers = { authorization: "Bearer test-token", "content-type": "application/json" };
+    const snapshot = await (await app.request("/api/hosts/a/settings", { headers })).json();
+    const [created, stale] = await Promise.all([
+      post({ name: "Concurrent", provider: "codex" }),
+      app.request("/api/hosts/a/settings", { method: "PATCH", headers, body: JSON.stringify({ revision: snapshot.revision, patch: { agentProfiles: [] } }) }),
+    ]);
+    assert.equal(created.status, 201);
+    assert.equal(stale.status, 409, "settings edits wait for profile creation and detect the changed revision");
+    assert.equal(config.agentProfiles.length, 4);
+    assert.equal((await post({ name: " REVIEW ", provider: "pi" })).status, 409);
+    for (const [name, id] of [["!!!", "profile"], ["???", "profile-2"], ["...", "profile-3"], ["Café", "caf"]]) {
+      const response = await post({ name, provider: "pi" });
+      assert.equal(response.status, 201);
+      assert.deepEqual((await response.json()).profile, { id, name, provider: "pi" });
+      assert.ok(config.agentProfiles.some((profile: any) => profile.id === id && profile.name === name));
+    }
+    supported = false;
+    assert.equal((await post({ name: "Third", provider: "pi" })).status, 409);
+    supported = true; retain = false;
+    assert.equal((await post({ name: "Third", provider: "pi" })).status, 409);
+    fail = true;
+    const failed = await post({ name: "Third", provider: "pi" });
+    assert.equal(failed.status, 502);
+    assert.ok(!(await failed.text()).includes("secret"));
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});

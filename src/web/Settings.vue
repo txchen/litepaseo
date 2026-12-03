@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import type { HostState } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
 import { confirmAction } from "./confirm.ts";
 import { PALETTES, applyPalette, applyTheme, palette, theme } from "./theme.ts";
@@ -19,10 +20,11 @@ import {
 
 const props = defineProps<{
   request: (path: string, method?: string, body?: unknown) => Promise<any>;
+  hosts: HostState[];
   totpEnabled: boolean;
   instanceName: string;
 }>();
-const emit = defineEmits<{ instanceChanged: [name: string]; back: []; signedOut: []; totpChanged: [enabled: boolean]; dictationChanged: [configured: boolean]; suggestionsChanged: [configured: boolean] }>();
+const emit = defineEmits<{ openHosts: []; openHostSettings: [host: { id: string; label: string }]; instanceChanged: [name: string]; back: []; signedOut: []; totpChanged: [enabled: boolean]; dictationChanged: [configured: boolean]; suggestionsChanged: [configured: boolean] }>();
 
 const nameDraft = ref(props.instanceName);
 const nameBusy = ref(false), nameError = ref(""), nameSaved = ref(false);
@@ -137,7 +139,7 @@ function cancelSuggestion() {
 // ---- notifications ---------------------------------------------------------------------------
 const support = pushSupport();
 const subscription = ref<PushSubscription | null>(null);
-const prefs = ref<PushPrefs>({ attention: true, turns: true });
+const prefs = ref<PushPrefs>({ attention: true, failures: true, turns: true });
 const permission = ref(typeof Notification === "undefined" ? "default" : Notification.permission);
 const pushBusy = ref(false);
 const pushMessage = ref("");
@@ -148,7 +150,7 @@ async function refreshPush() {
   subscription.value = await currentSubscription();
   if (!subscription.value) return;
   const status = await props.request("/push/status", "POST", { endpoint: subscription.value.endpoint });
-  if (status.subscribed) prefs.value = status.prefs;
+  if (status.subscribed) prefs.value = { ...status.prefs, failures: status.prefs.failures ?? status.prefs.turns };
   else subscription.value = null; // registered in the browser but unknown to this server
 }
 async function pushAction(fn: () => Promise<void>) {
@@ -281,6 +283,15 @@ onMounted(() => {
         <div class="form-actions"><button class="btn btn-primary" :disabled="nameBusy || nameDraft === instanceName">{{ nameBusy ? 'Saving…' : 'Save instance name' }}</button></div>
         <p v-if="nameError" class="setting-note is-error" role="alert">{{ nameError }}</p><p v-if="nameSaved" class="setting-note" role="status">Instance name saved.</p>
       </form>
+      <h2 class="section-label">Host settings</h2>
+      <div class="card">
+        <div v-for="host in hosts" :key="host.id" class="card-row">
+          <span class="status-dot" :class="host.state === 'connected' ? 'is-idle-ok' : 'is-offline'"></span>
+          <div class="grow"><div class="row-title">{{ host.label }}</div><div class="row-sub">{{ host.state === 'connected' && host.version ? `Paseo ${host.version}` : host.state }}</div></div>
+          <button class="btn btn-outline" :disabled="host.state !== 'connected'" @click="emit('openHostSettings', host)">Settings</button>
+        </div>
+        <div v-if="!hosts.length" class="card-row"><span class="grow row-sub">Add a host to configure its daemon.</span><button class="btn btn-outline" @click="emit('openHosts')">Hosts</button></div>
+      </div>
       <h2 class="section-label">Appearance</h2>
       <div class="card">
         <div class="card-row">
@@ -408,8 +419,15 @@ onMounted(() => {
           </label>
           <label class="card-row switch-row">
             <div class="grow">
+              <div class="row-title">When a turn fails</div>
+              <div class="row-sub">Errors and failed runs</div>
+            </div>
+            <input v-model="prefs.failures" class="switch" type="checkbox" :disabled="pushBusy" @change="savePrefs" />
+          </label>
+          <label class="card-row switch-row">
+            <div class="grow">
               <div class="row-title">When a turn finishes</div>
-              <div class="row-sub">Including failed turns</div>
+              <div class="row-sub">Completed replies</div>
             </div>
             <input v-model="prefs.turns" class="switch" type="checkbox" :disabled="pushBusy" @change="savePrefs" />
           </label>

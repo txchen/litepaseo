@@ -20,6 +20,7 @@ export interface LoginSession {
 }
 export interface PushPrefs {
   attention: boolean;
+  failures?: boolean;
   turns: boolean;
 }
 export interface PushSubscriptionRecord {
@@ -30,6 +31,7 @@ export interface PushSubscriptionRecord {
   prefs: PushPrefs;
   created: number;
 }
+export const normalizePushPrefs = (prefs: PushPrefs) => ({ ...prefs, failures: prefs.failures ?? prefs.turns });
 const toSession = (r: Record<string, unknown>): LoginSession => ({
   id: String(r.id),
   secretHash: String(r.secret_hash),
@@ -141,7 +143,7 @@ export class Store {
         sessionId: String(r.session_id),
         p256dh: String(r.p256dh),
         auth: String(r.auth),
-        prefs: JSON.parse(String(r.prefs)) as PushPrefs,
+        prefs: normalizePushPrefs(JSON.parse(String(r.prefs)) as PushPrefs),
         created: Number(r.created),
       }));
   }

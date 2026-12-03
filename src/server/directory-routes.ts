@@ -44,6 +44,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
       id: h.id,
       label: h.label,
       state: hosts.state(h.id),
+      version: hosts.clients.get(h.id)?.driver.getLastServerInfoMessage?.()?.version ?? null,
       diagnostic: hosts.diagnostic(h.id),
       ...(customIcons(hosts, h.id) ? { customIcons: true } : {}),
       ...(isLocalConnection(h.connection) ? { local: true } : {}),

@@ -23,6 +23,7 @@ useDialog(sheet, () => emit("close"));
 const connected = computed(() => props.hosts.filter((h) => h.state === "connected"));
 const hostId = ref(connected.value.find((h) => h.id === props.initialHostId)?.id ?? connected.value[0]?.id ?? "");
 const query = ref("");
+const newWorkspace = ref(false);
 const providerFilter = ref("");
 const limit = ref(50);
 
@@ -114,6 +115,7 @@ async function importOne(entry: ImportableSessionEntry) {
         providerId: entry.providerId,
         providerHandleId: entry.providerHandleId,
         cwd: entry.cwd,
+        ...(newWorkspace.value ? { newWorkspace: true } : {}),
       },
       60_000,
     );
@@ -157,6 +159,7 @@ onMounted(() => {
           {{ pe.provider }}: {{ pe.message }}
         </span>
       </div>
+      <label class="hs-check"><input v-model="newWorkspace" type="checkbox" />Open in a new workspace</label>
       <div class="archived-list">
         <p v-if="loading && !entries.length" class="subtle" style="padding: 16px;"><span class="spinner spinner-sm"></span> Scanning recent sessions…</p>
         <p v-else-if="!entries.length" class="subtle" style="padding: 16px;">

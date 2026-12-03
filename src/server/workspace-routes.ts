@@ -1,8 +1,32 @@
 import { posix, win32 } from "node:path";
 import { z } from "zod";
+import type { WorkspaceScriptInfo } from "../shared/wire.ts";
 import { eventStream } from "./sse.ts";
 import { imageMime, MAX_IMAGE_BYTES } from "./media.ts";
 import { errorMessage, hostPath as path, type App, type Ctx, type RouteContext } from "./route-context.ts";
+
+/** Upstream tunnel diagnostics can contain credentials and private endpoint URLs. */
+function sanitizeScript(script: WorkspaceScriptInfo): WorkspaceScriptInfo {
+  if (!script.tunnel) return script;
+  const { exposureId, providerId, state, stability, error } = script.tunnel;
+  let url: string | null = null;
+  try {
+    const value = script.tunnel.url;
+    if (value && /^https?:\/\//i.test(value)) {
+      const parsed = new URL(value);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") url = value;
+    }
+  } catch { /* Invalid public URLs are not links. */ }
+  return { ...script, tunnel: { exposureId, providerId, state, stability, url, detail: null,
+    error: error ? "Tunnel unavailable. Check tunnel configuration on the host." : null } };
+}
+
+function sanitizeScriptResponse<T extends { error: string | null; script?: WorkspaceScriptInfo | null; scripts?: WorkspaceScriptInfo[] }>(result: T): T {
+  return { ...result,
+    ...(result.script ? { script: sanitizeScript(result.script) } : {}),
+    ...(result.scripts ? { scripts: result.scripts.map(sanitizeScript) } : {}),
+  };
+}
 
 /** Text files larger than this open truncated: the viewer is for reading, not for dumps. */
 const MAX_TEXT_BYTES = 1024 * 1024;
@@ -154,15 +178,39 @@ export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity
   // ---- Workspace scripts & services ----------------------------------------------------------
   app.get("/api/hosts/:host/workspaces/:workspace/scripts", async (c) => {
     const { driver } = hosts.get(c.req.param("host"));
-    if (typeof driver.listWorkspaceScripts !== "function") return c.json({ scripts: [] });
+    const info = driver.getLastServerInfoMessage?.();
+    const canShareTunnels = info?.features?.workspaceScriptTunnels === true && typeof driver.openWorkspaceScriptTunnel === "function";
+    if (typeof driver.listWorkspaceScripts !== "function") return c.json({ scripts: [], canShareTunnels });
     try {
       const res = await driver.listWorkspaceScripts(c.req.param("workspace"));
       if (res.error) return c.json({ error: res.error }, 502);
-      return c.json({ scripts: res.scripts ?? [] });
+      return c.json({ scripts: (res.scripts ?? []).map(sanitizeScript), canShareTunnels });
     } catch (error) {
       return c.json({ error: errorMessage(error, "Could not list scripts") }, 502);
     }
   });
+  app.get("/api/hosts/:host/tunnel-providers", async (c) => {
+    const { driver } = hosts.get(c.req.param("host"));
+    if (driver.getLastServerInfoMessage?.()?.features?.tunnelProviders !== true || typeof driver.listTunnelProviders !== "function")
+      return c.json({ error: "Tunnel providers unsupported on this host" }, 409);
+    try { return c.json({ providers: (await driver.listTunnelProviders()).providers }); }
+    catch { return c.json({ error: "Could not load tunnel providers" }, 502); }
+  });
+  for (const action of ["open", "close"] as const) {
+    app.post(`/api/hosts/:host/workspaces/:workspace/scripts/:name/tunnel/${action}`, async (c) => {
+      const { driver } = hosts.get(c.req.param("host"));
+      const method = action === "open" ? driver.openWorkspaceScriptTunnel : driver.closeWorkspaceScriptTunnel;
+      if (driver.getLastServerInfoMessage?.()?.features?.workspaceScriptTunnels !== true || typeof method !== "function")
+        return c.json({ error: "Script tunnels unsupported on this host" }, 409);
+      const input = { workspaceId: c.req.param("workspace"), scriptName: c.req.param("name") };
+      const provider = action === "open" ? z.object({ providerId: z.string().trim().min(1).max(200) }).parse(await c.req.json()) : null;
+      try {
+        const result = provider ? await driver.openWorkspaceScriptTunnel({ ...input, ...provider }) : await driver.closeWorkspaceScriptTunnel(input);
+        if (result.error) return c.json({ error: `Could not ${action} script tunnel` }, 409);
+        return c.json(sanitizeScriptResponse(result));
+      } catch { return c.json({ error: `Could not ${action} script tunnel` }, 502); }
+    });
+  }
   app.post("/api/hosts/:host/workspaces/:workspace/scripts/:name/start", async (c) => {
     const { driver } = hosts.get(c.req.param("host"));
     const wsId = c.req.param("workspace"), name = c.req.param("name");
@@ -171,7 +219,7 @@ export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity
         ? await driver.startWorkspaceScriptWithStatus(wsId, name)
         : await driver.startWorkspaceScript(wsId, name);
       if (res.error) return c.json({ error: res.error }, 409);
-      return c.json(res);
+      return c.json(sanitizeScriptResponse(res));
     } catch (error) {
       return c.json({ error: errorMessage(error, "Could not start script") }, 502);
     }
@@ -182,7 +230,7 @@ export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity
     try {
       const res = await driver.stopWorkspaceScript(c.req.param("workspace"), c.req.param("name"));
       if (res.error) return c.json({ error: res.error }, 409);
-      return c.json(res);
+      return c.json(sanitizeScriptResponse(res));
     } catch (error) {
       return c.json({ error: errorMessage(error, "Could not stop script") }, 502);
     }

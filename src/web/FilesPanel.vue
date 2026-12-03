@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from "vue";
 import Icon from "./Icon.vue";
 
 /** The workspace file tree. Directories load on expand; a file opens as a main-area tab. */
@@ -18,6 +18,37 @@ const error = ref("");
 const base = computed(() => `/hosts/${encodeURIComponent(props.hostId)}/fs`);
 const q = (path: string) => `cwd=${encodeURIComponent(props.cwd)}&path=${encodeURIComponent(path)}`;
 
+const filter = ref("");
+const filteredFiles = ref<string[]>([]);
+const filterError = ref("");
+const copied = ref("");
+let searchRequest = 0;
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+let copyTimer: ReturnType<typeof setTimeout> | undefined;
+watch(filter, () => {
+  const request = ++searchRequest, current = generation;
+  clearTimeout(searchTimer);
+  filteredFiles.value = [];
+  filterError.value = "";
+  if (!filter.value.trim()) return;
+  searchTimer = setTimeout(async () => {
+    try {
+      const result = await props.api(`${base.value}/search?cwd=${encodeURIComponent(props.cwd)}&q=${encodeURIComponent(filter.value.trim())}&limit=60`);
+      if (current === generation && request === searchRequest) filteredFiles.value = result.files ?? [];
+    } catch (e) { if (current === generation && request === searchRequest) filterError.value = (e as Error).message; }
+  }, 180);
+}, { flush: "sync" });
+async function copyPath(path: string) {
+  const current = generation;
+  try {
+    await navigator.clipboard.writeText(path);
+    if (current !== generation) return;
+    copied.value = path;
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { copied.value = ""; }, 1200);
+  } catch { if (current === generation) error.value = "Could not copy path."; }
+}
+onUnmounted(() => { generation++; searchRequest++; clearTimeout(searchTimer); clearTimeout(copyTimer); });
 let inflight = new Map<string, Promise<void>>();
 /** Bumped when the workspace changes: answers for the previous one are dropped. */
 let generation = 0;
@@ -52,6 +83,10 @@ async function fetchEntries(path: string) {
 }
 watch(() => [props.hostId, props.cwd], () => {
   generation++;
+  filter.value = "";
+  searchRequest++;
+  clearTimeout(searchTimer);
+  copied.value = "";
   inflight = new Map();
   loading.value = new Set();
   error.value = "";
@@ -71,6 +106,7 @@ function toggle(entry: Entry) {
 }
 /** The visible rows: a depth-first walk over expanded directories only. */
 const rows = computed(() => {
+  if (filter.value.trim()) return filteredFiles.value.map(path => ({ entry: { name: path, path, kind: "file", size: 0 }, depth: 0 }));
   const out: { entry: Entry; depth: number }[] = [];
   const walk = (path: string, depth: number) => {
     for (const entry of children.value.get(path) ?? []) {
@@ -112,14 +148,19 @@ watch(() => props.reveal?.seq, async () => {
   <div class="files">
     <div class="files-head">
       <span class="files-root" :title="cwd">{{ cwd.split("/").filter(Boolean).pop() || cwd }}</span>
+      <input v-model="filter" class="files-filter" placeholder="Filter files…" aria-label="Filter files" />
       <button class="icon-btn" title="Refresh" aria-label="Refresh files" @click="children = new Map(); expanded = new Set(); load('.')">
         <Icon name="refresh" :size="14" />
       </button>
     </div>
     <p v-if="error" class="files-error"><Icon name="alert" :size="13" />{{ error }}</p>
+    <p v-if="filterError" class="files-error">{{ filterError }}</p>
     <div ref="tree" class="tree" role="tree">
-      <button
+      <div
         v-for="r in rows"
+        tabindex="0"
+        @keydown.enter.self="r.entry.kind === 'directory' ? toggle(r.entry) : emit('open', r.entry.path)"
+        @keydown.space.self.prevent="r.entry.kind === 'directory' ? toggle(r.entry) : emit('open', r.entry.path)"
         :key="r.entry.path"
         class="tree-row"
         :class="{ chosen: r.entry.path === activePath || r.entry.path === revealed }"
@@ -135,7 +176,11 @@ watch(() => props.reveal?.seq, async () => {
         <Icon :name="r.entry.kind === 'directory' ? 'folder' : 'file'" :size="14" class="tree-icon" />
         <span class="tree-name">{{ r.entry.name }}</span>
         <span v-if="loading.has(r.entry.path)" class="spinner spinner-sm"></span>
-      </button>
+        <span class="file-actions">
+          <button class="icon-btn" title="Copy path" aria-label="Copy path" @click.stop="copyPath(r.entry.path)"><Icon :name="copied === r.entry.path ? 'check' : 'copy'" :size="12" /></button>
+          <a v-if="r.entry.kind !== 'directory'" class="icon-btn" title="Download file" aria-label="Download file" :href="`/api${base}/download?${q(r.entry.path)}`" download @click.stop><Icon name="download" :size="12" /></a>
+        </span>
+      </div>
       <div v-if="!rows.length && loading.has('.')" class="files-empty"><span class="spinner"></span></div>
     </div>
   </div>
@@ -153,6 +198,10 @@ watch(() => props.reveal?.seq, async () => {
 .tree-caret { flex: none; width: 11px; color: var(--fg-faint); transition: transform 0.1s; }
 .tree-caret.open { transform: rotate(90deg); }
 .tree-icon { flex: none; color: var(--fg-faint); }
+.files-filter { width: 100px; min-width: 0; font-size: 12px; }
+.file-actions { margin-left: auto; display: flex; opacity: 0; }
+.tree-row:hover .file-actions, .tree-row:focus-within .file-actions { opacity: 1; }
+.file-actions .icon-btn { width: 22px; height: 22px; }
 .tree-name { overflow: hidden; text-overflow: ellipsis; }
 .files-empty { display: grid; place-items: center; padding: 24px; }
 .files-error { display: flex; gap: 6px; align-items: center; margin: 8px 10px; font-size: 12.5px; color: var(--danger); }

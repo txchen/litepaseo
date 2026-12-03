@@ -332,6 +332,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
         providerHandleId: z.string().trim().min(1).max(500),
         cwd: hostPath.optional(),
         workspaceId: z.string().trim().min(1).max(200).optional(),
+        newWorkspace: z.boolean().optional(),
       })
       .parse(await c.req.json());
     const hostId = c.req.param("host");
@@ -343,6 +344,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
         providerId: input.providerId,
         providerHandleId: input.providerHandleId,
         ...(input.cwd ? { cwd: input.cwd } : {}),
+        ...(input.newWorkspace ? { newWorkspace: true } : {}),
         ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       });
       return c.json({ id: agent.id, key: `${hostId}:${agent.id}` }, 201);

@@ -267,6 +267,8 @@ watch(() => props.loads, () => void Promise.all([loadSkills(), loadPlugins()]), 
         <div class="grow">
           <div class="row-title">
             <button type="button" class="link-btn" @click="toggleGalleryDetail(item.id)">{{ item.name }}</button>
+            <span v-if="item.scorecard?.health" class="badge" :data-tone="item.scorecard.health.tone">Health: {{ item.scorecard.health.grade }}</span>
+            <span v-if="item.scorecard?.review" class="badge" :data-tone="item.scorecard.review.tone">Review: {{ item.scorecard.review.status }} · {{ item.scorecard.review.score }} · {{ item.scorecard.review.noteCount }} notes</span>
             <span v-if="item.version" class="hs-tag">v{{ item.version }}</span>
             <span v-if="installedIds.has(item.id)" class="badge">installed</span>
           </div>
@@ -276,6 +278,32 @@ watch(() => props.loads, () => void Promise.all([loadSkills(), loadPlugins()]), 
             <template v-if="typeof item.installs === 'number'"> · {{ item.installs }} installs</template>
             <template v-if="item.repositoryUrl"> · <a :href="item.repositoryUrl" target="_blank" rel="noopener noreferrer">Repo</a></template>
           </div>
+          <template v-if="galleryExpanded === item.id && galleryDetail[item.id]">
+            <div v-for="detail in [galleryDetail[item.id]!]" :key="detail.id" class="row-sub">
+              <p v-if="detail.requirements?.paseo">Requires Paseo {{ detail.requirements.paseo }}</p>
+              <section v-if="detail.health || detail.review">
+                <h3>Scorecard</h3>
+                <p v-if="detail.health">Health: {{ detail.health.grade }} — {{ detail.health.summary }}</p>
+                <p v-for="signal in detail.health?.signals" :key="signal.id">{{ signal.label || signal.id }}: {{ signal.summary }}</p>
+                <template v-if="detail.review">
+                  <p>Review: {{ detail.review.status }} · {{ detail.review.score }} · {{ detail.review.reviewedAt }}</p>
+                  <a v-if="detail.review.reviewUrl" :href="detail.review.reviewUrl" target="_blank" rel="noopener noreferrer">Review</a>
+                  <a v-if="detail.review.policyUrl" :href="detail.review.policyUrl" target="_blank" rel="noopener noreferrer">Policy</a>
+                  <div v-for="group in ['notes', 'passed', 'capabilities'] as const" :key="group">
+                    <h4>{{ group }}</h4><p v-for="note in detail.review[group]" :key="note.id">{{ note.label || note.id }}: {{ note.summary }} {{ note.details }}</p>
+                  </div>
+                </template>
+              </section>
+              <section v-if="detail.history?.length"><h3>Revision history</h3>
+                <p v-for="(revision, index) in detail.history" :key="index">{{ revision.label }} · {{ revision.publishedAt }}
+                  <a v-if="revision.url" :href="revision.url" target="_blank" rel="noopener noreferrer">Source</a>
+                  <a v-if="revision.reviewUrl" :href="revision.reviewUrl" target="_blank" rel="noopener noreferrer">Review</a>
+                </p>
+              </section>
+              <p v-if="detail.links?.length">Links: <a v-for="link in detail.links" :key="link.url" :href="link.url" target="_blank" rel="noopener noreferrer">{{ link.label }} </a></p>
+              <p v-if="detail.funding?.length">Sponsor: <a v-for="link in detail.funding" :key="link.url" :href="link.url" target="_blank" rel="noopener noreferrer">{{ link.label || link.platform || 'Sponsor' }} </a></p>
+            </div>
+          </template>
           <pre v-if="galleryExpanded === item.id && galleryDetail[item.id]?.readme" class="hs-output hs-gallery-readme">{{ galleryDetail[item.id]!.readme.slice(0, 3000) }}</pre>
         </div>
         <div v-if="features.pluginSourceInstallation" class="hs-row-actions">
@@ -292,3 +320,9 @@ watch(() => props.loads, () => void Promise.all([loadSkills(), loadPlugins()]), 
     </div>
   </template>
 </template>
+
+<style scoped>
+.badge[data-tone="success"] { color: var(--unread); }
+.badge[data-tone="warning"] { color: var(--warn); }
+.badge[data-tone="danger"] { color: var(--danger); }
+</style>

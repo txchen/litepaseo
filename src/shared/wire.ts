@@ -1,3 +1,6 @@
+import type { PluginScorecardGlance, PluginHealth, PluginReview, PluginRevision, PluginActionLink, ResolvedPluginFundingLink } from "@getpaseo/protocol/plugin-registry";
+export type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
+export type ConnectedClientInfo = Pick<import("@getpaseo/protocol/daemon-clients").DaemonSessionSummary, "sessionId" | "isCurrentSession" | "name" | "platform" | "clientType" | "appVersion" | "transport" | "permissions" | "connectedAt" | "socketCount">;
 /** BFF ↔ browser wire types. Shared by server and web builds. */
 
 export interface Permission {
@@ -411,6 +414,7 @@ export interface ForkContextResult {
 }
 
 export interface WorkspaceScriptInfo {
+  tunnel?: { exposureId: string; providerId: string; state: string; url: string | null; stability: string | null; detail: string | null; error: string | null } | null;
   scriptName: string;
   type: "script" | "service";
   port: number | null;
@@ -451,6 +455,10 @@ export interface ImportableSessionsResponse {
 }
 
 export interface PluginRegistryListing {
+  scorecard?: PluginScorecardGlance & { review?: NonNullable<PluginScorecardGlance["review"]> & { noteCount: number } };
+  requirements?: { paseo?: string };
+  links?: PluginActionLink[];
+  funding?: ResolvedPluginFundingLink[];
   id: string;
   name: string;
   description: string;
@@ -472,6 +480,9 @@ export interface PluginRegistryIndex {
 }
 
 export interface PluginRegistryDetail extends PluginRegistryListing {
+  health?: PluginHealth;
+  review?: PluginReview;
+  history?: PluginRevision[];
   readme: string;
 }
 

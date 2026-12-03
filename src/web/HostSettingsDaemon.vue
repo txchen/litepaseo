@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ConnectedClientInfo } from "../shared/wire.ts";
 import { ref, watch } from "vue";
 import { confirmAction } from "./confirm.ts";
 import type { DaemonTailscaleSetResponse } from "@getpaseo/protocol/messages";
@@ -54,6 +55,19 @@ async function toggleTailscale() {
   } catch (e) { error.value = message(e); }
   finally { tailscaleBusy.value = false; }
 }
+const devices = ref<ConnectedClientInfo[] | null>(null);
+const devicesBusy = ref(false);
+let deviceGeneration = 0;
+watch(() => props.base, () => { deviceGeneration++; devices.value = null; devicesBusy.value = false; });
+async function loadDevices() {
+  const gen = deviceGeneration;
+  devicesBusy.value = true;
+  try {
+    const result = await props.api(props.base + "/clients");
+    if (gen === deviceGeneration) devices.value = result.sessions;
+  } catch (e) { if (gen === deviceGeneration) error.value = message(e); }
+  finally { if (gen === deviceGeneration) devicesBusy.value = false; }
+}
 const status = ref("");
 const statusBusy = ref(false);
 async function showStatus() {
@@ -104,6 +118,17 @@ async function showStatus() {
       </div>
     </div>
   </div>
+  <section v-if="features.connectedClients" class="card">
+    <div class="card-row"><strong class="grow">Connected devices</strong><button class="btn btn-outline btn-sm" :disabled="devicesBusy" @click="loadDevices">{{ devices ? 'Refresh' : 'Devices' }}</button></div>
+    <p v-if="devices && !devices.length" class="card-row subtle">No connected devices.</p>
+    <div v-for="device in devices" :key="device.sessionId" class="card-row">
+      <div class="grow">
+        <div class="row-title">{{ device.name || device.clientType }} <span v-if="device.isCurrentSession" class="badge">This client</span></div>
+        <div class="row-sub">{{ device.platform }} · {{ device.appVersion }} <span class="badge">{{ device.transport === 'local_ipc' ? 'local' : device.transport }}</span> · {{ new Date(device.connectedAt).toLocaleString() }}</div>
+        <span v-for="permission in device.permissions" :key="permission" class="hs-tag">{{ permission }}</span>
+      </div>
+    </div>
+  </section>
   <div v-if="features.tailscale" class="card card-row">
     <div class="grow">
       <div class="row-title">Tailscale · {{ tailscale?.state ?? 'unavailable' }}</div>

@@ -1,3 +1,4 @@
+import { pluginScorecardGlance, pluginReviewNoteCount, pluginSafeLinks, pluginFundingLinks, pluginSafeHttpsUrl, pluginRevisions, type PluginListing, type PluginListingDetail } from "@getpaseo/protocol/plugin-registry";
 import { runLifecycle, type LifecycleJob } from "./host-lifecycle.ts";
 import type { Hono, Env } from "hono";
 import { z } from "zod";
@@ -422,6 +423,23 @@ export function registerHostSettings<E extends Env>(app: Hono<E>, hosts: Hosts) 
     await driver.installPluginSource(input);
     return c.json({ ok: true });
   });
+  app.get("/api/hosts/:host/clients", async (c) => {
+    const { driver } = hosts.get(c.req.param("host"));
+    if (driver.getLastServerInfoMessage?.()?.features?.connectedClients !== true || typeof driver.listConnectedClients !== "function")
+      return c.json({ error: "Connected devices unsupported on this host" }, 409);
+    try {
+      const { sessions } = await driver.listConnectedClients();
+      return c.json({ sessions: sessions.map(({ sessionId, isCurrentSession, name, platform, clientType, appVersion, transport, permissions, connectedAt, socketCount }) =>
+        ({ sessionId, isCurrentSession, name, platform, clientType, appVersion, transport, permissions, connectedAt, socketCount })) });
+    } catch { return c.json({ error: "Could not load connected devices" }, 502); }
+  });
+  function pluginMetadata(p: PluginListing, detail?: PluginListingDetail) {
+    const glance = pluginScorecardGlance(p, detail);
+    return {
+      ...(glance.health || glance.review ? { scorecard: { ...glance, ...(glance.review ? { review: { ...glance.review, noteCount: pluginReviewNoteCount(p, detail) } } : {}) } } : {}),
+      requirements: p.requirements, links: pluginSafeLinks(p), funding: pluginFundingLinks(p),
+    };
+  }
   app.get("/api/hosts/:host/plugin-registry", async (c) => {
     const driver = hosts.get(c.req.param("host")).driver;
     if (!driver.getLastServerInfoMessage()?.features?.pluginRegistry || typeof driver.listPluginRegistry !== "function")
@@ -439,7 +457,8 @@ export function registerHostSettings<E extends Env>(app: Hono<E>, hosts: Hosts) 
           description: p.description,
           categories: p.categories ?? [],
           author: { github: p.author.github, ...(p.author.name ? { name: p.author.name } : {}) },
-          repositoryUrl: p.repository.url,
+          repositoryUrl: pluginSafeHttpsUrl(p.repository.url) ?? "",
+          ...pluginMetadata(p),
           ...(p.license ? { license: p.license } : {}),
           ...(typeof p.installs === "number" ? { installs: p.installs } : {}),
           updatedAt: p.updatedAt,
@@ -463,11 +482,15 @@ export function registerHostSettings<E extends Env>(app: Hono<E>, hosts: Hosts) 
         description: p.description,
         categories: p.categories ?? [],
         author: { github: p.author.github, ...(p.author.name ? { name: p.author.name } : {}) },
-        repositoryUrl: p.repository.url,
+        repositoryUrl: pluginSafeHttpsUrl(p.repository.url) ?? "",
         ...(p.license ? { license: p.license } : {}),
         ...(typeof p.installs === "number" ? { installs: p.installs } : {}),
         updatedAt: p.updatedAt,
         ...(p.artifact?.version ? { version: p.artifact.version } : {}),
+        ...pluginMetadata(p, p),
+        health: p.health,
+        review: p.review ? { ...p.review, reviewUrl: pluginSafeHttpsUrl(p.review.reviewUrl), policyUrl: pluginSafeHttpsUrl(p.review.policyUrl) } : undefined,
+        history: pluginRevisions(p).map(r => ({ ...r, url: pluginSafeHttpsUrl(r.url), reviewUrl: pluginSafeHttpsUrl(r.reviewUrl) })),
         readme: p.readme ?? "",
       });
     } catch (error) {

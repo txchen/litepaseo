@@ -2,7 +2,7 @@
 // the queue above the composer while a turn runs, history that pages itself in both
 // directions as the reader scrolls (no "show earlier/newer" clicks), returning to live, the
 // Paseo-style turn footer, rewind to a user message, and the prompt outline rail.
-import { chromium } from "@playwright/test";
+import { chromium, expect } from "@playwright/test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -465,6 +465,136 @@ try {
   await page.locator(".prose a", { hasText: "the docs folder" }).click();
   await page.locator('.tree-row.chosen[data-path="docs"]').waitFor();
   await page.locator('.tree-row[data-path="docs/report.md"]').waitFor();
+  // Milestone 3b: filtering keeps the tree intact, with accessible row actions.
+  await page.route("**/api/hosts/alpha/fs/search?**", route => route.fulfill({ json: { files: ["docs/report.md"] } }));
+  await page.evaluate(() => { Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { window.copiedPath = text; } } }); });
+  await page.getByLabel("Filter files", { exact: true }).fill("report");
+  await expect(page.locator(".tree-row")).toHaveCount(1);
+  const filteredRow = page.locator('.tree-row[data-path="docs/report.md"]');
+  await filteredRow.hover();
+  await filteredRow.getByLabel("Copy path", { exact: true }).click();
+  assert.equal(await page.evaluate(() => window.copiedPath), "docs/report.md");
+  assert.match(await filteredRow.getByLabel("Download file").getAttribute("href"), /fs\/download.*path=docs%2Freport.md/);
+  assert.equal(await filteredRow.getByLabel("Download file").getAttribute("download"), "");
+  await page.getByLabel("Filter files", { exact: true }).fill("");
+  await page.locator('.tree-row[data-path="docs"]').waitFor();
+  // A slower Files search cannot replace a more recent result.
+  let slowSearch;
+  await page.route("**/api/hosts/alpha/fs/search?**", route => {
+    if (new URL(route.request().url()).searchParams.get("q") === "slow") { slowSearch = route; return; }
+    return route.fulfill({ json: { files: ["src/server.ts"] } });
+  });
+  await page.getByLabel("Filter files", { exact: true }).fill("slow");
+  await expect.poll(() => !!slowSearch).toBe(true);
+  await page.getByLabel("Filter files", { exact: true }).fill("server");
+  await page.locator('.tree-row[data-path="src/server.ts"]').waitFor();
+  await slowSearch.fulfill({ json: { files: ["docs/report.md"] } });
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('.tree-row[data-path="docs/report.md"]').count(), 0);
+  await page.getByLabel("Filter files", { exact: true }).fill("");
+  await page.locator('.tree-row[data-path="docs"]').waitFor();
+
+  // Tunnel actions use protocol-shaped responses and reconcile ambiguous failures.
+  let providerReads = 0, tunnelOpen = false, failTunnel = false, scriptReads = 0;
+  let linkUrl = "javascript:bad", deferProviders = false, deferredProvider, deferTunnel = false, deferredTunnel;
+  const availableProvider = id => ({ id, label: `Provider ${id}`, availability: { status: "available" } });
+  let tunnelProviders = [availableProvider("p")];
+  const script = () => ({ scriptName: "dev", type: "service", lifecycle: "running", proxyUrl: linkUrl, tunnel: tunnelOpen ? { state: "ready", url: linkUrl } : null });
+  await page.route("**/api/hosts/alpha/workspaces/*/scripts**", route => {
+    const url = route.request().url();
+    if (url.endsWith("/tunnel/open")) {
+      tunnelOpen = true;
+      if (deferTunnel) { deferredTunnel = route; return; }
+      if (failTunnel) return route.abort("timedout");
+    } else if (url.endsWith("/tunnel/close")) {
+      tunnelOpen = false;
+      if (failTunnel) return route.abort("failed");
+    } else { scriptReads++; return route.fulfill({ json: { scripts: [script()], canShareTunnels: true } }); }
+    return route.fulfill({ json: { script: script() } });
+  });
+  await page.route("**/api/hosts/alpha/tunnel-providers", route => {
+    providerReads++;
+    if (deferProviders) { deferredProvider = route; return; }
+    return route.fulfill({ json: { providers: tunnelProviders } });
+  });
+  await page.getByRole("button", { name: "Workspace scripts", exact: true }).click();
+  const scriptsDialog = page.getByRole("dialog", { name: "Workspace scripts" });
+  const shareButton = scriptsDialog.getByRole("button", { name: "Share", exact: true });
+  await shareButton.waitFor();
+  assert.equal(providerReads, 0);
+  assert.equal(await scriptsDialog.getByLabel("Open service URL").count(), 0);
+  for (const providers of [[], [{ id: "missing", label: "Missing provider", availability: { status: "unavailable", reason: "Not installed", fixHint: "Install on host" } }], [availableProvider("p"), availableProvider("q")]]) {
+    tunnelProviders = providers;
+    await shareButton.click();
+    if (!providers.length) await scriptsDialog.getByText("No tunnel providers installed.").waitFor();
+    else if (providers.length === 1) await scriptsDialog.getByText("Missing provider: Not installed Install on host").waitFor();
+    else {
+      await scriptsDialog.getByRole("button", { name: "Provider p", exact: true }).waitFor();
+      const request = page.waitForRequest("**/scripts/dev/tunnel/open");
+      await scriptsDialog.getByRole("button", { name: "Provider q", exact: true }).click();
+      assert.deepEqual((await request).postDataJSON(), { providerId: "q" });
+    }
+  }
+  await scriptsDialog.getByRole("button", { name: "Stop sharing" }).waitFor();
+  for (const url of ["javascript:bad", "data:text/html,bad", "//evil.example", "https://dev.localhost:8443/"]) {
+    linkUrl = url;
+    const response = page.waitForResponse("**/workspaces/w1/scripts");
+    await scriptsDialog.getByLabel("Refresh scripts").click();
+    await response;
+    await expect(scriptsDialog.getByLabel("Refresh scripts")).toBeEnabled();
+    if (url.startsWith("https:")) {
+      await expect(scriptsDialog.getByLabel("Open service URL")).toHaveAttribute("href", url);
+      await expect(scriptsDialog.getByRole("link", { name: url, exact: true })).toHaveAttribute("href", url);
+      await scriptsDialog.getByRole("button", { name: "Copy URL" }).click();
+      assert.equal(await page.evaluate(() => window.copiedPath), url);
+    } else assert.equal(await scriptsDialog.getByRole("link").count(), 0);
+  }
+  await scriptsDialog.getByRole("button", { name: "Stop sharing" }).click();
+  await shareButton.waitFor();
+  tunnelProviders = [availableProvider("p")];
+  failTunnel = true;
+  await page.evaluate(() => {
+    window.tunnelTimeouts = [];
+    window.originalAbortTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = ms => { window.tunnelTimeouts.push(ms); return window.originalAbortTimeout(ms); };
+  });
+  const readsBeforeFailure = scriptReads;
+  await shareButton.click();
+  await scriptsDialog.getByRole("button", { name: "Stop sharing" }).waitFor();
+  await expect(scriptsDialog.getByRole("alert")).toContainText("Sharing status refreshed from the host");
+  assert.ok(scriptReads > readsBeforeFailure);
+  assert.ok((await page.evaluate(() => window.tunnelTimeouts)).includes(45_000), "open timeout exceeds the SDK's 35-second deadline");
+  await page.evaluate(() => { AbortSignal.timeout = window.originalAbortTimeout; });
+  await scriptsDialog.getByRole("button", { name: "Stop sharing" }).click();
+  await shareButton.waitFor();
+  await expect(scriptsDialog.getByRole("alert")).toContainText("Could not confirm tunnel closing");
+  failTunnel = false;
+
+  // Pending provider and tunnel responses belong to the original workspace only.
+  secondAgent = true;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator("button.session", { hasText: "Other conversation" }).waitFor();
+  for (const phase of ["providers", "open"]) {
+    deferProviders = phase === "providers";
+    deferTunnel = phase === "open";
+    await shareButton.click();
+    await expect.poll(() => phase === "providers" ? !!deferredProvider : !!deferredTunnel).toBe(true);
+    await page.locator("button.session", { hasText: "Other conversation" }).click();
+    await expect(scriptsDialog).toHaveCount(0);
+    const readsBeforeReply = scriptReads;
+    if (phase === "providers") await deferredProvider.fulfill({ json: { providers: [availableProvider("stale")] } });
+    else await deferredTunnel.abort("timedout");
+    await page.waitForTimeout(100);
+    assert.equal(scriptReads, readsBeforeReply, "stale failure must not refresh the new workspace");
+    assert.equal(await scriptsDialog.count(), 0);
+    tunnelOpen = false;
+    await page.locator("button.session", { hasText: "Long conversation" }).click();
+    await page.getByRole("button", { name: "Workspace scripts", exact: true }).click();
+    await shareButton.waitFor();
+    assert.equal(await scriptsDialog.getByRole("alert").count(), 0);
+  }
+  deferProviders = false; deferTunnel = false;
+  await scriptsDialog.getByLabel("Close", { exact: true }).click();
   await page.locator('.head-tool[aria-label="Files"]').click();
   await page.locator(".prose a", { hasText: "the spec" }).click();
   await page.locator(".composer-notice", { hasText: "/tmp/spec.md" }).waitFor();

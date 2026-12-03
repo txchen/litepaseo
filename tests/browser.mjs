@@ -230,7 +230,7 @@ try {
     const host = p.split("/")[3];
     if (p.endsWith("/settings")) {
       if (route.request().method() === 'PATCH') { const body = route.request().postDataJSON(); hostSettingsWrites.push(body); hostConfig = { ...hostConfig, ...body.patch }; }
-      return route.fulfill({json: {config: hostConfig, revision: 'r' + hostSettingsWrites.length, features: {agentProfiles:true,daemonStatusRpc:true}, version:'0.15.3'}});
+      return route.fulfill({json: {config: hostConfig, revision: 'r' + hostSettingsWrites.length, features: {agentProfiles:true,daemonStatusRpc:true,connectedClients:true}, version:'0.15.3'}});
     }
     if (p.endsWith('/lifecycle')) return route.fulfill({json:null});
     if (p.endsWith('/settings/providers') || p.endsWith('/settings/providers/refresh')) {
@@ -803,10 +803,24 @@ try {
   assert.equal(await page.locator(".timeline [data-seq-start=\"1\"]").getAttribute("data-cached-mark"), "kept", "an unchanged reset keeps the rendered rows");
   assert.equal(latestOpens.length, alphaLatest, "a cached conversation is not fetched again");
 
+  // Host settings: devices are loaded on demand, never on settings mount.
+  let deviceReads = 0;
+  await page.route("**/api/hosts/alpha/clients", route => {
+    deviceReads++;
+    return route.fulfill({ json: { sessions: [{ sessionId: "device", name: "Test browser", isCurrentSession: true, platform: "web", appVersion: "1", transport: "relay", permissions: ["daemon.read"], connectedAt: "2026-01-01", socketCount: 1 }] } });
+  });
   // Host settings: real form, explicit host scope, sparse patches and profile creation.
   await page.getByRole('button', {name:/Hosts, /}).click();
   await page.locator('.card-row', {hasText:'Alpha'}).getByRole('button',{name:'Settings',exact:true}).click();
   await page.getByRole('heading',{name:'Alpha',exact:true}).waitFor();
+  await page.getByRole("button", { name: "Devices", exact: true }).waitFor();
+  assert.equal(deviceReads, 0);
+  await page.getByRole("button", { name: "Devices", exact: true }).click();
+  await page.getByText("Test browser").waitFor();
+  await page.getByText("This client", { exact: true }).waitFor();
+  assert.equal(deviceReads, 1);
+  await page.locator("section.card", { hasText: "Connected devices" }).getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect.poll(() => deviceReads).toBe(2);
   // Every provider is listed, with how old its model list is; refreshing finds the new model.
   await page.getByText('1 model · updated 3 days ago').waitFor();
   await page.getByText('Not installed on this host').or(page.getByText('Disabled',{exact:true})).first().waitFor();

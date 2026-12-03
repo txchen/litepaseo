@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.16.0
+
+- **Paseo 0.19.0 SDK & lean client architecture**:
+  - Upgraded `@getpaseo/client` and `@getpaseo/protocol` to `0.19.0` and switched live host connections to `createLeanHostClient` (envelope-level protocol parsing with forward compatibility and zero per-message AOT/Zod overhead), reporting `appVersion` and `clientInfo` (`LitePaseo` / `web`) to connected daemons.
+  - Added safe relay E2EE and changed daemon-key diagnostics, rendered `provider_switch` timeline cards, served signed host/agent-scoped URLs for daemon-uploaded `user_message.images` (while keeping local message images prioritized), added proportional client-side 2000 px image resizing (skipping animated GIFs and guarding against size growth/upload limits), and added safe worktree archive handling (`force` retry confirmation, structured `canceled` handling, `directoryLeftBehind` notices, and automatic notice cleanup on Undo).
+- **Mid-chat provider switching & searchable Model Picker**:
+  - Added `POST /api/hosts/:host/agents/:agent/switch-provider` (gated on `providerSwitching` and `agentMessageQueue`, with destination-provider attachment capability checks and sanitized errors) and forwarded `expectedProvider` on `/config` updates.
+  - Added a lazy-mounted, zero-dependency searchable `ModelPicker` supporting cross-provider search, `shownModels` ordering, collapsible `More models` / `Legacy models` (revealed during search), keyboard navigation, one-tap **Save as profile…**, and running-agent control snap-back protection.
+  - Added per-agent provider-switch draft banners in the composer with idle/queued switching, separate target-provider image incompatibility warnings, and optimistic bubble suppression for queued switches.
+- **Host-native persistent message queues**:
+  - Integrated Paseo 0.19 host-native queues (`features.agentMessageQueue` + `nonAgentMessageQueue`) via an on-demand, ref-counted `HostQueueWatcher` (zero idle polling, `state: "dispatching"` mapping, and authoritative `data: null` clearing), merging seamlessly with legacy `ServerSendQueue` fallback on older hosts.
+  - Host-queued messages support idempotent attachment-bearing enqueue, steer-first **Steer now / Send now** promotion, and withdraw-to-composer **Edit** with draft protection and pre-withdrawal confirmation for attachments or provider switches.
+- **Host Settings & Device Settings 0.19 parity**:
+  - Updated Host Settings with unified **Agent tools** master and group switches (`orchestration`, `schedules`, `changeRequests`, `browser`) with legacy fallback, creation-only Agent Profile `systemPrompt`, host-wide Metadata Generation `instructions`, per-provider `shownModels` selection, always-visible `relay.requireProtectedSecurity` defaults on 0.19 hosts, first-class **Tailscale** controls (fast status, refresh, toggle, and disconnect confirmation), and on-demand **Connected devices** inspection with top-bar jump navigation.
+  - Added a **Host settings** shortcut card (with daemon version and live status) directly inside LitePaseo Settings, and split Web Push preferences into three per-device toggles: **When an agent needs your input**, **When a turn fails**, and **When a turn finishes** (with backwards-compatible fallback for existing subscriptions).
+- **Usage reports upgrade (`listUsageReports`)**:
+  - Upgraded `UsageService` to `listUsageReports` (with legacy `listProviderUsage` fallback), surfacing enterprise spending `details`, `balances`, actionable `unavailable.problem` explanations, manual-refresh `not_fetched` quotas (such as Antigravity) with independent per-report cooldowns and concurrent coalescing, per-report recency cross-host deduplication, and zero-polling turn-end cache invalidation.
+- **Workspace Script tunnels, Plugin Scorecards, Files filter & session import**:
+  - Added on-demand public tunnel sharing to `ScriptsMenu` (`/tunnel-providers`, `/tunnel/open` with 45 s timeout and failure reconciliation, `/tunnel/close`, strict HTTP(S) URL validation, and BFF tunnel-diagnostic sanitization).
+  - Surfaced Plugin Gallery **Scorecards** (health grade, review score/notes/capabilities, revision history, and safe HTTPS links/funding via `@getpaseo/protocol/plugin-registry` helpers), added debounced file search plus **Copy path** and **Download** quick actions to `FilesPanel`, and added **Open in a new workspace** (`newWorkspace`) to CLI Session Import.
+
 ## 0.15.0
 
 - **Selection floating bar (`Copy` & `Add to chat`)**: selecting text in replies, reasoning, tool output, or prompts opens a floating bar to copy or quote straight into the composer (automatically formatting code surfaces as fenced blocks with language tags and prose as blockquotes).

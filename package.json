@@ -12,7 +12,8 @@
     "docs/cloudflare-access.md",
     "docs/markstream-integration-validation.md",
     "docs/performance-plan.md",
-    "docs/provider-message-delivery.md"
+    "docs/provider-message-delivery.md",
+    "docs/troubleshooting.md"
   ],
   "type": "module",
   "scripts": {

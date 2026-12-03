@@ -629,7 +629,7 @@ try {
   await page.getByRole("img", { name: /Context window: 250k of 1M/ }).waitFor();
   await page.getByLabel("Thinking").selectOption("low");
   await page.waitForFunction(() => document.querySelector(".chip[title^='Thinking']")?.textContent?.includes("Low"));
-  assert.deepEqual(configChanges, [{ thinkingOptionId: "low" }]);
+  assert.deepEqual(configChanges, [{ thinkingOptionId: "low", expectedProvider: "codex" }]);
   await page.getByRole("button", { name: "Allow / submit" }).click();
   await page.getByRole("alert").filter({ hasText: "Answer Strategy" }).waitFor();
   assert.equal(permissions.length, 0, "incomplete question forms are not submitted");

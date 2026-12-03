@@ -1,5 +1,5 @@
 import { computed, nextTick, onUnmounted, provide, reactive, ref, watch, type Ref } from "vue";
-import type { AgentSummary, MessageDeliveryMode, Permission, ServerQueuedMessage as QueuedMessage } from "../shared/wire.ts";
+import type { AgentSummary, PendingProviderSwitch, MessageDeliveryMode, Permission, ServerQueuedMessage as QueuedMessage } from "../shared/wire.ts";
 import { AttachmentStore, type LocalAttachment } from "./attachment-store.ts";
 import { ComposerStore } from "./composer-store.ts";
 import { OptimisticStore } from "./optimistic-messages.ts";
@@ -39,6 +39,19 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
   /** Highest known timeline seqEnd of the open conversation, used for fallback deduplication. */
   baselineSeqEnd?: () => number;
 }) {
+  const providerSwitches = reactive(new Map<string, PendingProviderSwitch>());
+  const configRevision = ref(0);
+  const pendingProviderSwitch = computed(() => active.value ? providerSwitches.get(active.value.key) ?? null : null);
+  function setProviderSwitch(draft: PendingProviderSwitch | null) {
+    const a = active.value;
+    if (!a) return;
+    if (draft) providerSwitches.set(a.key, draft);
+    else providerSwitches.delete(a.key);
+  }
+  watch(() => [active.value?.key, active.value?.provider], () => {
+    const a = active.value;
+    if (a && providerSwitches.get(a.key)?.provider.id === a.provider) providerSwitches.delete(a.key);
+  });
   const drafts = new ComposerStore(() => localStorage);
   const attachments = new AttachmentStore();
   const optimistic = new OptimisticStore();
@@ -182,7 +195,8 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     set: (text: string) => { if (selectedKey.value) drafts.setText(selectedKey.value, text); },
   });
   const composerHasContent = computed(() => !!prompt.value.trim() || selectedAttachments.value.length > 0);
-  const attachmentsReady = computed(() => selectedAttachments.value.every(e => !!e.id && !e.uploading && !e.error));
+  const attachmentIncompatibility = ref("");
+  const attachmentsReady = computed(() => !attachmentIncompatibility.value && selectedAttachments.value.every(e => !!e.id && !e.uploading && !e.error));
   const uncertain = computed(() => selectedKey.value ? drafts.unresolved(selectedKey.value)[0] ?? null : null);
   const savedDrafts = computed(() => selectedKey.value
     ? drafts.saved(selectedKey.value).filter(d => d.text !== prompt.value) : []);
@@ -255,6 +269,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
       attachments.clear();
       optimistic.clearAll();
       pastedByAgent.clear();
+      providerSwitches.clear();
       suggestions.clear();
     } else drafts.onStorage(event.key, event.newValue); // O(1); ignores unrelated keys such as theme
   }
@@ -309,6 +324,17 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
   async function sendText(text: string, fromComposer = false) {
     const a = active.value;
     if (!a || (!text.trim() && (!fromComposer || !selectedAttachments.value.length)) || uncertain.value || busy.value || (fromComposer && !attachmentsReady.value)) return;
+    const switchDraft = providerSwitches.get(a.key);
+    if (switchDraft) {
+      if (!turnIdle(a) && deliveryMode.value !== "queue") {
+        showNotice("Provider switches cannot steer or interrupt. Choose Queue, wait for this turn to finish, or cancel the provider switch.");
+        return;
+      }
+      const selected = fromComposer ? [...selectedAttachments.value] : [];
+      if (fromComposer) drafts.setText(a.key, "");
+      await deliver(a, text, selected, "send", { restore: fromComposer, switchDraft, queueSwitch: !turnIdle(a) });
+      return;
+    }
     // If the sidebar reports queued items for this workspace but the detail read hasn't succeeded yet,
     // refresh first so an idle agent with a paused queue is never bypassed.
     if (deliveryMode.value === "queue" && turnIdle(a) && !queueSynced && hasQueuedFor(queueSummary.value, a)) {
@@ -341,7 +367,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
   }
   /** Sends immediately; uncertain outcomes remain in the delivery check. */
   async function deliver(a: AgentSummary, text: string, selected: LocalAttachment[], mode: "send" | "steer" | "interrupt",
-    { restore }: { restore: boolean }) {
+    { restore, switchDraft, queueSwitch }: { restore: boolean; switchDraft?: PendingProviderSwitch; queueSwitch?: boolean }) {
     const state = drafts.state(a.key);
     const generation = drafts.generation;
     const sent = { text, messageId: newId(),
@@ -349,27 +375,38 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     drafts.begin(a.key, sent);
     // Show the user's message at 0 ms with its own image blob URLs so revoking staged
     // attachment previews on send never breaks the optimistic bubble before the real row lands.
-    const optimisticImages = selected.filter(e => !!e.preview).map(e => URL.createObjectURL(e.file));
-    const optimisticFiles = selected.filter(e => !e.preview).map(e => e.file.name);
-    optimistic.add({
-      messageId: sent.messageId,
-      agentKey: a.key,
-      text,
-      images: optimisticImages,
-      attachmentNames: optimisticFiles,
-      baselineSeqEnd: selectedKey.value === a.key ? (baselineSeqEnd?.() ?? -1) : -1,
-    });
-    if (selectedKey.value === a.key) showLatest();
+    if (!queueSwitch) {
+      const optimisticImages = selected.filter(e => !!e.preview).map(e => URL.createObjectURL(e.file));
+      const optimisticFiles = selected.filter(e => !e.preview).map(e => e.file.name);
+      optimistic.add({
+        messageId: sent.messageId,
+        agentKey: a.key,
+        text,
+        images: optimisticImages,
+        attachmentNames: optimisticFiles,
+        baselineSeqEnd: selectedKey.value === a.key ? (baselineSeqEnd?.() ?? -1) : -1,
+      });
+      if (selectedKey.value === a.key) showLatest();
+    }
     let delivered = false;
     await action(async () => {
       try {
-        await api(path(a) + "/messages", "POST", { ...sent, behavior: mode });
+        const result = switchDraft
+          ? await api(path(a) + "/switch-provider", "POST", { ...sent, provider: switchDraft.provider.id, model: switchDraft.model,
+            modeId: switchDraft.modeId, thinkingOptionId: switchDraft.thinkingOptionId, ...(queueSwitch ? { activeTurnBehavior: "queue" } : {}) })
+          : await api(path(a) + "/messages", "POST", { ...sent, behavior: mode });
+        if (switchDraft) {
+          if (providerSwitches.get(a.key) === switchDraft) providerSwitches.delete(a.key);
+          configRevision.value++;
+          if (result.status === "queued" || result.deliveryStatus === "queued") showNotice("Provider switch queued for after this turn");
+        }
         delivered = true;
         if (generation !== drafts.generation) {
           optimistic.remove(a.key, sent.messageId);
           return;
         }
-        optimistic.markSent(a.key, sent.messageId);
+        if (switchDraft && (result.status === "queued" || result.deliveryStatus === "queued")) optimistic.remove(a.key, sent.messageId);
+        else optimistic.markSent(a.key, sent.messageId);
         drafts.resolve(a.key, sent.messageId);
         for (const entry of selected) attachments.remove(a.key, entry, true);
         suggestions.delete(a.key);
@@ -430,6 +467,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
       attachments.clear();
       optimistic.clearAll();
       pastedByAgent.clear();
+      providerSwitches.clear();
       suggestions.clear();
       queueAttempts.clear();
       safeSetItem("litepaseo-composer-signout", newId());
@@ -449,8 +487,9 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
   });
 
   return {
+    pendingProviderSwitch, setProviderSwitch, configRevision,
     element, autosize,
-    attachments, selectedAttachments, attachmentsReady,
+    attachments, selectedAttachments, attachmentsReady, attachmentIncompatibility,
     pastedBlocks, addPastedBlock, removePastedBlock, clearPastedBlocks,
     optimistic,
     prompt, composerHasContent, uncertain, savedDrafts, restoreDraft, warning: drafts.warning,

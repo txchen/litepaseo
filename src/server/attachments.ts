@@ -103,6 +103,10 @@ export class Attachments {
     if (!entries.length) return { images: [], attachments: [] };
     return this.materializeEntries(hosts, host, entries, this.providerCapabilities(provider));
   }
+  async prepareForTargetProvider(hosts: Hosts, owner: string, host: string, agent: string, targetProvider: string, ids: string[]) {
+    const entries = ids.map(id => this.get(id, owner, host, agent));
+    return this.materializeEntries(hosts, host, entries, this.providerCapabilities(targetProvider));
+  }
   private async materializeEntries(hosts: Hosts, host: string, entries: Entry[], caps: { images: boolean; files: boolean }) {
     const images: { data: string; mimeType: string }[] = [], attachments: any[] = [];
     for (const entry of entries) {

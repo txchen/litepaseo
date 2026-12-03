@@ -28,7 +28,8 @@ const emit = defineEmits<{
   model: [label: string];
 }>();
 const {
-  element, autosize, attachments, selectedAttachments, attachmentsReady,
+  pendingProviderSwitch, setProviderSwitch, configRevision,
+  element, autosize, attachments, selectedAttachments, attachmentsReady, attachmentIncompatibility,
   pastedBlocks, addPastedBlock, removePastedBlock, clearPastedBlocks,
   prompt, composerHasContent, uncertain, savedDrafts, restoreDraft, warning,
   checkingDelivery, deliveryNotice, checkDelivery, acknowledgeMessage,
@@ -385,7 +386,7 @@ defineExpose({
           @select="applyAutocomplete"
           @close="acDismissedAt = acTrigger ? `${acTrigger.mode}:${acTrigger.start}:${acTrigger.query}` : null; acTrigger = null"
         />
-        <AttachmentPanel ref="attachmentPanel" :store="attachments" :agent-key="agent.key" :base="'/api' + path(agent)" :busy="busy || !!uncertain" />
+        <AttachmentPanel @incompatibility="attachmentIncompatibility = $event" :capabilities-base="pendingProviderSwitch ? '/api/hosts/' + encodeURIComponent(agent.hostId) + '/draft/' + encodeURIComponent(pendingProviderSwitch.provider.id) : undefined" ref="attachmentPanel" :store="attachments" :agent-key="agent.key" :base="'/api' + path(agent)" :busy="busy || !!uncertain" />
         <div v-if="pastedBlocks.length" class="pasted-list">
           <div v-for="b in pastedBlocks" :key="b.id" class="pasted-chip">
             <div class="pasted-chip-head">
@@ -397,6 +398,10 @@ defineExpose({
           </div>
         </div>
         <div v-if="dictationPreview" ref="dictationPreviewElement" class="dictation-preview" role="status" aria-live="polite">{{ dictationPreview }}</div>
+        <div v-if="pendingProviderSwitch" class="composer-notice" role="status">
+          Next message switches to {{ pendingProviderSwitch.provider.label }} · {{ pendingProviderSwitch.provider.models.find(m => m.id === pendingProviderSwitch?.model)?.label ?? pendingProviderSwitch.model }}
+          <button type="button" @click="setProviderSwitch(null)">Cancel</button>
+        </div>
         <textarea
           ref="element"
           v-model="prompt"
@@ -421,6 +426,9 @@ defineExpose({
           </button>
           <AgentControls
             ref="agentControls"
+            :pending-provider-switch="pendingProviderSwitch"
+            :config-revision="configRevision"
+            @switch="setProviderSwitch"
             :agent="agent"
             :path="path(agent)"
             :api="api"

@@ -1,6 +1,7 @@
+import { AgentProviderSwitchError } from "@getpaseo/client/internal/daemon-client-core";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { AgentPermissionResponseSchema } from "@getpaseo/protocol/messages";
+import { AgentPermissionResponseSchema, AgentProviderSwitchRequestSchema } from "@getpaseo/protocol/messages";
 import { UnknownHostError } from "./hosts.ts";
 import { saveMessageImages } from "./message-images.ts";
 import { attachmentOwner, errorMessage, hostPath, type App, type RouteContext } from "./route-context.ts";
@@ -359,6 +360,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     const snapshot = await client.api.providers.snapshot();
     const entry = snapshot.entries.find((p) => p.provider === facts.provider);
     const options: AgentConfigOptions = {
+      canSwitchProvider: client.driver.getLastServerInfoMessage?.()?.features?.providerSwitching === true && typeof client.driver.switchAgentProvider === "function",
       ...(entry?.shownModels ? { shownModels: entry.shownModels } : {}),
       models: (entry?.models ?? [])
         .filter((m) => m.isSelectable !== false)
@@ -388,21 +390,60 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
   app.post("/api/hosts/:host/agents/:agent/config", async (c) => {
     const change = z
       .object({
+        expectedProvider: z.string().min(1).max(200).optional(),
         model: z.string().min(1).max(300).optional(),
         thinkingOptionId: z.string().min(1).max(200).optional(),
         modeId: z.string().min(1).max(200).optional(),
         feature: z.object({ id: z.string().min(1).max(200), value: z.union([z.string().max(200), z.boolean()]) }).optional(),
       })
-      .refine((v) => Object.values(v).filter((x) => x !== undefined).length === 1)
+      .refine((v) => Object.entries(v).filter(([k, x]) => k !== "expectedProvider" && x !== undefined).length === 1)
       .parse(await c.req.json()) satisfies AgentConfigChange;
     const { driver } = hosts.get(c.req.param("host"));
     const agent = c.req.param("agent");
+    const guard: [{ expectedProvider: string }] | [] = change.expectedProvider ? [{ expectedProvider: change.expectedProvider }] : [];
     let notice: unknown = null;
-    if (change.model) await driver.setAgentModel(agent, change.model);
-    else if (change.thinkingOptionId) notice = await driver.setAgentThinkingOption(agent, change.thinkingOptionId);
-    else if (change.modeId) notice = await driver.setAgentMode(agent, change.modeId);
-    else if (change.feature) await driver.setAgentFeature(agent, change.feature.id, change.feature.value);
+    if (change.model) await driver.setAgentModel(agent, change.model, ...guard);
+    else if (change.thinkingOptionId) notice = await driver.setAgentThinkingOption(agent, change.thinkingOptionId, ...guard);
+    else if (change.modeId) notice = await driver.setAgentMode(agent, change.modeId, ...guard);
+    else if (change.feature) await driver.setAgentFeature(agent, change.feature.id, change.feature.value, ...guard);
     return c.json({ ok: true, notice });
+  });
+
+  app.post("/api/hosts/:host/agents/:agent/switch-provider", async (c) => {
+    const host = c.req.param("host"), agent = c.req.param("agent");
+    const { driver } = hosts.get(host);
+    if (driver.getLastServerInfoMessage?.()?.features?.providerSwitching !== true || typeof driver.switchAgentProvider !== "function")
+      return c.json({ error: "This host does not support provider switching.", delivery: "not-sent" }, 409);
+    const input = z.object({
+      provider: AgentProviderSwitchRequestSchema.shape.provider.min(1).max(200),
+      model: z.string().min(1).max(300).optional(),
+      modeId: z.string().min(1).max(200).optional(),
+      thinkingOptionId: z.string().min(1).max(200).optional(),
+      text: AgentProviderSwitchRequestSchema.shape.text,
+      messageId: z.string().uuid(),
+      attachmentIds: z.array(z.string().uuid()).max(4).refine(ids => new Set(ids).size === ids.length).default([]),
+      activeTurnBehavior: z.literal("queue").optional(),
+    }).refine(v => !!v.text.trim() || v.attachmentIds.length > 0).parse(await c.req.json());
+    if (input.activeTurnBehavior === "queue" && driver.getLastServerInfoMessage?.()?.features?.agentMessageQueue !== true)
+      return c.json({ error: "This host does not support queueing provider switches while a turn is running.", delivery: "not-sent" }, 409);
+    let prepared;
+    try {
+      prepared = await attachments.prepareForTargetProvider(hosts, attachmentOwner(c), host, agent, input.provider, input.attachmentIds);
+      if (prepared.images.length) saveMessageImages(store, host, agent, input.messageId, prepared.images);
+    } catch (error) {
+      return c.json({ error: errorMessage(error), delivery: "not-sent" }, 400);
+    }
+    try {
+      const { attachmentIds, ...request } = input;
+      const res = await driver.switchAgentProvider(agent, { ...request, ...prepared });
+      attachments.consumed(attachmentIds);
+      hosts.wakeTimeline(host, agent, true);
+      return c.json({ status: res.deliveryStatus === "queued" ? "queued" : "switched", messageId: input.messageId, deliveryStatus: res.deliveryStatus ?? null });
+    } catch (error) {
+      if (error instanceof AgentProviderSwitchError)
+        return c.json({ error: "Could not switch provider. Check that the target provider and model are available on this host.", delivery: "not-sent" }, 409);
+      return c.json({ error: "Delivery outcome unknown. Refresh the conversation before retrying.", messageId: input.messageId }, 502);
+    }
   });
 
   // ---- Controlling a running agent -----------------------------------------------------------

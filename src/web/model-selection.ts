@@ -13,3 +13,14 @@ export function modelSelection<T extends SelectableModel>(models: T[], shownMode
     missingCurrent: currentModelId && !models.some((m) => m.id === currentModelId) ? currentModelId : null,
   };
 }
+
+/** Search ignores collapsed sections and provider filters, without reordering preferences. */
+export function searchModels<T extends SelectableModel, P extends { id: string; label: string; models: T[]; shownModels?: string[] }>(providers: P[], query: string) {
+  const needle = query.trim().toLowerCase();
+  return providers.flatMap(provider => {
+    const groups = modelSelection(provider.models, provider.shownModels);
+    return [...groups.preferred, ...groups.more, ...groups.legacy]
+      .filter(model => `${provider.id} ${provider.label} ${model.id} ${model.label}`.toLowerCase().includes(needle))
+      .map(model => ({ provider, model }));
+  });
+}

@@ -2,13 +2,14 @@
 import { computed, ref, watch } from "vue";
 import type { AttachmentStore } from "./attachment-store.ts";
 import Icon from "./Icon.vue";
-const props = defineProps<{ store: AttachmentStore; agentKey: string; base: string; busy: boolean }>();
+const props = defineProps<{ store: AttachmentStore; agentKey: string; base: string; capabilitiesBase?: string; busy: boolean }>();
+const emit = defineEmits<{ incompatibility: [message: string] }>();
 const caps = ref<{ images: boolean; files: boolean; maxBytes: number; note?: string } | null>(null);
 const error = ref("");
 const supportRetry = ref(0);
 const picker = ref<HTMLInputElement | null>(null);
 const entries = computed(() => props.store.get(props.agentKey));
-watch([() => props.base, supportRetry], async ([base], _, cleanup) => {
+watch([() => props.capabilitiesBase ?? props.base, supportRetry], async ([base], _, cleanup) => {
   const controller = new AbortController(); cleanup(() => controller.abort());
   caps.value = null; error.value = "";
   try {
@@ -19,6 +20,15 @@ watch([() => props.base, supportRetry], async ([base], _, cleanup) => {
   } catch (e) { if (!controller.signal.aborted) error.value = (e as Error).message; }
 }, { immediate: true });
 const RASTER = new Set(["image/png", "image/jpeg", "image/webp"]);
+const incompatible = (entry: { preview?: string }) => !!props.capabilitiesBase && caps.value?.images === false && !!entry.preview;
+const incompatibilityMessage = "Target provider does not support images — remove this image or choose an image-capable provider";
+const incompatibility = computed(() => {
+  if (!props.capabilitiesBase || !entries.value.some(entry => !!entry.preview)) return "";
+  if (!caps.value) return error.value || "Checking target provider image support…";
+  return entries.value.some(incompatible) ? incompatibilityMessage : "";
+});
+watch(incompatibility, message => emit("incompatibility", message), { immediate: true });
+
 /** Clipboard images all arrive as "image.png": give each a distinct, dated name. */
 function named(file: File) {
   if (!RASTER.has(file.type) || !/^image\.(png|jpe?g|webp)$/i.test(file.name)) return file;
@@ -53,9 +63,9 @@ defineExpose({ addFiles, pick, available, hint });
       v-for="entry in entries"
       :key="entry.localId"
       class="attachment-item"
-      :class="{ 'is-error': !!entry.error }"
-      :data-state="entry.uploading ? 'uploading' : entry.error ? 'error' : 'ready'"
-      :title="entry.error || entry.file.name"
+      :class="{ 'is-error': !!entry.error || incompatible(entry) }"
+      :data-state="incompatible(entry) ? 'incompatible' : entry.uploading ? 'uploading' : entry.error ? 'error' : 'ready'"
+      :title="incompatible(entry) ? incompatibilityMessage : entry.error || entry.file.name"
     >
       <span class="attachment-thumb">
         <img v-if="entry.preview" :src="entry.preview" :alt="entry.file.name" />
@@ -64,9 +74,9 @@ defineExpose({ addFiles, pick, available, hint });
       </span>
       <span class="attachment-text">
         <span class="attachment-name">{{ entry.file.name }}</span>
-        <span class="attachment-meta">{{ entry.error ? "Upload failed" : entry.uploading ? "Uploading…" : size(entry.file.size) }}</span>
+        <span class="attachment-meta">{{ incompatible(entry) ? incompatibilityMessage : entry.error ? "Upload failed" : entry.uploading ? "Uploading…" : size(entry.file.size) }}</span>
       </span>
-      <button v-if="entry.error" type="button" class="attachment-action" aria-label="Retry upload" title="Retry upload" :disabled="busy" @click="store.upload(entry)">
+      <button v-if="entry.error && !incompatible(entry)" type="button" class="attachment-action" aria-label="Retry upload" title="Retry upload" :disabled="busy" @click="store.upload(entry)">
         <Icon name="refresh" :size="13" />
       </button>
       <button

@@ -107,6 +107,12 @@ try {
     return route.fulfill({ json: { title: "Docs <example>" } });
   });
   const queue = [];
+  const providerSwitches = [], configChanges = [];
+  let rejectSwitch = false, uncertainSwitch = false, queueIdleSwitch = false, deferConfig = false;
+  const deferredConfig = [];
+  let secondAgent = false, deferConfigRead = false, failConfigRead = false;
+  const deferredConfigReads = [];
+  let deliveryChecks = 0;
   const messages = [], pages = [], rewinds = [], fileReads = [];
   const agent = () => ({
     key: "alpha:a1", hostId: "alpha", id: "a1", workspaceId: "w1", title: "Long conversation",
@@ -121,8 +127,8 @@ try {
   // Every reconnect answers with a fresh snapshot of the current agent state.
   await page.route("**/api/stream**", (route) => route.fulfill(sse(
     { type: "hosts", hosts: [{ id: "alpha", label: "Alpha", state: "connected" }], ...(serverVersion ? { version: serverVersion } : {}) },
-    { type: "workspaces-snapshot", generation: "wgen", seq: 1, workspaces: [workspace] },
-    { type: "snapshot", generation: "gen", seq: ++seq, agents: [agent()] },
+    { type: "workspaces-snapshot", generation: "wgen", seq: 1, workspaces: [workspace, ...(secondAgent ? [{ ...workspace, key: "alpha:w2", id: "w2", name: "Other conversation" }] : [])] },
+    { type: "snapshot", generation: "gen", seq: ++seq, agents: [agent(), ...(secondAgent ? [{ ...agent(), key: "alpha:a2", id: "a2", workspaceId: "w2", title: "Other conversation", provider: "claude" }] : [])] },
   )));
   await page.route("**/api/usage**", (route) => route.fulfill({ json: { fetchedAt: new Date().toISOString(), unavailableHosts: [], accounts: [] } }));
   await page.route("**/api/hosts**", async (route) => {
@@ -202,7 +208,7 @@ try {
     if (p.endsWith("/changes")) return route.fulfill({ json: { files: [{ path: "src/example.ts", additions: 1, deletions: 0, hunks: [{ oldStart: 1, oldCount: 0, newStart: 1, newCount: 1, lines: [{ type: "add", content: "const changed = true;" }] }] }] } });
     if (p.endsWith("/search") && url.searchParams.get("q") === "merged") return route.fulfill({json: {epoch: "e1", locations: [{seq: 401, role: "assistant"}], nextCursor: null}});
     if (p.endsWith("/search")) return route.fulfill({ json: { epoch: "e1", locations: [{ seq: url.searchParams.has("cursor") ? 21 : 301, role: "user", count: 1 }], nextCursor: url.searchParams.has("cursor") ? null : 42 } });
-    if (p.endsWith("/messages/status")) return route.fulfill({ json: { confirmed: [] } });
+    if (p.endsWith("/messages/status")) { deliveryChecks++; return route.fulfill({ json: { confirmed: [] } }); }
     if (p.endsWith("/messages")) {
       if (rejectNextSend) {
         rejectNextSend = false;
@@ -211,8 +217,26 @@ try {
       messages.push(route.request().postDataJSON());
       return route.fulfill({ json: { status: "acknowledged" } });
     }
-    if (p.endsWith("/attachments/capabilities")) return route.fulfill({ json: { images: true, files: true, maxBytes: 8 << 20 } });
-    if (p.endsWith("/config")) return route.fulfill({ json: { models: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5", thinking: [] }], modes: [], features: [] } });
+    if (p.endsWith("/attachments/capabilities")) return route.fulfill({ json: { images: !p.includes("/draft/codex/"), files: true, maxBytes: 8 << 20 } });
+    if (p.endsWith("/attachments")) return route.fulfill({ json: { id: "00000000-0000-4000-8000-000000000001" } });
+    if (p.endsWith("/switch-provider")) {
+      if (uncertainSwitch) { uncertainSwitch = false; return route.fulfill({ status: 502, json: { error: "Delivery outcome unknown" } }); }
+      if (rejectSwitch) { rejectSwitch = false; return route.fulfill({ status: 409, json: { error: "Model unavailable", delivery: "not-sent" } }); }
+      const body = route.request().postDataJSON(); providerSwitches.push(body);
+      return route.fulfill({ json: { deliveryStatus: queueIdleSwitch || body.activeTurnBehavior === "queue" ? "queued" : "switched" } });
+    }
+    if (p.endsWith("/providers")) return route.fulfill({ json: [{ id: "codex", label: "Codex", status: "ready", defaultModeId: "safe", modes: [{ id: "safe", label: "Safe" }, { id: "full", label: "Full" }], models: [{ id: "gpt-switch", label: "GPT Switch", thinking: [{ id: "low", label: "Low" }, { id: "high", label: "High" }], defaultThinkingId: "low", isDefault: true }] }] });
+    if (p.endsWith("/config")) {
+      if (route.request().method() === "POST") {
+        configChanges.push(route.request().postDataJSON());
+        if (deferConfig) { deferredConfig.push(route); return; }
+        await new Promise(resolve => setTimeout(resolve, 300));
+        return route.fulfill({ json: { ok: true } });
+      }
+      if (deferConfigRead) { deferredConfigReads.push(route); return; }
+      if (failConfigRead) return route.fulfill({ status: 502, json: { error: "Config unavailable" } });
+      return route.fulfill({ json: { canSwitchProvider: true, shownModels: ["claude-opus-5-5"], models: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5", thinking: [] }, { id: "extra", label: "Extra model", thinking: [] }, { id: "legacy", label: "Legacy Claude", legacy: true, thinking: [] }], modes: [], features: [] } });
+    }
     return route.fulfill({ json: {} });
   });
 
@@ -558,6 +582,49 @@ try {
   const deliveryMode = page.getByRole("combobox", { name: "Message delivery mode" });
   await deliveryMode.waitFor();
   assert.equal(await deliveryMode.inputValue(), "steer", "native steering is the default");
+  // Search spans collapsed catalogues and providers; a different provider stays a draft until send.
+  const openModels = async () => { await page.getByLabel("Model", { exact: true }).click(); await page.getByRole("dialog", { name: "Choose model" }).waitFor(); };
+  await openModels();
+  assert.equal(await page.getByRole("dialog", { name: "Choose model" }).getByRole("option", { name: /Legacy Claude/ }).count(), 0);
+  await page.getByRole("button", { name: "Legacy models", exact: true }).click();
+  await page.getByRole("dialog", { name: "Choose model" }).getByRole("option", { name: /Legacy Claude/ }).waitFor();
+  await page.getByLabel("Search models").fill("extra");
+  await page.getByLabel("Search models").press("ArrowDown");
+  await page.getByLabel("Search models").press("Enter");
+  await page.waitForTimeout(500);
+  assert.deepEqual(configChanges.at(-1), { model: "extra", expectedProvider: "claude" });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForTimeout(300);
+  assert.equal(await page.getByLabel("Model", { exact: true }).inputValue(), "extra", "stale running directory ticks cannot undo optimistic model");
+  await openModels();
+  await page.getByLabel("Search models").fill("legacy");
+  await page.getByRole("dialog", { name: "Choose model" }).getByRole("option", { name: /Legacy Claude/ }).waitFor();
+  await page.getByLabel("Search models").fill("gpt");
+  await page.getByRole("dialog", { name: "Choose model" }).getByRole("option", { name: /GPT Switch/ }).waitFor();
+  await page.getByLabel("Search models").press("Enter");
+  await page.getByText("Next message switches to Codex · GPT Switch").waitFor();
+  await page.getByLabel("Thinking", { exact: true }).selectOption("high");
+  await page.getByLabel("Mode", { exact: true }).selectOption("full");
+  assert.equal(configChanges.length, 1, "target thinking and mode are draft-only");
+  await textarea.fill("Switch next turn");
+  await textarea.press("Enter");
+  await page.getByText(/Provider switches cannot steer or interrupt/).waitFor();
+  assert.equal(await textarea.inputValue(), "Switch next turn");
+  assert.equal(providerSwitches.length, 0);
+  await deliveryMode.selectOption("queue");
+  rejectSwitch = true;
+  await textarea.press("Enter");
+  await page.getByText("Model unavailable", { exact: true }).waitFor();
+  assert.equal(await textarea.inputValue(), "Switch next turn");
+  await page.getByText("Next message switches to Codex · GPT Switch").waitFor();
+  await textarea.press("Enter");
+  await page.getByText("Provider switch queued for after this turn").waitFor();
+  assert.equal(await page.locator(".row-optimistic").count(), 0, "queued switch never shows a sent bubble");
+  assert.equal(providerSwitches.at(-1).activeTurnBehavior, "queue");
+  assert.equal(providerSwitches.at(-1).thinkingOptionId, "high");
+  assert.equal(providerSwitches.at(-1).modeId, "full");
+  assert.equal(await page.getByText("Next message switches to Codex · GPT Switch").count(), 0);
+  assert.equal(await textarea.inputValue(), "");
   await deliveryMode.selectOption("queue");
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.waitForTimeout(300);
@@ -665,6 +732,100 @@ try {
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.waitForFunction(() => !document.querySelector(".queue-item"), null, { timeout: 10000 });
   assert.deepEqual(messages.map((m) => m.text), ["first queued", "direct steer", "direct interrupt", "after the turn"]);
+
+  // Latest failed request falls back to the directory, never another unacknowledged value.
+  deferConfig = true;
+  await page.getByLabel("Model", { exact: true }).selectOption("extra");
+  await page.getByLabel("Model", { exact: true }).selectOption("legacy");
+  while (deferredConfig.length < 2) await page.waitForTimeout(20);
+  await deferredConfig[1].fulfill({ status: 409, json: { error: "B failed" } });
+  await page.waitForFunction(() => document.querySelector('select[aria-label="Model"]').value === "claude-opus-5-5");
+  await deferredConfig[0].fulfill({ status: 409, json: { error: "A failed" } });
+  await page.waitForTimeout(100);
+  assert.equal(await page.getByLabel("Model", { exact: true }).inputValue(), "claude-opus-5-5");
+  deferConfig = false;
+
+  // Per-conversation switch drafts survive navigation. A provider change off-screen
+  // must invalidate the old catalogue even when the new provider refresh fails.
+  secondAgent = true;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator("button.session", { hasText: "Other conversation" }).waitFor();
+  await openModels();
+  await page.getByLabel("Search models").fill("gpt");
+  await page.getByRole("option", { name: /GPT Switch/ }).click();
+  await page.locator("button.session", { hasText: "Other conversation" }).click();
+  assert.equal(await page.getByText("Next message switches to Codex · GPT Switch").count(), 0);
+  await page.locator("button.session", { hasText: "Long conversation" }).click();
+  await page.getByText("Next message switches to Codex · GPT Switch").waitFor();
+  await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "litepaseo-composer-signout", newValue: "test-signout", storageArea: localStorage })));
+  await page.getByText("Next message switches to Codex · GPT Switch").waitFor({ state: "hidden" });
+  await page.locator("button.session", { hasText: "Other conversation" }).click();
+  provider = "cursor";
+  failConfigRead = true;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForTimeout(300);
+  const failedRead = page.waitForResponse(r => r.url().endsWith("/a1/config") && r.status() === 502);
+  await page.locator("button.session", { hasText: "Long conversation" }).click();
+  await failedRead;
+  await page.waitForTimeout(100);
+  assert.ok(await page.getByLabel("Model", { exact: true }).isDisabled(), "failed refresh cannot restore a different provider's cached options");
+
+  // A late config response from the previous provider cannot overwrite new options.
+  failConfigRead = false;
+  deferConfigRead = true;
+  provider = "claude";
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  while (!deferredConfigReads.length) await page.waitForTimeout(20);
+  deferConfigRead = false;
+  provider = "cursor";
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForFunction(() => !document.querySelector('select[aria-label="Model"]').disabled);
+  await deferredConfigReads[0].fulfill({ json: { models: [{ id: "stale", label: "Stale provider catalogue" }], modes: [], features: [] } });
+  await page.waitForTimeout(100);
+  assert.equal(await page.getByLabel("Model", { exact: true }).locator('option[value="stale"]').count(), 0);
+  provider = "claude";
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForTimeout(300);
+
+  // Incompatibility is not an upload failure; cancellation restores readiness.
+  await page.getByLabel("Choose attachments").setInputFiles({ name: "tiny.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=", "base64") });
+  await page.locator('.attachment-item[data-state="ready"]').waitFor();
+  await openModels();
+  await page.getByLabel("Search models").fill("gpt");
+  await page.getByRole("option", { name: /GPT Switch/ }).click();
+  await page.getByText(/Target provider does not support images/).waitFor();
+  assert.equal(await page.getByLabel("Retry upload").count(), 0);
+  assert.ok(await page.getByRole("button", { name: "Send", exact: true }).isDisabled());
+  await page.locator(".composer-notice", { hasText: "Next message switches" }).getByRole("button", { name: "Cancel" }).click();
+  await page.locator('.attachment-item[data-state="ready"]').waitFor();
+  assert.ok(await page.getByRole("button", { name: "Send", exact: true }).isEnabled());
+  await page.getByLabel("Remove attachment").click();
+
+  // Idle switches omit queue behavior; cancellation leaves the ordinary draft untouched.
+  await openModels();
+  await page.getByLabel("Search models").fill("gpt");
+  await page.getByRole("dialog", { name: "Choose model" }).getByRole("option", { name: /GPT Switch/ }).click();
+  await textarea.fill("Keep this draft");
+  await page.locator(".composer-notice", { hasText: "Next message switches" }).getByRole("button", { name: "Cancel" }).click();
+  assert.equal(await textarea.inputValue(), "Keep this draft");
+  await openModels();
+  await page.getByLabel("Search models").fill("gpt");
+  await page.getByRole("dialog", { name: "Choose model" }).getByRole("option", { name: /GPT Switch/ }).click();
+  uncertainSwitch = true;
+  const checksBefore = deliveryChecks;
+  await textarea.press("Enter");
+  await page.locator(".uncertain").waitFor();
+  assert.equal(await textarea.inputValue(), "Keep this draft");
+  while (deliveryChecks === checksBefore) await page.waitForTimeout(20);
+  await page.getByRole("button", { name: "I checked", exact: true }).click();
+  queueIdleSwitch = true;
+  await textarea.press("Enter");
+  await page.waitForFunction(() => document.querySelector('.composer textarea')?.value === "" && !document.querySelector('.composer-notice')?.textContent?.includes('Next message switches'));
+  await page.getByText("Provider switch queued for after this turn", { exact: true }).waitFor();
+  queueIdleSwitch = false;
+  assert.equal(await page.locator(".row-optimistic").filter({ hasText: "Keep this draft" }).count(), 0);
+  assert.equal(providerSwitches.at(-1).text, "Keep this draft");
+  assert.equal(providerSwitches.at(-1).activeTurnBehavior, undefined);
 
   // A definite rejection restores the draft and never retries in another mode.
   rejectNextSend = true;

@@ -365,6 +365,7 @@ export type AgentFeatureOption =
 
 /** What the composer can change on a running agent: loaded on demand, not streamed. */
 export interface AgentConfigOptions {
+  canSwitchProvider?: boolean;
   shownModels?: string[];
   models: { id: string; label: string; legacy?: boolean; thinking: { id: string; label: string }[]; defaultThinkingId: string | null }[];
   modes: { id: string; label: string; description?: string }[];
@@ -372,6 +373,7 @@ export interface AgentConfigOptions {
 }
 
 export interface AgentConfigChange {
+  expectedProvider?: string;
   model?: string;
   thinkingOptionId?: string;
   modeId?: string;
@@ -526,4 +528,12 @@ export interface CardPatch {
 export interface ServerQueuedMessage {
   id: string; host: string; agent: string; text: string; attachmentNames: string[];
   error?: string; sending?: boolean; paused?: boolean;
+}
+
+/** Draft only: the daemon switches provider with the next message. */
+export interface PendingProviderSwitch {
+  provider: ProviderOption;
+  model: string;
+  modeId?: string;
+  thinkingOptionId?: string;
 }

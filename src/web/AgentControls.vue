@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import ModelPicker from "./ModelPicker.vue";
 import { modelSelection } from "./model-selection.ts";
 import { computed, ref, watch } from "vue";
-import type { AgentConfigChange, AgentConfigOptions, AgentSummary } from "../shared/wire.ts";
+import type { AgentConfigChange, AgentConfigOptions, AgentSummary, PendingProviderSwitch, ProviderOption } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
 import ProviderIcon from "./ProviderIcon.vue";
 
@@ -16,54 +17,76 @@ const props = defineProps<{
   path: string;
   api: (path: string, method?: string, body?: unknown) => Promise<any>;
   disabled: boolean;
+  pendingProviderSwitch?: PendingProviderSwitch | null;
+  configRevision?: number;
 }>();
-const emit = defineEmits<{ notice: [text: string] }>();
+const emit = defineEmits<{ notice: [text: string]; switch: [draft: PendingProviderSwitch | null] }>();
 
 const CACHE_MS = 5 * 60_000;
-const cache = new Map<string, { at: number; options: AgentConfigOptions }>();
+const cache = new Map<string, { at: number; provider: string; options: AgentConfigOptions }>();
 const options = ref<AgentConfigOptions | null>(null);
 const pending = ref<Partial<Record<"model" | "thinking" | "mode" | string, string | boolean>>>({});
+const pickerOpen = ref(false);
+const generations = new Map<string, number>();
+let epoch = 0;
+const inFlight = new Set<string>();
 const modelSelect = ref<HTMLSelectElement | null>(null);
 
+function cachedOptions() {
+  const hit = cache.get(props.agent.key);
+  if (hit && hit.provider !== props.agent.provider) {
+    cache.delete(props.agent.key);
+    return undefined;
+  }
+  return hit;
+}
 async function load(force = false) {
   const key = props.agent.key;
-  const hit = cache.get(key);
-  if (!force && hit && Date.now() - hit.at < CACHE_MS) {
+  const requestEpoch = epoch;
+  const hit = cachedOptions();
+  if (!force && hit?.provider === props.agent.provider && Date.now() - hit.at < CACHE_MS) {
     options.value = hit.options;
     return;
   }
   try {
     const result = (await props.api(props.path + "/config")) as AgentConfigOptions;
-    cache.set(key, { at: Date.now(), options: result });
+    if (requestEpoch !== epoch) return;
+    cache.set(key, { at: Date.now(), provider: props.agent.provider, options: result });
     if (props.agent.key === key) options.value = result;
   } catch {
-    if (props.agent.key === key) options.value = hit?.options ?? null;
+    if (props.agent.key === key && requestEpoch === epoch) options.value = cachedOptions()?.options ?? null;
   }
 }
-watch(() => props.agent.key, () => {
-  options.value = cache.get(props.agent.key)?.options ?? null;
+watch([() => props.agent.key, () => props.agent.provider, () => props.configRevision], ([key, provider, revision], [oldKey, oldProvider, oldRevision]) => {
+  epoch++;
+  inFlight.clear();
+  pickerOpen.value = false;
+  if (key === oldKey && (provider !== oldProvider || revision !== oldRevision)) cache.delete(props.agent.key);
+  options.value = cachedOptions()?.options ?? null;
   pending.value = {};
   void load();
 }, { immediate: true });
 
-const model = computed(() => (pending.value.model as string | undefined) ?? props.agent.model ?? null);
+const target = computed(() => props.pendingProviderSwitch);
+const displayedOptions = computed(() => target.value?.provider ?? options.value);
+const model = computed(() => target.value?.model ?? (pending.value.model as string | undefined) ?? props.agent.model ?? null);
 const modelGroups = computed(() => modelSelection(options.value?.models ?? [], options.value?.shownModels, model.value));
-const modelOption = computed(() => options.value?.models.find((m) => m.id === model.value) ?? null);
+const modelOption = computed(() => displayedOptions.value?.models.find((m) => m.id === model.value) ?? null);
 /** "anthropic/claude-opus-5-5" → "claude-opus-5-5" until the provider's label is known. */
 const modelLabel = computed(() => modelOption.value?.label ?? (model.value ? model.value.split("/").pop()! : "Model"));
 /** The turn footer shows the same model name as the composer chip. */
 defineExpose({ modelLabel, focusModel, cycleThinking });
-const thinking = computed(() => (pending.value.thinking as string | undefined) ?? props.agent.thinking ?? modelOption.value?.defaultThinkingId ?? null);
+const thinking = computed(() => (target.value ? target.value.thinkingOptionId ?? modelOption.value?.defaultThinkingId ?? null : (pending.value.thinking as string | undefined) ?? props.agent.thinking ?? modelOption.value?.defaultThinkingId ?? null));
 const thinkingOptions = computed(() => modelOption.value?.thinking ?? []);
 const thinkingLabel = computed(() => thinkingOptions.value.find((t) => t.id === thinking.value)?.label ?? thinking.value ?? "");
-const mode = computed(() => (pending.value.mode as string | undefined) ?? props.agent.modeId ?? null);
-const modes = computed(() => options.value?.modes ?? []);
+const mode = computed(() => target.value ? target.value.modeId ?? null : (pending.value.mode as string | undefined) ?? props.agent.modeId ?? null);
+const modes = computed(() => displayedOptions.value?.modes ?? []);
 const modeLabel = computed(() => modes.value.find((m) => m.id === mode.value)?.label ?? "Mode");
 const fullAccess = computed(() => /full|bypass|danger|unrestricted/i.test(`${mode.value} ${modeLabel.value}`));
 const isPlan = (f: { id: string; label: string }) => /^(plan|plan[-_ ]?mode)$/i.test(f.id) || /^plan(?: mode)?$/i.test(f.label);
 const isFast = (f: { id: string; label: string }) => /fast|speed/i.test(`${f.id} ${f.label}`);
 const features = computed(() =>
-  (options.value?.features ?? []).filter((f) => !isPlan(f)).map((f) => {
+  (target.value ? [] : options.value?.features ?? []).filter((f) => !isPlan(f)).map((f) => {
     const value = pending.value["feature:" + f.id] ?? f.value;
     return f.type === "toggle"
       ? { ...f, value: value as boolean }
@@ -72,49 +95,68 @@ const features = computed(() =>
 );
 
 // The directory catches up after a change: drop the optimistic value once it matches.
-watch(() => [props.agent.model, props.agent.thinking, props.agent.modeId], () => {
+function settlePending() {
   const next = { ...pending.value };
-  if (next.model === props.agent.model) delete next.model;
-  if (next.thinking === props.agent.thinking) delete next.thinking;
-  if (next.mode === props.agent.modeId) delete next.mode;
+  if (!inFlight.has("model") && next.model === props.agent.model) delete next.model;
+  if (!inFlight.has("thinking") && next.thinking === props.agent.thinking) delete next.thinking;
+  if (!inFlight.has("mode") && next.mode === props.agent.modeId) delete next.mode;
+  for (const feature of options.value?.features ?? []) {
+    const slot = "feature:" + feature.id;
+    if (!inFlight.has(slot) && next[slot] === feature.value) delete next[slot];
+  }
   pending.value = next;
-});
+}
+watch(() => [props.agent.model, props.agent.thinking, props.agent.modeId], settlePending);
 
-async function change(slot: string, body: AgentConfigChange, value: string | boolean) {
+async function change(slot: string, body: AgentConfigChange, value: string | boolean, currentProvider = false) {
+  if (!currentProvider && target.value && !slot.startsWith("feature:")) {
+    emit("switch", { ...target.value, ...body });
+    return;
+  }
+  const requestEpoch = epoch;
+  const generation = (generations.get(slot) ?? 0) + 1;
+  generations.set(slot, generation);
+  inFlight.add(slot);
+  const isCurrent = () => requestEpoch === epoch && generations.get(slot) === generation;
   // The reader may switch agents while the change is in flight: its result and any rollback
   // belong to this agent, never to the one shown afterwards.
   const key = props.agent.key;
-  const previous = pending.value[slot];
   pending.value = { ...pending.value, [slot]: value };
   try {
-    const result = await props.api(props.path + "/config", "POST", body);
+    const result = await props.api(props.path + "/config", "POST", { ...body, expectedProvider: props.agent.provider });
     if (slot.startsWith("feature:")) cache.delete(key);
-    if (props.agent.key !== key) return;
+    if (props.agent.key !== key || !isCurrent()) return;
     const notice = result?.notice as { message?: string } | null;
     if (notice?.message) emit("notice", notice.message);
     if (slot.startsWith("feature:")) {
       await load(true);
-      if (props.agent.key !== key) return;
-      const next = { ...pending.value };
-      delete next[slot];
-      pending.value = next;
+      if (props.agent.key !== key || !isCurrent()) return;
     }
   } catch (e) {
-    if (props.agent.key !== key) return;
-    pending.value = { ...pending.value, [slot]: previous as string };
-    if (previous === undefined) {
-      const next = { ...pending.value };
-      delete next[slot];
-      pending.value = next;
-    }
+    if (props.agent.key !== key || !isCurrent()) return;
+    const next = { ...pending.value };
+    delete next[slot];
+    pending.value = next;
     emit("notice", (e as Error).message);
+  } finally {
+    if (isCurrent()) { inFlight.delete(slot); settlePending(); }
   }
 }
 const pick = (event: Event) => (event.target as HTMLSelectElement).value;
 
 function focusModel() {
-  modelSelect.value?.focus();
-  try { (modelSelect.value as HTMLSelectElement & { showPicker?: () => void })?.showPicker?.(); } catch {}
+  if (!props.disabled && options.value) pickerOpen.value = true;
+}
+function closePicker() { pickerOpen.value = false; modelSelect.value?.focus(); }
+function selectModel(provider: ProviderOption, id: string) {
+  closePicker();
+  if (provider.id === props.agent.provider) {
+    emit("switch", null);
+    void change("model", { model: id }, id, true);
+  } else {
+    const m = provider.models.find(m => m.id === id);
+    emit("switch", { provider, model: id, ...(provider.defaultModeId ? { modeId: provider.defaultModeId } : {}), ...(m?.defaultThinkingId ? { thinkingOptionId: m.defaultThinkingId } : {}) });
+  }
 }
 function cycleThinking() {
   const list = thinkingOptions.value;
@@ -139,10 +181,15 @@ const RING = 2 * Math.PI * 7;
 <template>
   <div class="agent-controls">
     <label class="chip" :class="{ 'is-disabled': disabled || !options?.models.length }" :title="agent.provider + ' · Model: ' + modelLabel">
-      <ProviderIcon :provider="agent.provider" /><span class="chip-text">{{ modelLabel }}</span><Icon name="chevron" :size="11" class="chip-caret" />
+      <ProviderIcon :provider="target?.provider.id ?? agent.provider" /><span class="chip-text">{{ modelLabel }}</span><Icon name="chevron" :size="11" class="chip-caret" />
       <select
         ref="modelSelect"
         aria-label="Model"
+        @click.prevent="focusModel"
+        @keydown.enter.prevent="focusModel"
+        @keydown.space.prevent="focusModel"
+        @keydown.down.prevent="focusModel"
+        @keydown.up.prevent="focusModel"
         :disabled="disabled || !options?.models.length"
         :value="model ?? ''"
         @change="change('model', { model: pick($event) }, pick($event))"
@@ -210,6 +257,7 @@ const RING = 2 * Math.PI * 7;
       </svg>
       <span>{{ context.percent }}%</span>
     </span>
+    <ModelPicker v-if="pickerOpen && options" :provider="agent.provider" :current="model" :options="options" :host-path="path.split('/agents/')[0]!" :api="api" @select="selectModel" @close="closePicker" />
   </div>
 </template>
 

@@ -331,6 +331,12 @@ async function copyMessage() {
 
   <PluginRow v-else-if="item.type === 'plugin'" :item="item" :seq-start="row.seqStart" />
 
+  <div v-else-if="item.type === 'provider_switch'" class="row row-provider-switch">
+    <strong>Provider switched</strong>
+    <span>{{ item.fromProvider }}<template v-if="item.fromModel"> / {{ item.fromModel }}</template> → {{ item.toProvider }}<template v-if="item.toModel"> / {{ item.toModel }}</template></span>
+    <small v-if="item.context">{{ item.context.includedItems }} context items carried over <span v-if="item.context.truncated" class="provider-switch-badge">Truncated</span></small>
+  </div>
+
   <details v-else class="row row-line row-tool" @toggle="rawOpen = ($event.currentTarget as HTMLDetailsElement).open">
     <summary>
       <span class="line-icon"><Icon name="tool" :size="15" /></span>

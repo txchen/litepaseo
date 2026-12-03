@@ -178,7 +178,7 @@ test("thread actions reach the daemon's workspace operations on the right host",
       ["pin", "w1", true],
       ["unread", "w1"],
       ["read", "w1"],
-      ["archive", "w1"],
+      ["archive", "w1", undefined, undefined],
     ]);
     assert.equal((await post("/pin", { pinned: "yes" })).status, 400);
     const renameAgent = (body: unknown) =>

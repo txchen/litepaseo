@@ -1,6 +1,6 @@
 import { notifyListeners } from "./listeners.ts";
 import { connectionProblem } from "./diagnostics.ts";
-import { createHostClient } from "@getpaseo/client/node";
+import { createLeanHostClient } from "@getpaseo/client/node/lean";
 import { createPaseoApi } from "@getpaseo/client";
 import type { Host } from "./store.ts";
 import type { AgentState, AgentSummary, EmptyProjectSummary, WorkspaceSummary, HostDiagnostic, TimelineOp } from "../shared/wire.ts";
@@ -11,9 +11,10 @@ import { HostSubagents, type SubagentDriver } from "./subagents.ts";
 import { HostBackgroundWork, type BackgroundWorkDriver } from "./background-work.ts";
 import type { AgentBackgroundWorkItem, ProviderSubagent } from "../shared/wire.ts";
 import { HostLiveness, forceReconnect, type LivenessDriver } from "./host-liveness.ts";
+import { VERSION } from "./version.ts";
 import { logEvent } from "./log-event.ts";
 
-type Driver = ReturnType<typeof createHostClient>;
+type Driver = ReturnType<typeof createLeanHostClient>;
 
 export class UnknownHostError extends Error {
   constructor() {
@@ -69,9 +70,11 @@ export class Hosts {
 
   add(host: Host) {
     this.assertDetached(host.id);
-    const driver = createHostClient(host.connection, {
+    const driver = createLeanHostClient(host.connection, {
       clientId: `litepaseo-${host.id}`,
       clientType: "cli",
+      appVersion: VERSION,
+      clientInfo: { name: "LitePaseo", platform: "web" },
       connectTimeoutMs: 5000,
       reconnect: { enabled: true },
       logger: { debug() {}, info() {}, warn() {}, error() {} },

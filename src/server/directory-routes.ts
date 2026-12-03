@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { parseHostTarget } from "@getpaseo/client/node";
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import { deleteHostMessageImages } from "./message-images.ts";
 import { eventStream } from "./sse.ts";
 import { isLocalConnection } from "./media.ts";

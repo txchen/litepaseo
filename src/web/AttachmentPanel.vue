@@ -26,33 +26,12 @@ function named(file: File) {
   const ext = file.type === "image/jpeg" ? "jpg" : file.type.slice(6);
   return new File([file], `pasted-${stamp}-${Math.random().toString(36).slice(2, 6)}.${ext}`, { type: file.type, lastModified: file.lastModified });
 }
-/** A retina screenshot can exceed the upload limit: scale it down and re-encode once, in the browser. */
-async function fitted(file: File, maxBytes: number) {
-  if (!RASTER.has(file.type) || file.size <= maxBytes || typeof createImageBitmap !== "function") return file;
-  const bitmap = await createImageBitmap(file);
-  try {
-    for (const [side, quality] of [[3072, 0.9], [2400, 0.85], [1800, 0.8]] as const) {
-      const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(bitmap.width * scale);
-      canvas.height = Math.round(bitmap.height * scale);
-      canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
-      if (blob && blob.size <= maxBytes) return new File([blob], file.name.replace(/\.\w+$/, ".jpg"), { type: "image/jpeg" });
-    }
-  } finally {
-    bitmap.close();
-  }
-  return file;
-}
 async function addFiles(files: FileList | File[] | undefined | null) {
   if (!files?.length || props.busy) return;
   error.value = "";
   try {
     if (!caps.value) throw new Error("Wait for attachment capabilities, then try again.");
-    const maxBytes = caps.value.maxBytes;
-    const ready = await Promise.all(Array.from(files).map((f) => fitted(named(f), maxBytes)));
-    await props.store.add(props.agentKey, props.base, ready, caps.value);
+    await props.store.add(props.agentKey, props.base, Array.from(files).map(named), caps.value);
   } catch (e) { error.value = (e as Error).message; }
   if (picker.value) picker.value.value = "";
 }

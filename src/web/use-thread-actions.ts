@@ -64,6 +64,31 @@ export function useThreadActions({ api, action, directory, selectedThread, selec
     await action(async () => void (await api(threadPath(thread) + "/read", "POST", {})));
   }
   const archiveUndo = shallowRef<WorkspaceSummary[] | null>(null);
+  const archiveNotices = new Map<string, string>();
+  const archiveNotice = ref("");
+  function refreshArchiveNotice() { archiveNotice.value = [...archiveNotices.values()].join("\n"); }
+  async function requestArchive(thread: WorkspaceSummary) {
+    type Result = { canceled?: boolean; error?: string | null; directoryLeftBehind?: { path: string; reason: string } };
+    let result: Result;
+    try {
+      result = await api(threadPath(thread) + "/archive", "POST", {});
+    } catch (error) {
+      if (!/uncommitted|dirty worktree|working tree.*changes/i.test((error as Error).message)) throw error;
+      if (!(await confirmAction({ title: `Force archive “${thread.name}”?`, message: "This worktree has uncommitted changes. Forcing archive may remove its directory and discard those changes. Continue only if you have saved what you need.", confirmLabel: "Force archive", danger: true }))) return false;
+      result = await api(threadPath(thread) + "/archive", "POST", { force: true });
+    }
+    if (result.canceled) {
+      if (result.error) archiveNotices.set(thread.key, result.error);
+      refreshArchiveNotice();
+      return false;
+    }
+    if (result.directoryLeftBehind) {
+      const kept = result.directoryLeftBehind;
+      archiveNotices.set(thread.key, `Archived “${thread.name}”; its worktree directory was kept to protect local changes: ${kept.path} (${kept.reason}).`);
+      refreshArchiveNotice();
+    }
+    return true;
+  }
   let undoTimer: ReturnType<typeof setTimeout> | undefined;
   function dismissArchiveUndo() {
     clearTimeout(undoTimer);
@@ -81,13 +106,19 @@ export function useThreadActions({ api, action, directory, selectedThread, selec
     if (!threads?.length) return;
     dismissArchiveUndo();
     await action(async () => {
-      await Promise.all(threads.map((thread) => api(threadPath(thread) + "/undo-archive", "POST", {})));
+      await Promise.all(threads.map(async (thread) => {
+        await api(threadPath(thread) + "/undo-archive", "POST", {});
+        archiveNotices.delete(thread.key);
+        refreshArchiveNotice();
+      }));
     });
   }
   async function archiveThread(thread: WorkspaceSummary) {
     if (!(await confirmAction({ title: `Archive “${thread.name}”?`, message: "It leaves the sidebar; the host keeps its history.", confirmLabel: "Archive" }))) return;
     await action(async () => {
-      await api(threadPath(thread) + "/archive", "POST", {});
+      archiveNotices.clear();
+      refreshArchiveNotice();
+      if (!(await requestArchive(thread))) return;
       if (selectedThread.value === thread.key) selectedThread.value = selectedKey.value = null;
       scheduleArchiveUndo([thread]);
     });
@@ -101,12 +132,14 @@ export function useThreadActions({ api, action, directory, selectedThread, selec
       : "They leave the sidebar; the host keeps their history.";
     if (!(await confirmAction({ title: `Archive ${threads.length} workspaces?`, message: msg, confirmLabel: `Archive ${threads.length}`, danger: activeCount > 0 }))) return;
     await action(async () => {
-      const results = await Promise.allSettled(
-        threads.map(async (thread) => {
-          await api(threadPath(thread) + "/archive", "POST", {});
-          return thread;
-        }),
-      );
+      archiveNotices.clear();
+      refreshArchiveNotice();
+      // Serialize confirmation prompts, including force retries in a bulk archive.
+      const results: PromiseSettledResult<WorkspaceSummary>[] = [];
+      for (const thread of threads) {
+        try { if (await requestArchive(thread)) results.push({ status: "fulfilled", value: thread }); }
+        catch (reason) { results.push({ status: "rejected", reason }); }
+      }
       const archived = results
         .filter((r): r is PromiseFulfilledResult<WorkspaceSummary> => r.status === "fulfilled")
         .map((r) => r.value);
@@ -219,7 +252,7 @@ export function useThreadActions({ api, action, directory, selectedThread, selec
 
   return {
     menu, renaming, openMenu, openHeaderMenu, renameThread, pinThread, markThreadUnread, markThreadRead, archiveThread, archiveThreads,
-    archiveUndo, undoArchive, dismissArchiveUndo,
+    archiveUndo, archiveNotice, undoArchive, dismissArchiveUndo,
     projectPinned, applyProjectPins, pinProject, projectMenu, projectSettings, settingsProject, openProjectMenu, removeProject,
   };
 }

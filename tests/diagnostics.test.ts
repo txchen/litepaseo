@@ -4,7 +4,7 @@ import { connectionProblem } from "../src/server/diagnostics.ts";
 import { Hosts } from "../src/server/hosts.ts";
 
 test("connection diagnostics classify failures without exposing credentials or remote text", () => {
-  for (const [message, code] of [["Password required", "password_required"], ["Incorrect password", "authentication_failed"], ["ECONNREFUSED", "refused"], ["ENOTFOUND", "dns"], ["connection timeout", "timeout"], ["protocol version mismatch", "incompatible"], ["TLS certificate", "tls"], ["socket closed", "disconnected"]]) {
+  for (const [message, code] of [["Password required", "password_required"], ["Incorrect password", "authentication_failed"], ["ECONNREFUSED", "refused"], ["ENOTFOUND", "dns"], ["connection timeout", "timeout"], ["protocol version mismatch", "incompatible"], ["TLS certificate", "tls"], ["TLS handshake failed", "tls"], ["WebSocket handshake rejected: unauthorized", "authentication_failed"], ["socket closed", "disconnected"]]) {
     const result = connectionProblem({ message: message + " https://user:SECRET@host/?token=PRIVATE prompt=CONFIDENTIAL" });
     assert.equal(result.code, code);
     assert.doesNotMatch(JSON.stringify(result), /SECRET|PRIVATE|CONFIDENTIAL/);
@@ -33,4 +33,22 @@ test("host diagnostic state tracks retry and clears errors on reconnect", async 
   assert.ok(hosts.diagnostic("h")?.lastConnectedAt);
   assert.equal(hosts.diagnostic("h")?.error, undefined);
   await hosts.close();
+});
+
+test("Paseo 0.19 encryption and changed key diagnostics never echo remote details", () => {
+  for (const [message, code] of [
+    ["Relay credentials require E2EE", "relay_security"],
+    ["Endpoint security handshake failed: rejected", "relay_security"],
+    ["relay connection protected", "relay_security"],
+    ["protected security mode required", "relay_security"],
+    ["security downgrade refused", "relay_security"],
+    ["protected handshake failed", "relay_security"],
+    ["daemon public key mismatch", "host_key_changed"],
+    ["host key changed", "host_key_changed"],
+    ["daemon public key does not match", "host_key_changed"],
+  ]) {
+    const result = connectionProblem({ reason: `${message} https://SECRET@private/?token=PRIVATE` });
+    assert.equal(result.code, code);
+    assert.doesNotMatch(JSON.stringify(result), /SECRET|PRIVATE|https:/);
+  }
 });

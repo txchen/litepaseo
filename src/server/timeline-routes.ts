@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { verifiedUploadedImage } from "./uploaded-image-links.ts";
 import { TimelineTimeoutError } from "./hosts.ts";
 import { rewindModes } from "./host-directory.ts";
 import { logEvent } from "./log-event.ts";
@@ -175,6 +176,21 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
   });
 
   // ---- Images in the conversation ---------------------------------------------------------------
+  app.get("/api/hosts/:host/agents/:agent/uploaded-image", async (c) => {
+    const host = c.req.param("host"), agent = c.req.param("agent");
+    const image = verifiedUploadedImage(host, agent, c.req.query("token") ?? "");
+    if (!image) return c.notFound();
+    const target = imageReadTarget(image.path, hosts.agents.get(`${host}:${agent}`)?.cwd);
+    if (!target) return c.notFound();
+    try {
+      const file = await hosts.get(host).driver.readFile(target.root, target.path, undefined, MAX_IMAGE_BYTES);
+      if (file.size > MAX_IMAGE_BYTES || file.bytes.byteLength > MAX_IMAGE_BYTES) return c.notFound();
+      return c.body(file.bytes as Uint8Array<ArrayBuffer>, 200, {
+        "Content-Type": image.mimeType, "Cache-Control": "private, max-age=86400",
+        "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'",
+      });
+    } catch { return c.notFound(); }
+  });
   app.get("/api/hosts/:host/agents/:agent/message-images/:message/:index", (c) => {
     const index = c.req.param("index");
     if (!/^[0-3]$/.test(index)) return c.notFound();

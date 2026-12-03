@@ -1,11 +1,16 @@
 import { reactive } from "vue";
+import { resizeImage } from "./image-resize.ts";
 import { newId } from "./id.ts";
 export interface LocalAttachment { localId: string; file: File; preview?: string; id?: string; error: string; uploading: boolean; cancelled: boolean; controller?: AbortController; base: string }
 export class AttachmentStore {
+  private generation = 0;
   readonly entries = reactive(new Map<string, LocalAttachment[]>());
   get(key: string) { return this.entries.get(key) ?? []; }
   async add(key: string, base: string, files: File[], caps: { images: boolean; files: boolean; maxBytes: number }) {
-    for (const file of files) {
+    const generation = this.generation;
+    for (const original of files) {
+      const file = await resizeImage(original, caps.maxBytes);
+      if (generation !== this.generation) return;
       if (this.get(key).length >= 4) throw new Error("Attach up to four files per message.");
       if ([...this.entries.values()].flat().reduce((n, entry) => n + entry.file.size, 0) + file.size > 24 * 1024 * 1024) throw new Error("Attachments total more than 24 MiB. Remove files before adding more.");
       if (!file.size || file.size > caps.maxBytes) throw new Error("Files must be between 1 byte and 8 MiB.");
@@ -70,5 +75,5 @@ export class AttachmentStore {
         entry.error = message;
       }
   }
-  clear() { for (const [key, entries] of this.entries) for (const entry of entries) this.remove(key, entry); this.entries.clear(); }
+  clear() { this.generation++; for (const [key, entries] of this.entries) for (const entry of entries) this.remove(key, entry); this.entries.clear(); }
 }

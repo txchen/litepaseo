@@ -168,9 +168,11 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
   });
   app.post("/api/hosts/:host/workspaces/:workspace/archive", async (c) => {
     const { driver, id } = workspace(c);
-    const res = await driver.archiveWorkspace(id);
+    const input = z.object({ force: z.boolean().optional() }).parse(await c.req.json());
+    const res = await driver.archiveWorkspace(id, undefined, input.force ? { force: true } : undefined);
+    if (res?.canceled) return c.json({ ok: false, canceled: true, error: res.error ?? null, archivedAt: res.archivedAt ?? null, removedDirectory: res.removedDirectory, directoryLeftBehind: res.directoryLeftBehind });
     if (res?.error) return c.json({ error: res.error }, 409);
-    return c.json({ ok: true, archivedAt: res?.archivedAt ?? null });
+    return c.json({ ok: true, archivedAt: res?.archivedAt ?? null, removedDirectory: res?.removedDirectory, directoryLeftBehind: res?.directoryLeftBehind, canceled: res?.canceled });
   });
   app.post("/api/hosts/:host/workspaces/:workspace/undo-archive", async (c) => {
     const { driver, id } = workspace(c);

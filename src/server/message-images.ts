@@ -1,3 +1,4 @@
+import { uploadedImageLinks } from "./uploaded-image-links.ts";
 import type { Store } from "./store.ts";
 import type { TimelineItem } from "../shared/wire.ts";
 
@@ -31,7 +32,8 @@ export function withMessageImages(store: Store, host: string, agent: string, ite
     if (count) return { ...item, imageUrls: Array.from({ length: count }, (_, index) =>
       `/api/hosts/${encodeURIComponent(host)}/agents/${encodeURIComponent(agent)}/message-images/${encodeURIComponent(id)}/${index}`) };
   }
-  return item;
+  const imageUrls = uploadedImageLinks(host, agent, item.images);
+  return imageUrls.length ? { ...item, imageUrls } : item;
 }
 /** Forgets every image sent to a host's agents, when the host itself is removed. */
 export function deleteHostMessageImages(store: Store, host: string) {

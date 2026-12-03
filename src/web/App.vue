@@ -912,7 +912,7 @@ const viewingConversation = computed(
 // The sidebar's thread and project menus.
 const {
   menu, renaming, openMenu, openHeaderMenu, renameThread, pinThread, markThreadUnread, markThreadRead, archiveThread, archiveThreads,
-  archiveUndo, undoArchive, dismissArchiveUndo,
+  archiveUndo, archiveNotice, undoArchive, dismissArchiveUndo,
   projectPinned, applyProjectPins, pinProject, projectMenu, projectSettings, settingsProject, openProjectMenu, removeProject,
 } = useThreadActions({ api, action, directory, selectedThread, selectedKey, activeThread, readyKey, viewingConversation, hostLabels, closeDetail });
 
@@ -1405,6 +1405,10 @@ onUnmounted(() => {
       :api="api"
       @close="labelingThread = null"
     />
+    <div v-if="archiveNotice" class="toast" role="status" aria-live="polite">
+      <span>{{ archiveNotice }}</span>
+      <button type="button" class="icon-btn" aria-label="Dismiss archive notice" @click="archiveNotice = ''"><Icon name="close" :size="13" /></button>
+    </div>
     <div v-if="archiveUndo?.length" class="undo-toast" role="status" aria-live="polite">
       <span>{{ archiveUndo.length === 1 ? `Archived “${archiveUndo[0]!.name}”` : `Archived ${archiveUndo.length} workspaces` }}</span>
       <button type="button" class="btn btn-sm btn-primary" @click="undoArchive">Undo</button>

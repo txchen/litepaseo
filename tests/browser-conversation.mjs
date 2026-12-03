@@ -52,6 +52,7 @@ const waveRows = [
   waveRow(7, { type: "user_message", text: "Start checks" }, "wave-second"),
   waveShell("initial log tail"),
 ];
+const hostileProvider = '<img src=x onerror="window.injected=true">';
 const extensionRows = [
   waveRow(1, { type: "user_message", text: "Wave four fixture" }),
   waveRow(2, { type: "assistant_message", text: [
@@ -79,6 +80,8 @@ const extensionRows = [
     '**Bold draft**',
     '```',
   ].join("\n") }),
+  waveRow(4, { type: "provider_switch", fromProvider: hostileProvider, toProvider: "<script>hostile</script>" }),
+  waveRow(3, { type: "provider_switch", fromProvider: "claude", fromModel: "old-model", toProvider: "codex", toModel: "new-model", context: { includedItems: 12, truncated: true } }),
 ];
 const sse = (...events) => ({
   status: 200,
@@ -1001,6 +1004,17 @@ try {
   // Chromium restores its desktop pointer capabilities on the next navigation.
   await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
   assert.equal(await page.evaluate(() => matchMedia("(hover: hover) and (pointer: fine)").matches), true);
+
+  const providerSwitch = page.locator(".row-provider-switch").filter({ hasText: "old-model" });
+  await providerSwitch.getByText("Provider switched", { exact: true }).waitFor();
+  assert.match(await providerSwitch.innerText(), /claude \/ old-model → codex \/ new-model/);
+  assert.match(await providerSwitch.innerText(), /12 context items carried over/);
+  await providerSwitch.getByText("Truncated", { exact: true }).waitFor();
+
+  const hostileSwitch = page.locator(".row-provider-switch").filter({ hasText: hostileProvider });
+  assert.equal(await hostileSwitch.locator("span").innerText(), `${hostileProvider} → <script>hostile</script>`);
+  assert.equal(await hostileSwitch.locator("img, script, small").count(), 0);
+  assert.equal(await page.evaluate(() => window.injected), undefined);
 
   const notice = page.locator(".system-notice-card");
   await notice.getByText("Review ready", { exact: true }).waitFor();

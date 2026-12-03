@@ -177,6 +177,9 @@ export interface TimelineCursor {
 
 export interface TimelineItem {
   type: string;
+  /** Daemon uploads from any Paseo client; the BFF turns verified references into imageUrls. */
+  images?: unknown[];
+  imageUrls?: string[];
   text?: string;
   message?: string;
   [key: string]: unknown;

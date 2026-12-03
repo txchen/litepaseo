@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, normalize } from "node:path";
-import { parseHostTarget } from "@getpaseo/client/node";
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
 
 /** Raster images only: an SVG opened directly could run script on this origin. */
 export const IMAGE_MIME: Record<string, string> = {

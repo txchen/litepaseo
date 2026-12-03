@@ -2,6 +2,8 @@
 export function connectionProblem(value: unknown): { code: string; message: string } {
   const e = value as { reason?: unknown; failureCode?: unknown; message?: unknown; code?: unknown } | null;
   const text = [e?.reason, e?.failureCode, e?.message, e?.code].filter(v => typeof v === "string").join(" ").toLowerCase();
+  if (/(daemon|host|public).?key.*(mismatch|changed|does not match)|changed.*(host|public).?key/.test(text)) return { code: "host_key_changed", message: "The daemon public key does not match the trusted host key. Verify the daemon identity before pairing again." };
+  if (/e2ee|downgrade|protected.*(mode|security|handshake)|endpoint security handshake.*(fail|reject)|relay.*protected|security.*protected/.test(text)) return { code: "relay_security", message: "Relay encryption negotiation failed. Check that both ends support E2EE and use a fresh trusted pairing offer; do not disable encryption." };
   if (/password.required|password required/.test(text)) return { code: "password_required", message: "Authentication required. Add this host using a password-bearing connection URL or a pairing offer." };
   if (/incorrect.password|unauthorized|authentication|auth.failed|forbidden/.test(text)) return { code: "authentication_failed", message: "Authentication failed. Check the host credentials or create a new pairing offer." };
   if (/version|protocol|incompatible/.test(text)) return { code: "incompatible", message: "Protocol negotiation failed. Check the daemon and client versions." };

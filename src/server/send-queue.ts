@@ -148,6 +148,10 @@ export class ServerSendQueue {
     const value = JSON.parse(this.store.setting(`queued-message:${id}`) ?? 'null');
     return Array.isArray(value) ? value[0] === host && value[1] === agent : value?.host === host && value?.agent === agent;
   }
+  recordAccepted(host: string, agent: string, id: string) {
+    this.pruneReceipts();
+    this.store.setSetting(`queued-message:${id}`, JSON.stringify({ host, agent, at: Date.now() }));
+  }
   add(entry: Entry) {
     this.pruneReceipts();
     if (this.accepted(entry.host, entry.agent, entry.id)) return;
@@ -158,7 +162,7 @@ export class ServerSendQueue {
     try {
       this.store.transaction(() => {
         this.save();
-        this.store.setSetting(`queued-message:${entry.id}`, JSON.stringify({ host: entry.host, agent: entry.agent, at: Date.now() }));
+        this.recordAccepted(entry.host, entry.agent, entry.id);
       });
     } catch (error) {
       this.saved.clear(); this.entries.pop(); throw error;

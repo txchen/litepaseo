@@ -107,6 +107,8 @@ try {
     return route.fulfill({ json: { title: "Docs <example>" } });
   });
   const queue = [];
+  let deferWithdrawal = false;
+  const deferredWithdrawals = [];
   const providerSwitches = [], configChanges = [];
   let rejectSwitch = false, uncertainSwitch = false, queueIdleSwitch = false, deferConfig = false;
   const deferredConfig = [];
@@ -182,7 +184,12 @@ try {
       if (route.request().method() === "PATCH") queue[index].text = route.request().postDataJSON().text;
       else {
         const [message] = queue.splice(index, 1);
-        if (p.endsWith("/send")) messages.push({ ...message, behavior: "interrupt" });
+        if (p.endsWith("/send")) messages.push({ ...message, behavior: route.request().postDataJSON()?.behavior ?? "interrupt" });
+        else {
+          const response = { json: { ok: true, source: message.source, item: { id: message.id, text: message.text } } };
+          if (deferWithdrawal) { deferredWithdrawals.push(() => route.fulfill(response)); return; }
+          return route.fulfill(response);
+        }
       }
       return route.fulfill({ json: { ok: true } });
     }
@@ -732,6 +739,72 @@ try {
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.waitForFunction(() => !document.querySelector(".queue-item"), null, { timeout: 10000 });
   assert.deepEqual(messages.map((m) => m.text), ["first queued", "direct steer", "direct interrupt", "after the turn"]);
+
+  // Host-native queue: no local controls, withdrawal preserves an already-typed draft.
+  queue.push({ id: "host-edit", text: "host edit text", source: "host", held: true, attachmentNames: [], providerSwitch: { provider: "pi" } });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator(".queue-item", { hasText: "host edit text" }).waitFor();
+  assert.equal(await page.getByText("Switch → pi", { exact: true }).count(), 1);
+  assert.equal(await page.getByText("Held on host", { exact: true }).count(), 1);
+  assert.equal(await page.locator(".queue-item").getByRole("button", { name: "Pause", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Move queued message up" }).count(), 0);
+  await textarea.fill("existing unsent draft");
+  await page.getByRole("button", { name: "Edit queued message" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.equal(queue.length, 1, "declining edit must not withdraw");
+  assert.equal(await textarea.inputValue(), "existing unsent draft");
+  await page.getByRole("button", { name: "Edit queued message" }).click();
+  await page.getByRole("button", { name: "Withdraw and edit", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('textarea[placeholder]')?.value.includes("host edit text"));
+  assert.equal(await textarea.inputValue(), "existing unsent draft\n\nhost edit text");
+  await page.getByText("Select the provider switch to pi again before sending.", { exact: false }).waitFor();
+  assert.equal(queue.length, 0);
+  queue.push({ id: "host-promote", text: "host promote text", source: "host", attachmentNames: [] });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator(".queue-item", { hasText: "host promote text" }).waitFor();
+  await page.getByRole("button", { name: "Send now", exact: true }).click();
+  await page.waitForFunction(() => !document.querySelector(".queue-item"));
+  assert.equal(messages.at(-1).behavior, "steer");
+  messages.pop();
+  queue.push({ id: "host-remove", text: "host remove text", source: "host", attachmentNames: [] });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator(".queue-item", { hasText: "host remove text" }).waitFor();
+  const protectedDraft = await textarea.inputValue();
+  await page.getByRole("button", { name: "Remove queued message" }).click();
+  await page.waitForFunction(() => !document.querySelector(".queue-item"));
+  assert.equal(await textarea.inputValue(), protectedDraft);
+  await textarea.fill("");
+
+
+  // Delayed plain-text withdrawals stay scoped to their original draft, without a dialog.
+  secondAgent = true;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator("button.session", { hasText: "Other conversation" }).waitFor();
+  for (const signout of [false, true]) {
+    const text = signout ? "withdrawn before signout" : "withdrawn original draft";
+    queue.push({ id: "delayed-edit", text, source: "host", attachmentNames: [] });
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.locator(".queue-item", { hasText: text }).waitFor();
+    deferWithdrawal = true;
+    await page.getByRole("button", { name: "Edit queued message" }).click();
+    while (!deferredWithdrawals.length) await page.waitForTimeout(10);
+    await page.locator("button.session", { hasText: "Other conversation" }).click();
+    await textarea.fill("other draft");
+    await textarea.blur();
+    if (signout) await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", {
+      key: "litepaseo-composer-signout", newValue: "withdrawal-signout", storageArea: localStorage,
+    })));
+    await deferredWithdrawals.shift()();
+    deferWithdrawal = false;
+    await page.waitForTimeout(150);
+    assert.equal(await textarea.inputValue(), signout ? "" : "other draft");
+    assert.equal(await textarea.evaluate(el => el === document.activeElement), false, "late withdrawal must not steal focus");
+    assert.equal(await page.getByText("Queued message moved to the composer.", { exact: true }).count(), 0);
+    await page.locator("button.session", { hasText: "Long conversation" }).click();
+    assert.equal(await textarea.inputValue(), signout ? "" : text);
+    await textarea.fill("");
+    if (signout) assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("withdrawn before signout")), false);
+  }
 
   // Latest failed request falls back to the directory, never another unacknowledged value.
   deferConfig = true;

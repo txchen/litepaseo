@@ -526,6 +526,9 @@ export interface CardPatch {
 }
 
 export interface ServerQueuedMessage {
+  source?: "host" | "local";
+  held?: boolean;
+  providerSwitch?: { provider: string; model?: string | null; modeId?: string | null; thinkingOptionId?: string | null } | null;
   id: string; host: string; agent: string; text: string; attachmentNames: string[];
   error?: string; sending?: boolean; paused?: boolean;
 }

@@ -1,3 +1,4 @@
+import { supportsHostMessageQueue, mergeMessageQueues } from "./host-queue.ts";
 import { z } from "zod";
 import { DRAFT_AGENT_SCOPE } from "./attachments.ts";
 import { messageDeliveryModes } from "./message-delivery.ts";
@@ -74,7 +75,7 @@ export function registerMessageRoutes(app: App, { store, hosts, attachments, sen
     let lastJson = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
     const emitNow = (force = false) => {
-      const summary = sendQueue.summary();
+      const summary = hosts.hostQueue.summary(sendQueue.summary());
       const json = JSON.stringify(summary);
       if (!force && json === lastJson) return;
       lastJson = json;
@@ -89,20 +90,40 @@ export function registerMessageRoutes(app: App, { store, hosts, attachments, sen
       timer.unref?.();
     };
     const stop = sendQueue.onChange(() => emitNow()), stopHosts = hosts.onAgentsChanged(schedule);
+    const stopNative = hosts.hostQueue.onChange(() => emitNow());
     emitNow(true);
     return () => {
       clearTimeout(timer);
       stop();
       stopHosts();
+      stopNative();
     };
   }, streamValidity(c), encodingOf(c)));
   app.get("/api/hosts/:host/agents/:agent/queue/stream", (c) => eventStream(c.req.raw.signal, (send) => {
-    const publish = () => send(sendQueue.list(...target(c)));
+    const [host, agent] = target(c);
+    const publish = () => send(mergeMessageQueues(hosts.hostQueue.snapshot(host, agent), sendQueue.list(host, agent)));
     const stop = sendQueue.onChange(publish);
+    let native = false, stopNative = () => {};
+    const syncNative = () => {
+      const driver = hosts.clients.get(host)?.driver;
+      const supported = !!driver && supportsHostMessageQueue(driver);
+      if (supported === native) return;
+      stopNative();
+      native = supported;
+      stopNative = supported ? hosts.hostQueue.watch(host, agent, publish) : () => {};
+      publish();
+    };
+    const stopHosts = hosts.onHostsChanged(syncNative);
+    syncNative();
     publish();
-    return stop;
+    return () => { stop(); stopNative(); stopHosts(); };
   }, streamValidity(c), encodingOf(c)));
-  app.get("/api/hosts/:host/agents/:agent/queue", (c) => c.json(sendQueue.list(...target(c))));
+  app.get("/api/hosts/:host/agents/:agent/queue", async (c) =>
+    c.json(mergeMessageQueues(await hosts.hostQueue.list(...target(c)), sendQueue.list(...target(c)))));
+  const isLocal = (c: Ctx) => sendQueue.list(...target(c)).some(item => item.id === c.req.param("id"));
+  const nativeOnly = (c: Ctx) => !isLocal(c) && supportsHostMessageQueue(hosts.get(target(c)[0]).driver);
+  const refusal = (reason: string) => reason === "already_dispatching"
+    ? "This queued message is already being sent." : "Queued message was already removed or sent.";
   app.post("/api/hosts/:host/agents/:agent/queue", async (c) => {
     const input = z.object({ id: z.string().uuid(), text: z.string().trim().max(100000),
       attachmentIds: z.array(z.string().uuid()).max(4).default([]) })
@@ -113,6 +134,22 @@ export function registerMessageRoutes(app: App, { store, hosts, attachments, sen
     try {
       const attachmentNames = input.attachmentIds.map((id) => attachments.get(id, attachmentOwner(c), host, agent).name);
       const prepared = await attachments.prepare(hosts, attachmentOwner(c), host, agent, input.attachmentIds);
+      const { driver } = hosts.get(host);
+      if (supportsHostMessageQueue(driver)) {
+        saveMessageImages(store, host, agent, input.id, prepared.images);
+        let receipt;
+        try {
+          receipt = await driver.sendMessage(agent, input.text, { messageId: input.id, activeTurnBehavior: "queue",
+            ...(prepared.images.length ? { images: prepared.images } : {}),
+            ...(prepared.attachments.length ? { attachments: prepared.attachments } : {}) });
+        } catch {
+          return c.json({ error: "Host queue outcome unknown. Refresh the queue before retrying." }, 502);
+        }
+        sendQueue.recordAccepted(host, agent, input.id);
+        attachments.consumed(input.attachmentIds);
+        if (receipt?.deliveryStatus !== "queued") hosts.wakeTimeline(host, agent, true);
+        return c.json({ ok: true, source: "host", deliveryStatus: receipt?.deliveryStatus ?? "sent" }, 201);
+      }
       sendQueue.add({ id: input.id, text: input.text, host, agent, attachmentNames, prepared });
       attachments.consumed(input.attachmentIds);
       return c.json({ ok: true }, 201);
@@ -122,16 +159,43 @@ export function registerMessageRoutes(app: App, { store, hosts, attachments, sen
   });
   app.post("/api/hosts/:host/agents/:agent/queue/:id/control", async (c) => {
     const { action } = z.object({ action: z.enum(["pause", "resume", "up", "check"]) }).parse(await c.req.json());
+    if (nativeOnly(c)) return c.json({ error: "Host queued messages cannot be paused or reordered here." }, 409);
     return queueOp(c, () => sendQueue.control(...target(c), c.req.param("id"), action));
   });
-  app.delete("/api/hosts/:host/agents/:agent/queue/:id", (c) =>
-    queueOp(c, () => sendQueue.remove(...target(c), c.req.param("id"))));
+  app.delete("/api/hosts/:host/agents/:agent/queue/:id", async (c) => {
+    if (!nativeOnly(c)) {
+      try { sendQueue.remove(...target(c), c.req.param("id")); }
+      catch (error) { return c.json({ error: errorMessage(error) }, 409); }
+      return c.json({ ok: true, source: "local" });
+    }
+    const [host, agent] = target(c);
+    try {
+      const res = await hosts.get(host).driver.withdrawAgentQueueItem(agent, c.req.param("id"));
+      if (!res.withdrawn) return c.json({ error: refusal(res.reason) }, 409);
+      return c.json({ ok: true, source: "host", item: { id: res.item.id, text: res.item.text } });
+    } catch { return c.json({ error: "Unable to withdraw the host queued message. Refresh the queue before retrying." }, 502); }
+  });
   app.patch("/api/hosts/:host/agents/:agent/queue/:id", async (c) => {
     const { text } = z.object({ text: z.string().max(100000) }).parse(await c.req.json());
+    if (nativeOnly(c)) return c.json({ error: "Withdraw the host queued message to edit it in the composer." }, 409);
     return queueOp(c, () => sendQueue.edit(...target(c), c.req.param("id"), text));
   });
-  app.post("/api/hosts/:host/agents/:agent/queue/:id/send", (c) =>
-    queueOp(c, () => sendQueue.interrupt(...target(c), c.req.param("id"))));
+  app.post("/api/hosts/:host/agents/:agent/queue/:id/send", async (c) => {
+    const body = await c.req.text();
+    const { behavior } = z.object({ behavior: z.enum(["steer", "interrupt"]).optional() }).parse(body.trim() ? JSON.parse(body) : {});
+    if (!nativeOnly(c)) return queueOp(c, () => sendQueue.interrupt(...target(c), c.req.param("id")));
+    const [host, agent] = target(c);
+    const client = hosts.get(host);
+    const canSteer = messageDeliveryModes(client.directory.facts(agent)?.provider ?? "").includes("steer");
+    if (behavior === "steer" && !canSteer) return c.json({ error: "Steer is unavailable for this provider. Choose Send now with interrupt." }, 409);
+    const activeTurnBehavior = behavior ?? (canSteer ? "steer" : "interrupt");
+    try {
+      const res = await client.driver.promoteAgentQueueItem(agent, c.req.param("id"), activeTurnBehavior);
+      if (!res.promoted) return c.json({ error: refusal(res.reason) }, 409);
+      hosts.wakeTimeline(host, agent, true);
+      return c.json({ ok: true, source: "host", behavior: activeTurnBehavior });
+    } catch { return c.json({ error: "Unable to promote the host queued message. Refresh the queue before retrying." }, 502); }
+  });
 
   // ---- Direct messages -------------------------------------------------------------------------
   app.post("/api/hosts/:host/agents/:agent/messages/status", async (c) => {

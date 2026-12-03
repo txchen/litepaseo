@@ -82,7 +82,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
     stream.last = agents.seq;
   };
   const deliverQueue = (forceBroadcast = false) => {
-    const summary = sendQueue.summary();
+    const summary = hosts.hostQueue.summary(sendQueue.summary());
     const json = JSON.stringify(summary);
     let bumped = false;
     for (const stream of streams) {
@@ -103,6 +103,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
       deliverQueue(true);
     }, AGENT_FLUSH_MS);
   };
+  const stopHostQueue = hosts.hostQueue.onChange(scheduleQueueFlush);
   const stopQueue = sendQueue.onChange(scheduleQueueFlush);
   const stopAgents = hosts.onAgentsChanged(() => {
     if (disposed || !streams.size) return;
@@ -131,7 +132,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
     const psince = Number(c.req.query("psince"));
     const presumable = c.req.query("pgeneration") === hosts.emptyProjects.generation && Number.isInteger(psince);
     return eventStream(c.req.raw.signal, (send) => {
-      const initialQueue = sendQueue.summary();
+      const initialQueue = hosts.hostQueue.summary(sendQueue.summary());
       const initialQueueJson = JSON.stringify(initialQueue);
       const stream: DirectoryStream = {
         last: resumable ? since : -1,
@@ -219,6 +220,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
       clearTimeout(queueFlush);
       agentFlush = hostFlush = queueFlush = undefined;
       stopQueue();
+      stopHostQueue();
       stopAgents();
       stopHosts();
     },

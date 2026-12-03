@@ -1,3 +1,5 @@
+import { confirmAction } from "./confirm.ts";
+import { openStream } from "./event-stream.ts";
 import { computed, nextTick, onUnmounted, provide, reactive, ref, watch, type Ref } from "vue";
 import type { AgentSummary, PendingProviderSwitch, MessageDeliveryMode, Permission, ServerQueuedMessage as QueuedMessage } from "../shared/wire.ts";
 import { AttachmentStore, type LocalAttachment } from "./attachment-store.ts";
@@ -102,15 +104,9 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     queueVersion = version;
     const a = active.value;
     if (!a || !authenticated.value) return;
-    if (hasQueuedFor(summary, a)) {
-      queueSynced = false;
-      void refreshQueue();
-    } else {
-      // Invalidate any older in-flight GET /queue so a stale response cannot resurrect a drained item.
-      queueRead++;
-      queued.value = [];
-      queueSynced = true;
-    }
+    // Summaries cover watched native queues only; an absent count is not proof of an empty queue.
+    queueSynced = false;
+    void refreshQueue();
   }
   watch(authenticated, (signedIn) => {
     if (!signedIn) {
@@ -121,19 +117,28 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
       queueRead++;
     }
   });
-  watch([() => active.value?.key ?? null, authenticated], () => {
+  watch([() => active.value?.key ?? null, authenticated], (_value, _old, onCleanup) => {
+    const agent = active.value;
+    if (agent && authenticated.value) {
+      const stream = openStream({
+        url: () => "/api" + path(agent) + "/queue/stream",
+        onMessage: data => {
+          if (active.value?.key !== agent.key || !Array.isArray(data)) return;
+          queueRead++;
+          queued.value = data;
+          queueSynced = true;
+        },
+      });
+      onCleanup(() => stream.close());
+    }
     queueRead++; queued.value = [];
     const a = active.value;
     if (!a || !authenticated.value) {
       queueSynced = false;
       return;
     }
-    if (hasQueuedFor(queueSummary.value, a) || queueVersion < 0) {
-      queueSynced = false;
-      void refreshQueue();
-    } else {
-      queueSynced = true;
-    }
+    queueSynced = false;
+    void refreshQueue();
   });
   async function controlQueue(m: QueuedMessage, command: string) {
     const a = active.value; if (!a) return;
@@ -144,6 +149,35 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     if (!a) return;
     await action(async () => { await api(path(a) + "/queue/" + encodeURIComponent(m.id), "DELETE"); await refreshQueue(); });
   }
+  async function beginEditQueued(m: QueuedMessage) {
+    if (m.source !== "host") { editingQueued.value = m.id; queuedText.value = m.text; return; }
+    const a = active.value;
+    if (!a) return;
+    const generation = drafts.generation;
+    if ((m.attachmentNames.length || m.providerSwitch) && !(await confirmAction({
+      title: "Withdraw queued message to edit?",
+      message: "Editing withdraws this message from the host queue. Attachments and provider switch settings will need to be re-added before sending.",
+      confirmLabel: "Withdraw and edit",
+    }))) return;
+    if (drafts.generation !== generation) return;
+    await action(async () => {
+      const result = await api(path(a) + "/queue/" + encodeURIComponent(m.id), "DELETE");
+      if (drafts.generation !== generation) return;
+      const text = result.item?.text ?? m.text;
+      // Preserve even text typed during the withdrawal request, and never write into another agent.
+      const existing = drafts.state(a.key).text;
+      drafts.setText(a.key, existing ? existing + "\n\n" + text : text);
+      if (active.value?.key !== a.key) return;
+      showNotice([existing ? "Queued text appended; your existing draft was kept." : "Queued message moved to the composer.",
+        m.providerSwitch ? `Select the provider switch to ${m.providerSwitch.provider} again before sending.` : "",
+        m.attachmentNames.length ? "Reattach files before sending." : ""].filter(Boolean).join(" "));
+      await refreshQueue();
+      void nextTick(() => {
+        if (drafts.generation !== generation || active.value?.key !== a.key) return;
+        autosize(); element.value?.focus();
+      });
+    });
+  }
   async function editQueued(m: QueuedMessage) {
     const a = active.value;
     if (!a) return;
@@ -153,7 +187,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
   async function interruptWith(m: QueuedMessage) {
     const a = active.value;
     if (!a || busy.value || uncertain.value) return;
-    await action(async () => { await api(path(a) + "/queue/" + encodeURIComponent(m.id) + "/send", "POST"); await refreshQueue(); });
+    await action(async () => { await api(path(a) + "/queue/" + encodeURIComponent(m.id) + "/send", "POST", m.source === "host" ? { behavior: deliveryModes.value.includes("steer") ? "steer" : "interrupt" } : undefined); await refreshQueue(); });
   }
 
   // ---- Voice input and notices --------------------------------------------------------------------
@@ -494,7 +528,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     optimistic,
     prompt, composerHasContent, uncertain, savedDrafts, restoreDraft, warning: drafts.warning,
     checkingDelivery, deliveryNotice, checkDelivery, acknowledgeMessage,
-    queued, queueSummary, applyQueueSummary, resetQueueSync, editingQueued, queuedText, controlQueue, removeQueued, editQueued, interruptWith,
+    queued, queueSummary, applyQueueSummary, resetQueueSync, editingQueued, queuedText, controlQueue, removeQueued, beginEditQueued, editQueued, interruptWith,
     dictationReady, loadDictation, notice, showNotice,
     behavior, running, deliveryModes, deliveryMode,
     offerSuggestion, composerSuggestion,

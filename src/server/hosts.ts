@@ -1,3 +1,4 @@
+import { HostQueueWatcher } from "./host-queue.ts";
 import { notifyListeners } from "./listeners.ts";
 import { connectionProblem } from "./diagnostics.ts";
 import { createLeanHostClient } from "@getpaseo/client/node/lean";
@@ -54,6 +55,7 @@ export class TimelineTimeoutError extends Error {
 }
 
 export class Hosts {
+  readonly hostQueue = new HostQueueWatcher(host => this.clients.get(host)?.driver, (host, agent) => this.agents.get(`${host}:${agent}`)?.workspaceId ?? undefined);
   readonly agents = new VersionedCollection<AgentSummary>();
   readonly workspaces = new VersionedCollection<WorkspaceSummary>();
   readonly emptyProjects = new VersionedCollection<EmptyProjectSummary>();
@@ -212,6 +214,7 @@ export class Hosts {
 
   async remove(id: string) {
     const c = this.clients.get(id);
+    this.hostQueue.removeHost(id);
     this.clients.delete(id);
     const releases: Promise<void>[] = [];
     for (const [key, entry] of this.timelines)
@@ -242,6 +245,7 @@ export class Hosts {
 
   async close() {
     await Promise.allSettled([...this.clients.keys()].map((id) => this.remove(id)));
+    this.hostQueue.dispose();
   }
 
   onAgentsChanged(listener: () => void) {

@@ -33,7 +33,7 @@ const {
   pastedBlocks, addPastedBlock, removePastedBlock, clearPastedBlocks,
   prompt, composerHasContent, uncertain, savedDrafts, restoreDraft, warning,
   checkingDelivery, deliveryNotice, checkDelivery, acknowledgeMessage,
-  queued, editingQueued, queuedText, controlQueue, removeQueued, editQueued, interruptWith,
+  queued, editingQueued, queuedText, controlQueue, removeQueued, beginEditQueued, editQueued, interruptWith,
   dictationReady, notice, showNotice,
   behavior, running, deliveryModes, deliveryMode, composerSuggestion,
   send, stop, respond,
@@ -353,17 +353,18 @@ defineExpose({
             </template>
             <span v-else class="queue-text" :title="m.text">{{ m.text || "(attachments only)" }}</span>
             <span v-if="m.attachmentNames.length" class="queue-meta">{{ m.attachmentNames.join(", ") }}</span>
-            <span class="queue-meta">{{ m.sending ? 'Sending…' : m.error ? 'Delivery unknown · queue paused' : m.paused ? 'Paused' : !hostConnected ? 'Waiting for host' : 'Waiting for turn to finish' }}</span>
+            <span v-if="m.source === 'host' && m.providerSwitch" class="queue-meta">Switch → {{ m.providerSwitch.provider }}</span>
+            <span class="queue-meta">{{ m.sending ? 'Sending…' : m.source === 'host' ? (m.held ? 'Held on host' : !hostConnected ? 'Waiting for host' : 'Queued on host · waiting for turn') : m.error ? 'Delivery unknown · queue paused' : m.paused ? 'Paused' : !hostConnected ? 'Waiting for host' : 'Waiting for turn to finish' }}</span>
             <span v-if="m.error" class="queue-meta queue-error">{{ m.error }}</span>
           </div>
-          <button class="btn btn-ghost" :disabled="busy || m.sending" @click="controlQueue(m, m.paused ? 'resume' : 'pause')">{{ m.paused ? 'Resume' : 'Pause' }}</button>
-          <button class="btn btn-ghost" :disabled="busy || m.sending || queued[0].id === m.id" @click="controlQueue(m, 'up')" aria-label="Move queued message up">↑</button>
-          <button v-if="m.error" class="btn btn-ghost" :disabled="busy" @click="controlQueue(m, 'check')">Check delivery</button>
+          <button v-if="m.source !== 'host'" class="btn btn-ghost" :disabled="busy || m.sending" @click="controlQueue(m, m.paused ? 'resume' : 'pause')">{{ m.paused ? 'Resume' : 'Pause' }}</button>
+          <button v-if="m.source !== 'host'" class="btn btn-ghost" :disabled="busy || m.sending || queued[0].id === m.id" @click="controlQueue(m, 'up')" aria-label="Move queued message up">↑</button>
+          <button v-if="m.error && m.source !== 'host'" class="btn btn-ghost" :disabled="busy" @click="controlQueue(m, 'check')">Check delivery</button>
           <button type="button" class="queue-send" :disabled="busy || !!uncertain || m.sending"
-            :title="running ? 'Send now: stops the running turn' : 'Send now'" @click="interruptWith(m)">
-            {{ running ? "Interrupt" : "Send" }}
+            :title="m.source === 'host' && running && deliveryModes.includes('steer') ? 'Steer the running turn with this message (may interrupt if unsupported at runtime)' : running ? 'Send now: stops the running turn' : 'Send now'" @click="interruptWith(m)">
+            {{ m.source === "host" ? (running && deliveryModes.includes("steer") ? "Steer now" : "Send now") : running ? "Interrupt" : "Send" }}
           </button>
-          <button type="button" class="icon-btn" :disabled="busy || m.sending" aria-label="Edit queued message" title="Edit" @click="editingQueued = m.id; queuedText = m.text"><Icon name="edit" :size="14" /></button>
+          <button type="button" class="icon-btn" :disabled="busy || m.sending" aria-label="Edit queued message" title="Edit" @click="beginEditQueued(m)"><Icon name="edit" :size="14" /></button>
           <button type="button" class="icon-btn" :disabled="busy || m.sending" aria-label="Remove queued message" title="Remove" @click="removeQueued(m)"><Icon name="close" :size="14" /></button>
         </div>
       </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelSelection } from "./model-selection.ts";
 import { computed, ref, watch } from "vue";
 import type { AgentConfigChange, AgentConfigOptions, AgentSummary } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
@@ -46,6 +47,7 @@ watch(() => props.agent.key, () => {
 }, { immediate: true });
 
 const model = computed(() => (pending.value.model as string | undefined) ?? props.agent.model ?? null);
+const modelGroups = computed(() => modelSelection(options.value?.models ?? [], options.value?.shownModels, model.value));
 const modelOption = computed(() => options.value?.models.find((m) => m.id === model.value) ?? null);
 /** "anthropic/claude-opus-5-5" → "claude-opus-5-5" until the provider's label is known. */
 const modelLabel = computed(() => modelOption.value?.label ?? (model.value ? model.value.split("/").pop()! : "Model"));
@@ -145,8 +147,15 @@ const RING = 2 * Math.PI * 7;
         :value="model ?? ''"
         @change="change('model', { model: pick($event) }, pick($event))"
       >
-        <option v-if="model && !modelOption" :value="model">{{ modelLabel }}</option>
-        <option v-for="m in options?.models ?? []" :key="m.id" :value="m.id">{{ m.label }}</option>
+
+        <option v-if="modelGroups.missingCurrent" :value="modelGroups.missingCurrent">{{ modelGroups.missingCurrent }}</option>
+                  <option v-for="m in modelGroups.preferred" :key="m.id" :value="m.id">{{ m.label }}</option>
+                  <optgroup v-if="modelGroups.more.length" label="More models">
+                    <option v-for="m in modelGroups.more" :key="m.id" :value="m.id">{{ m.label }}</option>
+                  </optgroup>
+                  <optgroup v-if="modelGroups.legacy.length" label="Legacy models">
+                    <option v-for="m in modelGroups.legacy" :key="m.id" :value="m.id">{{ m.label }}</option>
+                  </optgroup>
       </select>
     </label>
     <label v-if="thinkingOptions.length" class="chip" :class="{ 'is-disabled': disabled }" :title="'Thinking: ' + thinkingLabel">

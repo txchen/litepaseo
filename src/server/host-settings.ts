@@ -11,6 +11,7 @@ import type { HostProviderInfo, ProviderInstallationInfo, ProviderUpdateCheckRes
 
 // A deliberately bounded projection: never return daemon credentials or environment overrides.
 export const SETTINGS_KEYS = [
+  "tools",
   "mcp",
   "browserTools",
   "appendSystemPrompt",
@@ -27,8 +28,9 @@ export const SETTINGS_KEYS = [
   "relay",
   "pluginsEnabled",
 ] as const;
-const providerKeys = ["enabled", "paseoTools", "additionalModels", "extends", "label", "command"];
+const providerKeys = ["shownModels", "enabled", "paseoTools", "additionalModels", "extends", "label", "command"];
 const gates: Record<string, string> = {
+  tools: "daemonToolsConfig",
   relay: "relayConfig",
   pluginsEnabled: "plugins",
   agentProfiles: "agentProfiles",
@@ -65,13 +67,14 @@ function canonical(value: unknown): string {
     );
   return JSON.stringify(value) ?? "null";
 }
-function retained(expected: unknown, actual: unknown): boolean {
+function retained(expected: unknown, actual: unknown, path = ""): boolean {
+  if (actual === undefined && ((path === "metadataGeneration.instructions" && expected === "") ||
+    (/^providers\.[^.]+\.shownModels$/.test(path) && Array.isArray(expected) && !expected.length))) return true;
   if (!expected || typeof expected !== "object" || Array.isArray(expected))
     return canonical(expected) === canonical(actual);
   return (
-    !!actual &&
-    typeof actual === "object" &&
-    Object.entries(expected).every(([k, v]) => retained(v, (actual as Record<string, unknown>)[k]))
+    (actual === undefined || (!!actual && typeof actual === "object")) &&
+    Object.entries(expected).every(([k, v]) => retained(v, (actual as Record<string, unknown> | undefined)?.[k], `${path}.${k}`))
   );
 }
 /** A daemon provider snapshot entry as the settings page shows it: every provider, enabled or not. */
@@ -86,6 +89,7 @@ export function projectProviderEntry(entry: any): HostProviderInfo {
     status: entry.status,
     ...(entry.error ? { error: entry.error } : {}),
     fetchedAt: entry.fetchedAt ?? null,
+    ...(entry.shownModels ? { shownModels: entry.shownModels } : {}),
     defaultModeId: entry.defaultModeId ?? null,
     modes: (entry.modes ?? []).map((m: any) => ({
       id: m.id,
@@ -98,6 +102,7 @@ export function projectProviderEntry(entry: any): HostProviderInfo {
         id: m.id,
         label: m.label,
         ...(m.description ? { description: m.description } : {}),
+        ...(m.legacy === true ? { legacy: true } : {}),
         isDefault: m.isDefault === true,
         thinking: (m.thinkingOptions ?? []).map((t: any) => ({ id: t.id, label: t.label })),
         defaultThinkingId: m.defaultThinkingOptionId ?? null,
@@ -199,6 +204,7 @@ export function registerHostSettings<E extends Env>(app: Hono<E>, hosts: Hosts) 
     if (patch.providers) {
       const publicProvider = z
         .object({
+          shownModels: z.array(z.string().min(1)).optional(),
           enabled: z.boolean().optional(),
           label: z.string().trim().min(1).optional(),
           extends: z
@@ -246,7 +252,7 @@ export function registerHostSettings<E extends Env>(app: Hono<E>, hosts: Hosts) 
       );
     for (const [key, value] of Object.entries(patch)) {
       // Object patches merge, but every submitted field must survive the round trip.
-      if (!retained(value, saved[key]))
+      if (!retained(value, saved[key], key))
         return c.json(
           {
             error: `The host did not retain ${key}. Some other changes may have applied; reload before retrying.`,
@@ -469,8 +475,19 @@ export function registerHostSettings<E extends Env>(app: Hono<E>, hosts: Hosts) 
     }
   });
   app.get("/api/hosts/:host/status", async (c) =>
-    c.json(await hosts.get(c.req.param("host")).driver.getDaemonStatus()),
+    c.json(await hosts.get(c.req.param("host")).driver.getDaemonStatus({ includeProviders: c.req.query("includeProviders") !== "0" })),
   );
+  app.post("/api/hosts/:host/tailscale", async (c) => {
+    const input = z.object({ enabled: z.boolean(), confirmed: z.boolean().optional() }).strict().parse(await c.req.json());
+    const driver = hosts.get(c.req.param("host")).driver;
+    if (!driver.getLastServerInfoMessage()?.features?.tailscale || typeof driver.setTailscaleEnabled !== "function")
+      return c.json({ error: "Tailscale is unavailable on this host" }, 409);
+    try {
+      return c.json(await driver.setTailscaleEnabled(input.enabled, input.confirmed));
+    } catch (error) {
+      return c.json({ error: (error as Error).message || "Tailscale change failed" }, 409);
+    }
+  });
   app.get("/api/hosts/:host/lifecycle", (c) => c.json(jobs.get(c.req.param("host")) ?? null));
   app.post("/api/hosts/:host/lifecycle/:action", async (c) => {
     const host = c.req.param("host"),

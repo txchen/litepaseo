@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DEFAULT_DAEMON_TOOL_GROUPS } from "@getpaseo/protocol/messages";
 import { computed } from "vue";
 import type { Draft } from "./host-settings-form.ts";
 
@@ -17,6 +18,11 @@ const shownFlags = computed(() => {
   const v = props.draft.values ?? {};
   return flags.filter(([key, , , gate]) => (gate ? props.features[gate] : key in v));
 });
+function setTool(key: string, enabled: boolean) {
+  const tools = props.draft.values.tools ??= { enabled: true };
+  if (key === "enabled") tools.enabled = enabled;
+  else (tools.groups ??= {})[key] = enabled;
+}
 </script>
 
 <template>
@@ -29,14 +35,24 @@ const shownFlags = computed(() => {
       </div>
       <input v-model="draft.values[key]" type="checkbox" class="switch" :aria-label="title" />
     </label>
-    <label v-if="draft.values.mcp" class="card-row switch-row">
+    <template v-if="features.daemonToolsConfig">
+      <label class="card-row switch-row">
+        <span class="grow row-title">Agent tools</span>
+        <input type="checkbox" class="switch" aria-label="Agent tools" :checked="draft.values.tools?.enabled ?? true" @change="setTool('enabled', ($event.target as HTMLInputElement).checked)" />
+      </label>
+      <label v-for="(fallback, group) in DEFAULT_DAEMON_TOOL_GROUPS" :key="group" class="card-row switch-row" style="padding-left: 2rem">
+        <span class="grow">{{ { orchestration: 'Orchestration', schedules: 'Schedules', changeRequests: 'Change requests', browser: 'Browser' }[group] }}</span>
+        <input type="checkbox" class="switch" :aria-label="group" :disabled="draft.values.tools?.enabled === false" :checked="draft.values.tools?.groups?.[group] ?? fallback" @change="setTool(group, ($event.target as HTMLInputElement).checked)" />
+      </label>
+    </template>
+    <label v-if="!features.daemonToolsConfig && draft.values.mcp" class="card-row switch-row">
       <div class="grow">
         <div class="row-title">Paseo orchestration tools</div>
         <div class="row-sub">Give agents Paseo's tools for starting and managing other agents.</div>
       </div>
       <input v-model="draft.values.mcp.injectIntoAgents" type="checkbox" class="switch" aria-label="Paseo orchestration tools" />
     </label>
-    <label v-if="draft.values.browserTools" class="card-row switch-row">
+    <label v-if="!features.daemonToolsConfig && draft.values.browserTools" class="card-row switch-row">
       <div class="grow">
         <div class="row-title">Browser tools</div>
         <div class="row-sub">Let agents automate a browser on this host.</div>

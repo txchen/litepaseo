@@ -47,6 +47,15 @@ const newProviderId = ref("");
 const newProviderBase = ref("codex");
 const newProviderError = ref("");
 
+function shownModels(row: Row): string[] {
+  const configured = row.conf?.shownModels ?? row.reported?.shownModels;
+  return configured?.length ? configured : (row.reported?.models ?? []).filter((m) => !m.legacy).map((m) => m.id);
+}
+function toggleShownModel(row: Row, id: string, checked: boolean) {
+  const conf = providerDraft(row.id);
+  const selected = shownModels(row);
+  conf.shownModels = checked ? [...new Set([...selected, id])] : selected.filter((m) => m !== id);
+}
 function statusOf(row: Row): { text: string; tone: string } {
   const p = row.reported;
   if (row.removed) return { text: "Removed when you save", tone: "warn" };
@@ -281,6 +290,15 @@ function restoreProvider(id: string) {
         />
       </div>
       <div v-if="openProviders[row.id] && row.conf && !row.removed" class="hs-provider-body">
+        <fieldset v-if="features.providerShownModels && row.reported?.models.length" class="field">
+          <legend>Shown models</legend>
+          <span class="row-sub">Pin models to show. An empty selection uses the provider defaults.</span>
+          <label v-for="model in row.reported.models" :key="model.id">
+            <input type="checkbox" :checked="shownModels(row).includes(model.id)" @change="toggleShownModel(row, model.id, ($event.target as HTMLInputElement).checked)" />
+            {{ model.label }}{{ model.legacy ? ' (legacy)' : '' }}
+          </label>
+          <button type="button" class="btn btn-outline btn-sm" @click="row.conf.shownModels = []">Reset to defaults</button>
+        </fieldset>
         <p v-if="refreshNotes[row.id]" class="setting-note" :class="{ 'is-error': refreshNotes[row.id]!.error }" role="status">
           {{ refreshNotes[row.id]!.text }}
         </p>

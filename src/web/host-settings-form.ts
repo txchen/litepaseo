@@ -6,6 +6,7 @@
  * the lists are rebuilt only when the patch is made.
  */
 import type { HostProviderInfo } from "../shared/wire.ts";
+import { DEFAULT_DAEMON_TOOL_GROUPS } from "@getpaseo/protocol/messages";
 import { newId } from "./id.ts";
 
 export type Config = Record<string, any>;
@@ -18,6 +19,7 @@ export interface AdditionalModelDraft {
   rest: Record<string, unknown>;
 }
 export interface ProviderDraft {
+  shownModels?: string[];
   enabled?: boolean;
   label?: string;
   extends?: string;
@@ -34,6 +36,7 @@ export interface AgentProfileDraft {
   modeId: string;
   thinkingOptionId: string;
   notes: string;
+  systemPrompt: string;
   rest: Record<string, unknown>;
 }
 export interface TerminalProfileDraft {
@@ -59,6 +62,7 @@ export interface Draft {
   agentProfiles: AgentProfileDraft[] | null;
   terminalProfiles: TerminalProfileDraft[] | null;
   metadataProviders: MetadataProviderDraft[] | null;
+  metadataInstructions?: string;
 }
 
 export const BASE_PROVIDERS = ["claude", "codex", "copilot", "opencode", "pi", "omp", "acp"];
@@ -85,6 +89,7 @@ function optional(fields: Record<string, string>) {
 export function toDraft(config: Config): Draft {
   const c = clone(config);
   const values = omit(c, LIST_KEYS);
+  values.tools = { ...c.tools, enabled: c.tools?.enabled ?? true, groups: { ...DEFAULT_DAEMON_TOOL_GROUPS, ...c.tools?.groups } };
   const providers: Record<string, ProviderDraft> = {};
   for (const [id, p] of Object.entries((c.providers ?? {}) as Record<string, any>))
     providers[id] = {
@@ -99,6 +104,7 @@ export function toDraft(config: Config): Draft {
     };
   return {
     values,
+    metadataInstructions: c.metadataGeneration?.instructions,
     providers,
     removeProviders: [],
     agentProfiles: c.agentProfiles
@@ -111,7 +117,8 @@ export function toDraft(config: Config): Draft {
           modeId: p.modeId ?? "",
           thinkingOptionId: p.thinkingOptionId ?? "",
           notes: p.notes ?? "",
-          rest: omit(p, ["id", "name", "provider", "model", "modeId", "thinkingOptionId", "notes"]),
+          systemPrompt: p.systemPrompt ?? "",
+          rest: omit(p, ["id", "name", "provider", "model", "modeId", "thinkingOptionId", "notes", "systemPrompt"]),
         }))
       : null,
     terminalProfiles: c.terminalProfiles
@@ -162,6 +169,7 @@ export function fromDraft(draft: Draft): Config {
       name: p.name.trim(),
       provider: p.provider.trim(),
       ...optional({ model: p.model, modeId: p.modeId, thinkingOptionId: p.thinkingOptionId }),
+      ...(p.systemPrompt.trim() ? { systemPrompt: p.systemPrompt.trim() } : {}),
       ...(p.notes.trim() ? { notes: p.notes.trim() } : {}),
     }));
   if (draft.terminalProfiles)
@@ -172,9 +180,10 @@ export function fromDraft(draft: Draft): Config {
       command: p.command.trim(),
       ...(lines(p.argsText).length ? { args: lines(p.argsText) } : {}),
     }));
-  if (draft.metadataProviders)
+  if (draft.metadataProviders || draft.metadataInstructions !== undefined)
     config.metadataGeneration = {
-      providers: draft.metadataProviders.map((p) => ({
+      ...(draft.metadataInstructions !== undefined ? { instructions: draft.metadataInstructions.trim() } : {}),
+      providers: (draft.metadataProviders ?? []).map((p) => ({
         ...p.rest,
         provider: p.provider.trim(),
         ...optional({ model: p.model, thinkingOptionId: p.thinkingOptionId }),
@@ -215,6 +224,9 @@ export function buildPatch(saved: Config, draft: Draft): Config {
     patch[k] = isObject(base[k]) && isObject(next[k])
       ? Object.fromEntries(Object.entries(next[k]).filter(([f, v]) => !same(base[k][f], v)))
       : next[k];
+  }
+  if (patch.tools?.groups) {
+    patch.tools.groups = Object.fromEntries(Object.entries(next.tools.groups).filter(([k, v]) => !same(base.tools.groups[k], v)));
   }
   const providers: Config = {};
   for (const [id, p] of Object.entries((next.providers ?? {}) as Config)) {
@@ -261,7 +273,7 @@ export function problems(saved: Config, draft: Draft): string[] {
 }
 
 export function newAgentProfile(provider: string): AgentProfileDraft {
-  return { key: key(), id: newId(), name: "", provider, model: "", modeId: "", thinkingOptionId: "", notes: "", rest: {} };
+  return { key: key(), id: newId(), name: "", provider, model: "", modeId: "", thinkingOptionId: "", notes: "", systemPrompt: "", rest: {} };
 }
 export function newTerminalProfile(): TerminalProfileDraft {
   return { key: key(), id: newId(), name: "", command: "", argsText: "", rest: {} };

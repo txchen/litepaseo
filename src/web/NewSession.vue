@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelSelection } from "./model-selection.ts";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { CheckoutWorktreeOption, ForkContextResult, HostState, ProjectOption, ProviderOption } from "../shared/wire.ts";
 import { AttachmentStore } from "./attachment-store.ts";
@@ -53,6 +54,7 @@ const hostId = ref(
 );
 const providers = ref<ProviderOption[] | null>(null);
 const profiles = ref<any[]>([]);
+const systemPrompt = ref("");
 const featureValues = ref<Record<string, unknown>>({});
 let profileSelection = 0;
 
@@ -73,6 +75,7 @@ async function applyProfile(id: string) {
   if (selection !== profileSelection || host !== hostId.value) return;
   mode.value = p.modeId ?? selectedProvider.value?.defaultModeId ?? "";
   thinking.value = p.thinkingOptionId ?? selectedModel.value?.defaultThinkingId ?? "";
+  systemPrompt.value = p.systemPrompt ?? "";
   featureValues.value = { ...p.featureValues };
 }
 
@@ -208,6 +211,7 @@ let clientMessageId = newId();
 const selectedHost = computed(() => connected.value.find((h) => h.id === hostId.value));
 const selectedProvider = computed(() => providers.value?.find((p) => p.id === provider.value));
 const models = computed(() => selectedProvider.value?.models ?? []);
+const modelGroups = computed(() => modelSelection(models.value, selectedProvider.value?.shownModels, model.value));
 const selectedModel = computed(() => models.value.find((m) => m.id === model.value));
 const thinkingOptions = computed(() => selectedModel.value?.thinking ?? []);
 const thinkingLabel = computed(() => thinkingOptions.value.find((t) => t.id === thinking.value)?.label ?? thinking.value ?? "Default");
@@ -271,6 +275,7 @@ async function load(id: string) {
   ++profileSelection;
   providers.value = projects.value = null;
   profiles.value = [];
+  systemPrompt.value = "";
   featureValues.value = {};
   loadError.value = "";
   if (!id) return;
@@ -362,7 +367,7 @@ let restoringPrompt = false;
 watch(
   [
     hostId, project, customPath, provider, model, thinking, mode, featureValues,
-    useWorktree, worktreeKind, branch, checkoutBranch, prNumber, selectedWorktreePath, prompt,
+    useWorktree, worktreeKind, branch, checkoutBranch, prNumber, selectedWorktreePath, prompt, systemPrompt,
     () => selectedAttachments.value.map((e) => e.id ?? e.localId).join(","),
   ],
   () => {
@@ -466,6 +471,7 @@ async function create() {
         ...(model.value ? { model: model.value } : {}),
         ...(mode.value ? { modeId: mode.value } : {}),
         ...(thinking.value ? { thinkingOptionId: thinking.value } : {}),
+        ...(systemPrompt.value.trim() ? { systemPrompt: systemPrompt.value.trim() } : {}),
         prompt: sentPrompt,
         ...(props.forkContext?.attachment ? { attachments: [props.forkContext.attachment] } : {}),
         ...(attachmentIds.length ? { attachmentIds } : {}),
@@ -566,6 +572,11 @@ onUnmounted(() => {
         <p class="sheet-note">No connected hosts. Connect a host first.</p>
       </div>
       <div v-else class="new-session-card">
+        <label v-if="systemPrompt" class="field">
+          <span>Profile system prompt (new session only)</span>
+          <textarea v-model="systemPrompt" rows="3" maxlength="100000"></textarea>
+          <button type="button" class="btn btn-outline btn-sm" @click="systemPrompt = ''">Clear system prompt</button>
+        </label>
         <ProjectIcon v-if="projectName" :name="projectName" :source="iconSource" :size="44" />
         <div v-else class="empty-mark"><Icon name="chat" :size="24" /></div>
         <h2>{{ forkContext?.attachment ? "Fork: " + (workspaceName || projectName || "Conversation") : workspaceId ? (workspaceName || projectName || "New agent") : (projectName || "New session") }}</h2>
@@ -754,7 +765,14 @@ onUnmounted(() => {
                 <Icon name="chevron" :size="11" class="chip-caret" />
                 <select ref="modelSelect" v-model="model" aria-label="Model" :disabled="busy || !models.length">
                   <option v-if="!models.length" value="">Default</option>
-                  <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }}</option>
+                  <option v-if="modelGroups.missingCurrent" :value="modelGroups.missingCurrent">{{ modelGroups.missingCurrent }}</option>
+                  <option v-for="m in modelGroups.preferred" :key="m.id" :value="m.id">{{ m.label }}</option>
+                  <optgroup v-if="modelGroups.more.length" label="More models">
+                    <option v-for="m in modelGroups.more" :key="m.id" :value="m.id">{{ m.label }}</option>
+                  </optgroup>
+                  <optgroup v-if="modelGroups.legacy.length" label="Legacy models">
+                    <option v-for="m in modelGroups.legacy" :key="m.id" :value="m.id">{{ m.label }}</option>
+                  </optgroup>
                 </select>
               </label>
 

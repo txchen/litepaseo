@@ -86,6 +86,10 @@ test("two-host routing, permissions, uncertain sends, authentication and board p
         },
         release: async () => {},
       }),
+      createAgent: async (options: unknown) => {
+        calls.push([label, "createAgent", options]);
+        return { id: "new-" + label };
+      },
       cancelAgent: async (id: string) => {
         calls.push([label, "stop", id]);
       },
@@ -285,6 +289,7 @@ test("two-host routing, permissions, uncertain sends, authentication and board p
       modeId: "auto",
       thinkingOptionId: "high",
       prompt: "Fix the tests",
+      systemPrompt: "Review carefully",
       worktreeBranch: "fix/tests",
     });
     assert.equal(created.status, 201);
@@ -295,11 +300,18 @@ test("two-host routing, permissions, uncertain sends, authentication and board p
       {
         idempotencyKey,
         cwd: "/code/repo",
-        config: { provider: "codex/gpt-5", modeId: "auto", thinkingOptionId: "high" },
+        config: { provider: "codex/gpt-5", modeId: "auto", thinkingOptionId: "high", systemPrompt: "Review carefully" },
         prompt: "Fix the tests",
         worktree: { mode: "branch-off", newBranch: "fix/tests" },
       },
     ]);
+    const workspaceKey = randomUUID();
+    assert.equal((await request(`/hosts/${a.id}/agents`, "POST", {
+      idempotencyKey: workspaceKey, cwd: "/x", provider: "codex", model: "gpt-5", workspaceId: "existing", systemPrompt: "Creation only",
+    })).status, 201);
+    assert.deepEqual(calls.at(-1), ["Alpha", "createAgent", {
+      idempotencyKey: workspaceKey, cwd: "/x", provider: "codex", model: "gpt-5", workspaceId: "existing", systemPrompt: "Creation only",
+    }]);
     // Minimal request: provider default model, no prompt.
     await request(`/hosts/${a.id}/agents`, "POST", { idempotencyKey: randomUUID(), cwd: "/x", provider: "codex", prompt: "  " });
     assert.deepEqual((calls.at(-1) as any)[2].config, { provider: "codex/gpt-5" });
@@ -309,6 +321,7 @@ test("two-host routing, permissions, uncertain sends, authentication and board p
     assert.equal(failed.status, 502);
     assert.match((await failed.json()).error, /provider not authenticated/);
     for (const bad of [
+      { idempotencyKey: randomUUID(), cwd: "/x", provider: "codex", systemPrompt: "x".repeat(100001) },
       { idempotencyKey: "nope", cwd: "/x", provider: "codex" },
       { idempotencyKey: randomUUID(), cwd: "", provider: "codex" },
       { idempotencyKey: randomUUID(), cwd: "/x", provider: "codex/gpt-5" },

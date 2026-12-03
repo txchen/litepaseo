@@ -27,6 +27,11 @@ interface UsageBalance {
 }
 interface UsageAccount {
   key: string;
+  reportId?: string;
+  hostIds?: string[];
+  refresh?: "manual" | "automatic";
+  details?: { id: string; label: string; value: string; tone?: string }[];
+  retryAt?: string | null;
   providerId?: string;
   name: string;
   plan: string | null;
@@ -44,7 +49,7 @@ export interface UsageReport {
 }
 
 const props = defineProps<{ report: UsageReport | null; loading: boolean }>();
-const emit = defineEmits<{ refresh: [] }>();
+const emit = defineEmits<{ refresh: [reportId?: string, hostIds?: string[]]; open: [] }>();
 const open = ref(false);
 const editing = ref(false);
 
@@ -70,7 +75,7 @@ function loadPrefs(): UsagePrefs {
 const usagePrefs = reactive<UsagePrefs>(loadPrefs());
 watch(usagePrefs, (v) => safeSetItem(PREF_KEY, JSON.stringify({ order: v.order, hidden: v.hidden })), { deep: true });
 
-const accountId = (a: UsageAccount) => a.providerId ? `${a.providerId}|${a.plan ?? ""}|${a.source ?? ""}` : a.key;
+const accountId = (a: UsageAccount) => a.reportId ? a.reportId : a.providerId ? `${a.providerId}|${a.plan ?? ""}|${a.source ?? ""}` : a.key;
 const isHidden = (a: UsageAccount) => usagePrefs.hidden.includes(accountId(a));
 function toggleHidden(a: UsageAccount) {
   const id = accountId(a);
@@ -89,7 +94,7 @@ function moveAccount(a: UsageAccount, delta: -1 | 1) {
 }
 
 const allAccounts = computed(() => {
-  const list = (props.report?.accounts ?? []).filter((a) => a.windows.length || a.balances?.length || a.error);
+  const list = (props.report?.accounts ?? []).filter((a) => a.windows.length || a.balances?.length || a.details?.length || a.status === "not_fetched" || a.error);
   const rank = new Map(usagePrefs.order.map((id, i) => [id, i]));
   return [...list].sort((a, b) => {
     const ra = rank.get(accountId(a));
@@ -192,7 +197,7 @@ const short = (w: UsageWindow) => w.shortLabel ?? w.label;
 
 <template>
   <div v-if="allAccounts.length" class="usage">
-    <button class="usage-summary" :aria-expanded="open" @click="open = !open">
+    <button class="usage-summary" :aria-expanded="open" @click="open = !open; if (open) emit('open')">
       <template v-if="visibleAccounts.length">
         <span v-for="a in visibleAccounts" :key="a.key" class="usage-line">
           <span class="usage-name">{{ a.name }}</span>
@@ -244,6 +249,12 @@ const short = (w: UsageWindow) => w.shortLabel ?? w.label;
               <Icon :name="isHidden(a) ? 'eye-off' : 'eye'" :size="13" />
             </button>
           </div>
+        </div>
+        <p v-if="a.status === 'not_fetched'" class="row-sub">Not fetched yet</p>
+        <button v-if="a.reportId" type="button" class="btn btn-outline btn-sm" :disabled="loading" @click="emit('refresh', a.reportId, a.hostIds)">Refresh</button>
+        <p v-if="a.retryAt" class="row-sub">Retry after {{ new Date(a.retryAt).toLocaleString() }}</p>
+        <div v-for="detail in a.details ?? []" :key="detail.id" class="usage-window-head" :class="'tone-' + (detail.tone ?? 'default')">
+          <span>{{ detail.label }}</span><strong>{{ detail.value }}</strong>
         </div>
         <p v-if="a.error" class="row-sub is-error">{{ a.error }}</p>
         <div v-for="w in a.windows" :key="w.id" class="usage-window">

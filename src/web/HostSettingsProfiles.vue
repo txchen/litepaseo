@@ -129,6 +129,10 @@ function profileSummary(p: { provider: string; model: string; modeId: string; th
             </label>
           </div>
           <label class="field">
+            <span>System prompt (new sessions only)</span>
+            <textarea v-model="p.systemPrompt" rows="4" maxlength="100000"></textarea>
+          </label>
+          <label class="field">
             <span>When to use</span>
             <textarea v-model="p.notes" rows="4" placeholder="Shown to orchestrating agents choosing a profile"></textarea>
           </label>
@@ -147,13 +151,17 @@ function profileSummary(p: { provider: string; model: string; modeId: string; th
   </template>
 
   <!-- Metadata generation ------------------------------------------------------------>
-  <template v-if="draft.metadataProviders">
+  <template v-if="draft.metadataProviders || features.metadataGenerationInstructions">
     <div class="hs-head">
       <h2 id="hs-metadata" class="section-label">Metadata generation</h2>
       <button type="button" class="btn btn-outline btn-sm" @click="addMetadataProvider"><Icon name="plus" :size="13" />Add provider</button>
     </div>
     <p class="subtle hs-hint">Providers tried in order for branch names, commit messages and pull requests. None: Paseo picks automatically.</p>
-    <div class="card">
+    <label v-if="features.metadataGenerationInstructions" class="field">
+      <span>Metadata generation instructions</span>
+      <textarea v-model="draft.metadataInstructions" rows="4"></textarea>
+    </label>
+    <div v-if="draft.metadataProviders" class="card">
       <p v-if="!draft.metadataProviders.length" class="card-row subtle">Automatic selection.</p>
       <div v-for="(p, i) in draft.metadataProviders" :key="p.key" class="card-row hs-meta-row">
         <span class="hs-order">{{ i + 1 }}</span>

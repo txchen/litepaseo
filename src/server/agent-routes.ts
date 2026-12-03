@@ -29,6 +29,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
         label: entry.label ?? entry.provider,
         status: entry.status,
         ...(entry.error ? { error: entry.error } : {}),
+        ...(entry.shownModels ? { shownModels: entry.shownModels } : {}),
         defaultModeId: entry.defaultModeId ?? null,
         modes: (entry.modes ?? []).map((m) => ({
           id: m.id,
@@ -41,6 +42,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
             id: m.id,
             label: m.label,
             ...(m.description ? { description: m.description } : {}),
+            ...(m.legacy === true ? { legacy: true } : {}),
             isDefault: m.isDefault === true,
             thinking: (m.thinkingOptions ?? []).map((t) => ({ id: t.id, label: t.label })),
             defaultThinkingId: m.defaultThinkingOptionId ?? null,
@@ -73,6 +75,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
         modeId: z.string().trim().min(1).max(200).optional(),
         thinkingOptionId: z.string().trim().min(1).max(200).optional(),
         featureValues: z.record(z.string(), z.unknown()).optional(),
+        systemPrompt: z.string().max(100000).optional(),
         prompt: z.string().max(100000).optional(),
         worktreeBranch: z.string().trim().min(1).max(200).optional(),
         worktree: z
@@ -143,6 +146,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
             cwd: input.cwd,
             provider: input.provider as never,
             model,
+            ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
             ...(input.featureValues ? { featureValues: input.featureValues } : {}),
             ...(input.modeId ? { modeId: input.modeId } : {}),
             ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
@@ -156,6 +160,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
             cwd: input.cwd,
             config: {
               provider: `${input.provider}/${model}`,
+              ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
               ...(input.featureValues ? { featureValues: input.featureValues } : {}),
               ...(input.modeId ? { modeId: input.modeId } : {}),
               ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
@@ -354,12 +359,14 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     const snapshot = await client.api.providers.snapshot();
     const entry = snapshot.entries.find((p) => p.provider === facts.provider);
     const options: AgentConfigOptions = {
+      ...(entry?.shownModels ? { shownModels: entry.shownModels } : {}),
       models: (entry?.models ?? [])
         .filter((m) => m.isSelectable !== false)
         .map((m) => ({
           id: m.id,
           label: m.label,
           thinking: (m.thinkingOptions ?? []).map((t) => ({ id: t.id, label: t.label })),
+          ...(m.legacy === true ? { legacy: true } : {}),
           defaultThinkingId: m.defaultThinkingOptionId ?? null,
         })),
       modes: facts.availableModes.map((m) => ({ id: m.id, label: m.label, ...(m.description ? { description: m.description } : {}) })),

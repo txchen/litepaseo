@@ -151,7 +151,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   const stopHostSettings = registerHostSettings(app, hosts);
   registerWorkspaceRoutes(app, ctx);
   registerLinkPreview(app, options.linkPreview);
-  app.get("/api/usage", async (c) => c.json(await usage.report(c.req.query("refresh") === "1")));
+  app.get("/api/usage", async (c) => c.json(await usage.report(c.req.query("refresh") === "1" || c.req.query("force") === "1", c.req.query("reportId"), c.req.queries("hostId"))));
   registerBoardRoutes(app, ctx);
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 
@@ -189,6 +189,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
       directory.dispose();
       stopHostSettings();
       stopNotifying();
+      usage.dispose();
       notifier.dispose();
       sendQueue.close();
       attachments.close();

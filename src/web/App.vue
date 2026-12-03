@@ -365,8 +365,6 @@ function signOut(reason: "user" | "ended") {
   }
   directoryStream?.close();
   directoryStream = null;
-  clearInterval(usageTimer);
-  usageTimer = undefined;
   void loadAuth();
   error.value = reason === "ended" ? "Your session ended. Sign in again; your drafts are kept." : "";
 }
@@ -401,7 +399,6 @@ async function enter() {
   void registerServiceWorker();
   void loadUsage();
   void composer.loadDictation();
-  syncUsageTimer();
   // A notification tap opens /?session=<key>; select it once and clean the address.
   // A file link opened in a new tab adds &file= (or &dir=): open it once the session is shown.
   const wanted = new URLSearchParams(location.search).get("session") || pendingNotificationSession;
@@ -609,6 +606,7 @@ async function applyCommandProfile(p: AgentProfileItem) {
   const a = active.value;
   if (a && a.hostId === p.hostId && a.provider === p.provider) {
     await action(async () => {
+      // systemPrompt is creation-only: never send it to an existing agent.
       if (p.model) await api(path(a) + "/config", "POST", { model: p.model });
       if (p.thinkingOptionId) await api(path(a) + "/config", "POST", { thinkingOptionId: p.thinkingOptionId });
       if (p.modeId) await api(path(a) + "/config", "POST", { modeId: p.modeId });
@@ -932,28 +930,27 @@ watch(
   },
 );
 
-// Usage across hosts, read while the app is visible (the server caches each host for 5 min).
+// Usage is read on login, visibility and panel open; no idle polling.
 const usage = shallowRef<UsageReport | null>(null);
 const usageLoading = ref(false);
-let usageTimer: ReturnType<typeof setInterval> | undefined;
 let lastUsageAt = 0;
-async function loadUsage(refresh = false) {
+async function loadUsage(refresh = false, reportId?: string, hostIds?: string[]) {
   if (!authenticated.value || document.hidden) return;
   usageLoading.value = true;
   try {
-    usage.value = await api("/usage" + (refresh ? "?refresh=1" : ""));
+    const query = new URLSearchParams();
+    if (refresh) query.set("refresh", "1");
+    if (reportId) {
+      query.set("reportId", reportId);
+      for (const id of hostIds ?? []) query.append("hostId", id);
+    }
+    usage.value = await api("/usage" + (query.size ? "?" + query : ""));
     lastUsageAt = Date.now();
   } catch {
     // keep the last report
   } finally {
     usageLoading.value = false;
   }
-}
-function syncUsageTimer() {
-  clearInterval(usageTimer);
-  usageTimer = undefined;
-  if (!authenticated.value || document.hidden) return;
-  usageTimer = setInterval(() => void loadUsage(), 5 * 60_000);
 }
 const timelineVisible = computed(
   () => tab.value === "chat" && (!isCompact.value || detailOpen.value) && !activeFile.value && !terminalActive.value,
@@ -994,7 +991,6 @@ const tabState = computed(() => {
 watch(tabState, (state) => setFavicon(state), { immediate: true });
 function onVisibilityChange() {
   syncForeground();
-  syncUsageTimer();
   if (!document.hidden && Date.now() - lastUsageAt >= 60_000) void loadUsage();
 }
 document.addEventListener("visibilitychange", onVisibilityChange);
@@ -1003,7 +999,6 @@ window.addEventListener("blur", onWindowBlur);
 window.addEventListener("pageshow", onWindowFocus);
 window.addEventListener("pagehide", onWindowBlur);
 onUnmounted(() => {
-  clearInterval(usageTimer);
   navigator.serviceWorker?.removeEventListener("message", onServiceWorkerMessage);
   compact.removeEventListener("change", onCompactChange);
   document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -1049,7 +1044,8 @@ onUnmounted(() => {
       @menu="openMenu"
       @project-menu="openProjectMenu"
       @open-tab="openTab"
-      @refresh-usage="loadUsage(true)"
+      @refresh-usage="(reportId, hostIds) => loadUsage(true, reportId, hostIds)"
+      @open-usage="loadUsage()"
       @open-command-center="commandCenterOpen = true"
       @add-project="addProjectOpen = true"
       @open-archived="archivedOpen = true"

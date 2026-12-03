@@ -160,6 +160,8 @@ try {
   const threadActions = [];
   /** Hosts whose timeline stream was requested, in order (each conversation reconnects while open). */
   const timelineOpens = [];
+  let failCreation = false;
+  let failedCreation;
   const creations = [],
     archivedAgents = [],
     renamedAgents = [],
@@ -275,6 +277,11 @@ try {
     if (p.endsWith("/projects"))
       return route.fulfill({ json: [{ key: "k", name: "litepaseo", rootPath: "/code/litepaseo", kind: "git" }] });
     if (p.endsWith("/agents") && route.request().method() === "POST") {
+      if (failCreation) {
+        failCreation = false;
+        failedCreation = route.request().postDataJSON();
+        return route.fulfill({ status: 409, json: { error: "Creation rejected for retry test" } });
+      }
       creations.push({ host, ...route.request().postDataJSON() });
       return route.fulfill({ status: 201, json: { id: "new-1", key: `${host}:new-1` } });
     }
@@ -639,7 +646,7 @@ try {
   // New session from the litepaseo project's "+": opens a normal draft conversation view
   // (no modal dialog). Leaving without sending creates nothing; sending starts the session.
   await page.locator(".group-row", { hasText: "litepaseo" }).hover();
-  hostConfig.agentProfiles = [{ id: "default-review", name: "Default review", provider: "codex" }];
+  hostConfig.agentProfiles = [{ id: "default-review", name: "Default review", provider: "codex", systemPrompt: "Review carefully" }];
   await page.getByRole("button", { name: "New session in litepaseo" }).click();
   const draft = page.locator("section.new-session");
   await draft.waitFor();
@@ -657,6 +664,11 @@ try {
   await expect(draft.getByLabel("Thinking")).toHaveValue("high");
   assert.equal(await draft.getByLabel("Project").inputValue(), "/code/litepaseo");
   await draft.getByLabel("First message").fill("Add a new session dialog");
+  failCreation = true;
+  await draft.getByRole("button", { name: "Start session" }).click();
+  await draft.getByText("Creation rejected for retry test").waitFor();
+  await draft.getByRole("button", { name: "Clear system prompt" }).click();
+  await draft.getByText("Creation rejected for retry test").waitFor({ state: "detached" });
   await draft.getByRole("button", { name: "Start session" }).click();
   // First prompt appears optimistically right away, before the directory snapshot delivers the new agent.
   await page.locator(".row-user.row-optimistic .bubble", { hasText: "Add a new session dialog" }).waitFor({ timeout: 5000 });
@@ -664,6 +676,8 @@ try {
   await page.getByRole("heading", { name: "Brand new session" }).waitFor({ timeout: 15000 });
   hostConfig.agentProfiles = [];
   assert.equal(creations.length, 1);
+  assert.equal(failedCreation.systemPrompt, "Review carefully");
+  assert.notEqual(creations[0].idempotencyKey, failedCreation.idempotencyKey, "editing only systemPrompt resets retry identity");
   assert.deepEqual(
     {
       ...creations[0],

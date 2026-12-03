@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, watch } from "vue";
+import { confirmAction } from "./confirm.ts";
+import type { DaemonTailscaleSetResponse } from "@getpaseo/protocol/messages";
 import type { Api } from "./use-api.ts";
 
 /** Host settings · Daemon: its version and status, restart and self-update (run by the page). */
@@ -21,6 +23,37 @@ const error = defineModel<string>("error", { required: true });
 const emit = defineEmits<{ lifecycle: [action: "restart" | "update"] }>();
 const message = (e: unknown) => (e as Error).message || "Request failed";
 
+type Tailscale = DaemonTailscaleSetResponse["payload"]["tailscale"];
+const tailscale = ref<Tailscale | null>(null);
+const tailscaleBusy = ref(false);
+async function refreshTailscale() {
+  tailscaleBusy.value = true;
+  try {
+    tailscale.value = (await props.api(props.base + "/status?includeProviders=0")).tailscale ?? null;
+  } catch (e) { error.value = message(e); }
+  finally { tailscaleBusy.value = false; }
+}
+watch(() => props.features.tailscale, (enabled) => { if (enabled) void refreshTailscale(); }, { immediate: true });
+async function toggleTailscale() {
+  if (!tailscale.value || tailscaleBusy.value) return;
+  const enabled = tailscale.value.state === "off";
+  const confirm = () => confirmAction({ title: "Disable Tailscale?", message: "This may disconnect your current connection to this host.", confirmLabel: "Disable", danger: true });
+  let confirmed = false;
+  tailscaleBusy.value = true;
+  try {
+    if (!enabled && tailscale.value.disconnectsCurrentConnection) {
+      if (!(await confirm())) return;
+      confirmed = true;
+    }
+    let result = await props.api(props.base + "/tailscale", "POST", { enabled, confirmed });
+    if (result.confirmationRequired) {
+      if (!(await confirm())) return;
+      result = await props.api(props.base + "/tailscale", "POST", { enabled, confirmed: true });
+    }
+    tailscale.value = result.tailscale;
+  } catch (e) { error.value = message(e); }
+  finally { tailscaleBusy.value = false; }
+}
 const status = ref("");
 const statusBusy = ref(false);
 async function showStatus() {
@@ -70,6 +103,15 @@ async function showStatus() {
         </button>
       </div>
     </div>
+  </div>
+  <div v-if="features.tailscale" class="card card-row">
+    <div class="grow">
+      <div class="row-title">Tailscale · {{ tailscale?.state ?? 'unavailable' }}</div>
+      <div class="row-sub">{{ tailscale?.address || tailscale?.ip }}</div>
+      <div v-if="tailscale?.lockedBy" class="row-sub">Controlled by {{ tailscale.lockedBy === 'main' ? 'the main listener configuration' : 'a launch override' }}. Change it on the host.</div>
+    </div>
+    <button type="button" class="btn btn-outline btn-sm" :disabled="tailscaleBusy" @click="refreshTailscale">Refresh</button>
+    <button type="button" class="btn btn-outline btn-sm" :disabled="tailscaleBusy || locked || !tailscale || !!tailscale.lockedBy || tailscale.state === 'unavailable'" @click="toggleTailscale">{{ tailscale?.state === 'off' ? 'Enable' : 'Disable' }}</button>
   </div>
   <p
     v-if="lifecycleJob && !restarting"

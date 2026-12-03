@@ -93,10 +93,12 @@ test("HostBackgroundWork degrades gracefully on hosts without background-work su
 
 test("UsageService forwards quota forecast fields and balances-only accounts (OpenRouter / Copilot)", async () => {
   const fakeHosts = {
+    onTransition: () => () => {},
     clients: new Map([["h1", {}]]),
     state: () => "connected",
     label: () => "Local",
     get: () => ({
+      driver: {},
       api: {
         providers: {
           listUsage: async () => ({

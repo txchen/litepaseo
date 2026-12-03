@@ -38,7 +38,8 @@ const emit = defineEmits<{
   menu: [thread: WorkspaceSummary, x: number, y: number];
   projectMenu: [group: ProjectGroup<WorkspaceSummary>, x: number, y: number];
   openTab: [tab: Tab];
-  refreshUsage: [];
+  refreshUsage: [reportId?: string, hostIds?: string[]];
+  openUsage: [];
   openCommandCenter: [];
   addProject: [];
   openArchived: [];
@@ -206,7 +207,7 @@ defineExpose({
       @archive="(thread) => emit('archiveThread', thread)"
       @archive-many="(threads) => emit('archiveThreads', threads)"
     />
-    <UsagePanel :report="usage" :loading="usageLoading" @refresh="emit('refreshUsage')" />
+    <UsagePanel :report="usage" :loading="usageLoading" @refresh="(reportId, hostIds) => emit('refreshUsage', reportId, hostIds)" @open="emit('openUsage')" />
     <div class="side-foot">
       <span class="live" :class="'is-' + directoryState" :title="'Directory stream: ' + directoryState">
         <span class="live-dot"></span>{{ liveLabel }}

@@ -301,6 +301,7 @@ export interface TimelinePage {
 
 /** What a host can start: enabled providers with their models, modes and thinking levels. */
 export interface ProviderOption {
+  shownModels?: string[];
   id: string;
   label: string;
   status: string;
@@ -311,6 +312,7 @@ export interface ProviderOption {
     id: string;
     label: string;
     description?: string;
+    legacy?: boolean;
     isDefault: boolean;
     thinking: { id: string; label: string }[];
     defaultThinkingId: string | null;
@@ -363,7 +365,8 @@ export type AgentFeatureOption =
 
 /** What the composer can change on a running agent: loaded on demand, not streamed. */
 export interface AgentConfigOptions {
-  models: { id: string; label: string; thinking: { id: string; label: string }[]; defaultThinkingId: string | null }[];
+  shownModels?: string[];
+  models: { id: string; label: string; legacy?: boolean; thinking: { id: string; label: string }[]; defaultThinkingId: string | null }[];
   modes: { id: string; label: string; description?: string }[];
   features: AgentFeatureOption[];
 }
@@ -471,6 +474,7 @@ export interface PluginRegistryDetail extends PluginRegistryListing {
 }
 
 export interface CreateSessionRequest {
+  systemPrompt?: string;
   idempotencyKey: string;
   cwd: string;
   provider: string;

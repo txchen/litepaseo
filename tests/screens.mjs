@@ -290,6 +290,82 @@ try {
   for (const colorScheme of ["light", "dark"]) {
     await shoot(`readme-${colorScheme}`, { viewport: { width: 1280, height: 860 }, deviceScaleFactor: 1, colorScheme, timelineRows: readmeRows }, openReadme);
   }
+  // Curated Interactive UI (```app) showcase for the README.
+  // Regenerate: SCREENS=readme-genui node tests/screens.mjs docs/images
+  const readmeGenUiRows = [
+    row({
+      type: "user_message",
+      text: 'Build a token-bucket rate limiter simulator so I can tune capacity, refill rate, and burst size.\n\n<system-notice kind="ui-spec" title="Interactive UI enabled">\nInteractive UI instructions enabled for this turn.\n</system-notice>',
+    }),
+    row({
+      type: "assistant_message",
+      text: [
+        "Here is an interactive simulator. Adjust the sliders or fire a burst to test 429 rejections, then click **Draft config** to drop the parameters into your composer:",
+        "",
+        '```app title="Token Bucket Rate Limiter"',
+        "<style>",
+        "  .wrap { display: grid; gap: 14px; }",
+        "  .top { display: grid; grid-template-columns: 150px 1fr; gap: 16px; align-items: center; }",
+        "  .bucket-box { display: flex; flex-direction: column; align-items: center; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); }",
+        "  .controls { display: grid; gap: 10px; }",
+        "  .ctrl { display: grid; gap: 4px; }",
+        "  .ctrl-head { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--fg-muted); }",
+        "  .ctrl-head strong { color: var(--fg); font-family: var(--mono); }",
+        "  input[type=range] { width: 100%; accent-color: var(--accent); padding: 0; border: 0; background: transparent; }",
+        "  .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }",
+        "  .metric { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }",
+        "  .metric-label { font-size: 11px; color: var(--fg-muted); }",
+        "  .metric-val { font-size: 16px; font-weight: 600; font-family: var(--mono); margin-top: 2px; }",
+        "  .ok { color: var(--accent); } .bad { color: var(--danger); }",
+        "  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }",
+        "  .primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 500; }",
+        "  .log { font-family: var(--mono); font-size: 11.5px; color: var(--fg-muted); padding: 8px 10px; border-radius: 8px; background: var(--code-bg, var(--surface-2)); }",
+        "</style>",
+        '<div class="wrap">',
+        '  <div class="top">',
+        '    <div class="bucket-box">',
+        '      <svg viewBox="0 0 120 130" width="108" height="116">',
+        '        <defs><clipPath id="clip"><rect x="18" y="14" width="84" height="102" rx="10"/></clipPath></defs>',
+        '        <rect x="18" y="14" width="84" height="102" rx="10" fill="var(--surface-2)" stroke="var(--border-strong, var(--border))" stroke-width="2"/>',
+        '        <rect x="18" y="48" width="84" height="68" fill="var(--accent)" opacity="0.28" clip-path="url(#clip)"/>',
+        '        <line x1="18" y1="48" x2="102" y2="48" stroke="var(--accent)" stroke-width="2.5" clip-path="url(#clip)"/>',
+        '        <text x="60" y="70" text-anchor="middle" fill="var(--fg)" font-size="16" font-weight="600" font-family="var(--mono)">6.8 / 10</text>',
+        '        <text x="60" y="88" text-anchor="middle" fill="var(--fg-muted)" font-size="10">tokens</text>',
+        "      </svg>",
+        "    </div>",
+        '    <div class="controls">',
+        '      <div class="ctrl"><div class="ctrl-head"><span>Bucket capacity</span><strong>10</strong></div><input type="range" min="2" max="30" value="10"/></div>',
+        '      <div class="ctrl"><div class="ctrl-head"><span>Refill rate (tokens / sec)</span><strong>2.5</strong></div><input type="range" min="0.5" max="10" step="0.5" value="2.5"/></div>',
+        '      <div class="ctrl"><div class="ctrl-head"><span>Burst size</span><strong>4</strong></div><input type="range" min="1" max="12" value="4"/></div>',
+        "    </div>",
+        "  </div>",
+        '  <div class="metrics">',
+        '    <div class="metric"><div class="metric-label">Allowed</div><div class="metric-val ok">18</div></div>',
+        '    <div class="metric"><div class="metric-label">Rate-limited (429)</div><div class="metric-val bad">2</div></div>',
+        '    <div class="metric"><div class="metric-label">Pass rate</div><div class="metric-val">90%</div></div>',
+        "  </div>",
+        '  <div class="bar">',
+        '    <button class="primary">Send 1 request</button><button>Send burst (4)</button><button>Clear stats</button>',
+        '    <span style="flex:1"></span>',
+        "    <button>Draft config</button><button>Ask agent to implement</button>",
+        "  </div>",
+        '  <div class="log">Burst of 4: 2 allowed, 2 rejected (429) — refilling at 2.5 tok/s.</div>',
+        "</div>",
+        "```",
+      ].join("\n"),
+    }),
+  ];
+  const openReadmeGenUi = async (page) => {
+    await login(page);
+    await page.locator("button.session", { hasText: "Fix flaky websocket" }).first().click();
+    const card = page.locator(".genui-card");
+    await card.waitFor();
+    await card.frameLocator("iframe.genui-frame").locator(".bucket-box").waitFor();
+    await page.waitForTimeout(250);
+  };
+  for (const colorScheme of ["light", "dark"]) {
+    await shoot(`readme-genui-${colorScheme}`, { viewport: { width: 1280, height: 760 }, deviceScaleFactor: 1, colorScheme, timelineRows: readmeGenUiRows }, openReadmeGenUi);
+  }
   await shoot("login", desktop, async () => {});
   await shoot("desktop-empty", desktop, login);
   await shoot("desktop-chat", desktop, openChat);

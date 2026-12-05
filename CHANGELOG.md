@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.1
+
+- **Chat outline preview fix**: moved `-webkit-line-clamp: 2` onto an inner `.outline-preview-text` span inside `.outline-preview` so the 3rd line no longer bleeds into the tooltip's bottom padding.
+- **Documentation**: streamlined `README.md` with Interactive UI dark/light screenshots and extracted the full setup & CLI reference into `docs/guide.md`.
+
 ## 0.17.0
 
 - **Self-contained sandboxed interactive views (```` ```app ```` GenUI)**:

@@ -84,7 +84,9 @@ function jump(index: number) {
       >
         <span class="outline-tick" :class="{ 'is-active': i === activeIndex, 'is-pointed': previewing && i === pointed }" :style="tickStyle(i)"></span>
       </button>
-      <div v-if="previewing && i === pointed" class="outline-preview" aria-hidden="true">{{ p.preview || "(no text)" }}</div>
+      <div v-if="previewing && i === pointed" class="outline-preview" aria-hidden="true">
+        <span class="outline-preview-text">{{ p.preview || "(no text)" }}</span>
+      </div>
     </div>
   </nav>
 </template>

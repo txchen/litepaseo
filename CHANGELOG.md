@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.0
+
+- **Self-contained sandboxed interactive views (```` ```app ```` GenUI)**:
+  - Added a zero-dependency, lazy-loaded `GenUiCard` (~3.6 kB gzip) that renders top-level ```` ```app title="..." ```` HTML/CSS/SVG/JS blocks inline in chat while keeping ordinary Markdown on the unsegmented fast path.
+  - Served a dedicated opaque-origin sandbox route (`GET /__genui-sandbox`) with strict CSP (`sandbox allow-scripts; default-src 'none'; connect-src 'none'; frame-ancestors 'self'`), content-hashed `ETag` / `304` revalidation, and conditional `immutable` caching—leaving the main app's CSP untouched.
+  - Bridged host light/dark palette variables, `ResizeObserver` auto-sizing (clamped with an Expand toggle), and `window.litepaseo.draft(text)` / `send(text)` over a private per-frame `MessageChannel` with bound native `UserActivation` gating, host-side rate limiting, single-flight confirmation dialogs (defaulting focus to **Cancel** with full WYSIWYS text preview), and a `Confirm` / `Draft only` preference.
+  - Added streaming skeleton states (never mounting incomplete frames), offscreen state preservation with a bounded LRU budget (`MAX_LIVE_FRAMES = 4`), `KeepAlive` scroll-anchor protection, Code/Preview/Copy/Reset/Collapse controls, and CSP/script diagnostic banners.
+  - Added opt-in **Interactive UI in new sessions** (`systemPrompt` injection with idempotency marker, ~170 tokens), a per-session **Interactive UI** toggle chip in `NewSession`, and a built-in `/ui <request>` composer slash command (folded via `<system-notice>` and stripped cleanly on copy, optimistic display, and rewind).
+
 ## 0.16.0
 
 - **Paseo 0.19.0 SDK & lean client architecture**:

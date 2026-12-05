@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type ShallowRef } from "vue";
+import { computed, defineAsyncComponent, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type ShallowRef } from "vue";
 import type { TimelineRow } from "../shared/wire.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { loadMarkstream, markstream } from "./markstream-loader.ts";
 import { attachQuoteCopyButtons } from "./paste-links.ts";
 import { attachTableTools } from "./table-tools.ts";
 import { TIMELINE_CONTEXT, formatMessageTimestamp, rewriteFileLinks, rewriteImageSources, rewriteIssueLinks, rewriteMessageImages, type FileLinkContext } from "./timeline-display.ts";
-import { splitAssistantContent, splitUserSystemEnvelopes } from "./structured-content.ts";
+import { plainUserMessageText, splitAssistantContent, splitUserSystemEnvelopes } from "./structured-content.ts";
 import { rewriteCodexCitations } from "./codex-blocks.ts";
 import { clipDetail, todoContent, toolContent } from "./block-content.ts";
 import { disclosures } from "./disclosure-store.ts";
@@ -24,6 +24,8 @@ import SystemNoticeCard from "./SystemNoticeCard.vue";
 import { prefs } from "./preferences.ts";
 import type { RewindMode } from "../shared/wire.ts";
 
+const GenUiCard = defineAsyncComponent(() => import("./GenUiCard.vue"));
+
 // Receives the row's own ref: only this component re-renders when the row changes.
 const props = defineProps<{
   entry: ShallowRef<TimelineRow>;
@@ -34,6 +36,7 @@ const props = defineProps<{
   onOpenDetails?: (seq: number, step: number, trigger: HTMLElement) => void;
   onTogglePin?: () => void;
   onAddToChat?: (text: string) => void;
+  onSendToChat?: (text: string) => void;
 }>();
 const context = inject(TIMELINE_CONTEXT, null);
 const row = computed(() => props.entry.value);
@@ -199,7 +202,7 @@ const userTime = computed(() => {
 const rewindModes = computed(() =>
   item.value.type === "user_message" && typeof item.value.messageId === "string" ? context?.value.rewindModes ?? [] : []);
 const rewindBusy = computed(() => !!context?.value.rewinding?.value);
-const rewind = (mode: RewindMode) => context?.value.rewind?.(String(item.value.messageId), String(item.value.text ?? ""), mode);
+const rewind = (mode: RewindMode) => context?.value.rewind?.(String(item.value.messageId), plainUserMessageText(String(item.value.text ?? "")), mode);
 /** Attached images: same-origin paths (the server's image routes) or web links, never javascript:, data: or protocol-relative URLs. */
 const SAFE_IMAGE_URL = /^(\/(?![/\\])|https?:\/\/)/i;
 const userImages = computed<string[]>(() =>
@@ -209,7 +212,7 @@ let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 onBeforeUnmount(() => clearTimeout(copiedTimer));
 async function copyMessage() {
   try {
-    await navigator.clipboard.writeText(String(item.value.text ?? ""));
+    await navigator.clipboard.writeText(plainUserMessageText(String(item.value.text ?? "")));
     copied.value = true;
     clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => (copied.value = false), 1500);
@@ -260,6 +263,7 @@ async function copyMessage() {
           <div v-else class="prose" v-html="renderMarkdown(segment.text)"></div>
         </template>
         <SystemNoticeCard v-else-if="segment.type === 'system'" :notice="segment" :render-body="renderBody" @decorate="decorateMarkdown" />
+        <GenUiCard v-else-if="segment.type === 'genui'" :block="segment" :final="final" :on-add-to-chat="onAddToChat" :on-send-to-chat="onSendToChat" />
         <CodexBlockCard v-else :block="segment" :final="final" :file-context="fileContext" :render-body="renderBody"
           :on-add-to-chat="onAddToChat" @decorate="decorateMarkdown" />
       </template>

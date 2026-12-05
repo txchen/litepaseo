@@ -490,6 +490,8 @@ export interface PluginRegistryDetail extends PluginRegistryListing {
 
 export interface CreateSessionRequest {
   systemPrompt?: string;
+  /** Inject LitePaseo's self-contained interactive UI instructions into the new session's system prompt. */
+  enableGenUi?: boolean;
   idempotencyKey: string;
   cwd: string;
   provider: string;

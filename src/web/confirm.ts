@@ -9,6 +9,8 @@ export type ConfirmOptions = {
   cancelLabel?: string;
   /** Destructive: the button is red and Cancel has the initial focus. */
   danger?: boolean;
+  /** Keep initial focus on Cancel even for non-destructive confirmations (e.g. sandboxed UI send). */
+  focusCancel?: boolean;
 };
 export type ConfirmRequest = ConfirmOptions & { id: number; answer: (ok: boolean) => void };
 

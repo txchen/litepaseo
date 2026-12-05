@@ -387,6 +387,17 @@ onMounted(() => {
           <div class="grow"><div class="row-title">Link hover previews</div><div class="row-sub">Show file info and page titles when hovering links on desktop.</div></div>
           <input v-model="uiPrefs.linkHoverPreviews" class="switch" type="checkbox" />
         </label>
+        <label class="card-row switch-row">
+          <div class="grow"><div class="row-title">Interactive UI in new sessions</div><div class="row-sub">Teach new agents to render sandboxed <code>```app</code> views (~170 tokens). Existing threads can always use <code>/ui</code>.</div></div>
+          <input v-model="uiPrefs.genUiNewSessions" class="switch" type="checkbox" />
+        </label>
+        <div class="card-row">
+          <div class="grow"><div class="row-title">Interactive view send actions</div><div class="row-sub">Confirm before sending a message triggered inside a sandboxed view, or always fill the composer instead.</div></div>
+          <div class="segmented segmented-sm" role="radiogroup" aria-label="Interactive view send policy">
+            <button type="button" role="radio" :aria-checked="uiPrefs.genUiSendPolicy === 'confirm'" :class="{ chosen: uiPrefs.genUiSendPolicy === 'confirm' }" @click="uiPrefs.genUiSendPolicy = 'confirm'">Confirm</button>
+            <button type="button" role="radio" :aria-checked="uiPrefs.genUiSendPolicy === 'draft-only'" :class="{ chosen: uiPrefs.genUiSendPolicy === 'draft-only' }" @click="uiPrefs.genUiSendPolicy = 'draft-only'">Draft only</button>
+          </div>
+        </div>
       </div>
 
       <h2 class="section-label">Notifications</h2>

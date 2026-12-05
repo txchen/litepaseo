@@ -162,6 +162,10 @@ function addTimelineTextToChat(key: string, text: string) {
     textarea?.setSelectionRange(textarea.value.length, textarea.value.length);
   });
 }
+function sendTimelineTextToChat(key: string, text: string) {
+  if (key !== selectedKey.value || !chatPaneVisible.value || activeFile.value || terminalActive.value || !text) return;
+  void composer.sendText(text, false);
+}
 const suggestionsReady = ref(false);
 watch(authenticated, (ok) => {
   if (!ok) { suggestionsReady.value = false; return; }
@@ -1186,6 +1190,7 @@ onUnmounted(() => {
             :suggestions-ready="suggestionsReady"
             :optimistic="composer.optimistic"
             :on-add-to-chat="addTimelineTextToChat"
+            :on-send-to-chat="sendTimelineTextToChat"
             @error="(message) => (error = message)"
             @subagents="(key, list) => key === active?.key && (providerSubagents = list)"
             @background-work="(key, list) => key === active?.key && (backgroundWork = list)"
@@ -1202,6 +1207,7 @@ onUnmounted(() => {
           :composer="composer"
           :agent="active"
           :api="api"
+          :has-gen-ui="() => conversation?.hasGenUiHistory() ?? false"
           :busy="busy"
           :host-connected="hostStates.get(active.hostId) === 'connected'"
           :background-work="backgroundWork"

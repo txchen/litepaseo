@@ -9,7 +9,7 @@ const sheet = ref<HTMLElement | null>(null);
 const cancelButton = ref<HTMLButtonElement | null>(null);
 const okButton = ref<HTMLButtonElement | null>(null);
 useDialog(sheet, () => props.request.answer(false), {
-  initialFocus: () => (props.request.danger ? cancelButton.value : okButton.value),
+  initialFocus: () => (props.request.danger || props.request.focusCancel ? cancelButton.value : okButton.value),
 });
 </script>
 

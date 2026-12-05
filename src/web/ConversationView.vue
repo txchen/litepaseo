@@ -17,6 +17,7 @@ import ChatOutline from "./ChatOutline.vue";
 import ProviderIcon from "./ProviderIcon.vue";
 import Icon from "./Icon.vue";
 import { prefs } from "./preferences.ts";
+import { plainUserMessageText } from "./structured-content.ts";
 import { groupDisplayRows } from "./tool-grouping.ts";
 import { todoContent } from "./block-content.ts";
 import TodoChecklist from "./TodoChecklist.vue";
@@ -52,6 +53,7 @@ const props = defineProps<{
   /** False whenever the conversation timeline itself is not visible on screen (closes drawers & hover overlays). */
   timelineVisible?: boolean;
   onAddToChat?: (key: string, text: string) => void;
+  onSendToChat?: (key: string, text: string) => void;
 }>();
 const emit = defineEmits<{
   /** A failed history read or jump, for the app's error line. */
@@ -125,6 +127,10 @@ function syncLinkPreview() {
 function addToChat(text: string) {
   if (isTimelineVisible()) props.onAddToChat?.(props.agent.key, text);
 }
+function sendToChat(text: string) {
+  if (isTimelineVisible()) props.onSendToChat?.(props.agent.key, text);
+}
+const optimisticDisplayText = plainUserMessageText;
 function hideTimelineActions() {
   detachSelection?.();
   detachSelection = undefined;
@@ -1045,10 +1051,21 @@ defineExpose({
     for (let i = rows.length - 1; i >= 0; i--) {
       const item = rows[i]!.row.value.item as Record<string, unknown>;
       if (item.type === "user_message" && typeof item.messageId === "string" && item.messageId) {
-        return { messageId: item.messageId, text: String(item.text ?? "") };
+        return { messageId: item.messageId, text: plainUserMessageText(String(item.text ?? "")) };
       }
     }
     return null;
+  },
+  /** True when the open thread already received GenUI instructions or rendered an ```app block. */
+  hasGenUiHistory: () => {
+    for (const entry of store.value.rows) {
+      const item = entry.row.value.item as Record<string, unknown>;
+      const text = typeof item.text === "string" ? item.text : "";
+      if (!text) continue;
+      if (item.type === "user_message" && text.includes('kind="ui-spec"')) return true;
+      if (item.type === "assistant_message" && /(?:^|\n) {0,3}(?:`{3,}|~{3,})[ \t]*app(?=[ \t\r\n]|$)/i.test(text)) return true;
+    }
+    return false;
   },
 });
 </script>
@@ -1068,7 +1085,8 @@ defineExpose({
             :disclosure-scope="agent.key + ':' + store.epoch" :data-seq-start="r.seqStart"
             :class="{ 'is-details-active': activeBlock?.seqStart === r.seqStart }"
             :on-open-details="openBlock" :pinned="pinned" :on-toggle-pin="togglePin"
-            :on-add-to-chat="onAddToChat ? addToChat : undefined" />
+            :on-add-to-chat="onAddToChat ? addToChat : undefined"
+            :on-send-to-chat="onSendToChat ? sendToChat : undefined" />
           <div v-if="turnMeta.get(r.footerSeq)" class="turn-footer">
             <button
               v-if="turnMeta.get(r.footerSeq)!.messages.length"
@@ -1125,7 +1143,7 @@ defineExpose({
               <span v-for="(name, index) in m.attachmentNames" :key="index" class="optimistic-file">
                 <Icon name="file" :size="12" />{{ name }}
               </span>
-            </div>{{ m.text }}
+            </div>{{ optimisticDisplayText(m.text) }}
           </div>
           <div class="user-actions user-actions-status">
             <span class="user-time">{{ m.status === "sending" ? "Sending…" : "Sent" }}</span>

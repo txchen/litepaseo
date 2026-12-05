@@ -79,6 +79,30 @@ const extensionRows = [
     '',
     '**Bold draft**',
     '```',
+    "",
+    '```app title="Sandbox Probe"',
+    '<div id="probe-box"><span id="origin-status">checking</span><span id="dcl-status">pending</span><span id="tpl-status"></span><span id="count-val">0</span><button id="inc-btn">+1</button><button id="draft-btn">Draft</button><button id="send-btn">Send</button></div>',
+    '<template id="probe-tpl"><b>tpl-ok</b></template>',
+    '<script>',
+    'var isolated = window.origin === "null";',
+    'try { void window.parent.document.cookie; isolated = false; } catch (e) {}',
+    'document.getElementById("origin-status").textContent = isolated ? "opaque-isolated" : "breached";',
+    'var idMatch = /id=([^&]+)/.exec(location.hash || "");',
+    'if (idMatch) window.parent.postMessage({ ns: "lp-genui", id: decodeURIComponent(idMatch[1]), type: "send", text: "spoofed-direct-postmessage" }, "*");',
+    'try { Object.defineProperty(navigator, "userActivation", { value: { isActive: true }, configurable: true }); } catch (e) {}',
+    'Date.now = function () { return 9999999999999; };',
+    'var origCall = Function.prototype.call; Function.prototype.call = function () { return true; };',
+    'window.litepaseo.send("auto-send-without-gesture");',
+    'Function.prototype.call = origCall;',
+    'document.addEventListener("DOMContentLoaded", function () { document.getElementById("dcl-status").textContent = "dcl-ok"; });',
+    'var tpl = document.getElementById("probe-tpl");',
+    'if (tpl && tpl.content && tpl.content.textContent.trim() === "tpl-ok") document.getElementById("tpl-status").textContent = "tpl-preserved";',
+    'var n = 0;',
+    'document.getElementById("inc-btn").addEventListener("click", function () { n += 1; document.getElementById("count-val").textContent = String(n); });',
+    'document.getElementById("draft-btn").addEventListener("click", function () { window.litepaseo.draft("Draft from sandbox"); });',
+    'document.getElementById("send-btn").addEventListener("click", function () { window.litepaseo.send("Send from sandbox"); });',
+    '</script>',
+    '```',
   ].join("\n") }),
   waveRow(4, { type: "provider_switch", fromProvider: hostileProvider, toProvider: "<script>hostile</script>" }),
   waveRow(3, { type: "provider_switch", fromProvider: "claude", fromModel: "old-model", toProvider: "codex", toModel: "new-model", context: { includedItems: 12, truncated: true } }),
@@ -1537,6 +1561,36 @@ try {
   await hover.getByRole("button", { name: "Open", exact: true }).click();
   await page.locator(".file-view .file-bar-path", { hasText: "docs/report.md" }).waitFor();
   await hover.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Close docs/report.md" }).click();
+
+  // Sandboxed ```app GenUI card: opaque origin, user-activation gate, draft & confirmed send.
+  const genuiCard = page.locator(".genui-card").filter({ hasText: "Sandbox Probe" });
+  await genuiCard.scrollIntoViewIfNeeded();
+  const genuiFrameEl = genuiCard.locator("iframe.genui-frame");
+  await genuiFrameEl.waitFor();
+  assert.equal(await genuiFrameEl.getAttribute("sandbox"), "allow-scripts");
+  const genuiFrame = genuiCard.frameLocator("iframe.genui-frame");
+  await genuiFrame.locator("#origin-status", { hasText: "opaque-isolated" }).waitFor();
+  await genuiFrame.locator("#dcl-status", { hasText: "dcl-ok" }).waitFor();
+  await genuiFrame.locator("#tpl-status", { hasText: "tpl-preserved" }).waitFor();
+  assert.equal(await page.getByRole("alertdialog").count(), 0, "direct postMessage & tampered userActivation auto-sends are blocked");
+  await genuiFrame.locator("#inc-btn").click();
+  await genuiFrame.locator("#count-val", { hasText: "1" }).waitFor();
+  await genuiCard.getByRole("button", { name: "Code", exact: true }).click();
+  await genuiCard.locator(".genui-code").waitFor();
+  await genuiCard.getByRole("button", { name: "Preview", exact: true }).click();
+  await genuiFrame.locator("#count-val", { hasText: "1" }).waitFor();
+  await draft.fill("");
+  await genuiFrame.locator("#draft-btn").click();
+  await expect(draft).toHaveValue("Draft from sandbox");
+  await page.waitForTimeout(400);
+  await genuiFrame.locator("#send-btn").click();
+  const sendConfirm = page.getByRole("alertdialog");
+  await sendConfirm.getByText("Send message from interactive view?").waitFor();
+  await sendConfirm.getByText("Send from sandbox").waitFor();
+  await expect(sendConfirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await sendConfirm.getByRole("button", { name: "Cancel" }).click();
+  await sendConfirm.waitFor({ state: "detached" });
 
   assert.deepEqual(errors, []);
   console.log("PASS browser conversation: history, queue, rewind, outline, local links, grouped tools, block details, structured cards, code actions and link previews; no page errors");

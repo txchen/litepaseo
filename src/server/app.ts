@@ -34,6 +34,7 @@ import { registerSuggestionRoutes } from "./suggestion-routes.ts";
 import { registerBoardRoutes } from "./board-routes.ts";
 import { registerWorkspaceRoutes } from "./workspace-routes.ts";
 import { registerLinkPreview, type createLinkPreview } from "./link-preview.ts";
+import { registerGenUiSandbox } from "./genui-sandbox.ts";
 
 export interface AppOptions {
   pushSender?: PushSender;
@@ -154,6 +155,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   app.get("/api/usage", async (c) => c.json(await usage.report(c.req.query("refresh") === "1" || c.req.query("force") === "1", c.req.query("reportId"), c.req.queries("hostId"))));
   registerBoardRoutes(app, ctx);
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
+  registerGenUiSandbox(app);
 
   // ---- The web app ----------------------------------------------------------------------------
   // The service worker and manifest need exact types and must never be cached stale. They are
@@ -177,7 +179,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   // The page names the current hashed assets, so it must always be revalidated.
   app.use("/*", async (c, next) => {
     await next();
-    if (c.res.headers.get("Content-Type")?.startsWith("text/html")) c.header("Cache-Control", "no-cache");
+    if (c.res.headers.get("Content-Type")?.startsWith("text/html") && !c.res.headers.has("Cache-Control")) c.header("Cache-Control", "no-cache");
   });
   app.use("/*", serveStatic({ root: webRoot, precompressed: true }));
 

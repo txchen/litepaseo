@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AgentPermissionResponseSchema, AgentProviderSwitchRequestSchema } from "@getpaseo/protocol/messages";
 import { UnknownHostError } from "./hosts.ts";
+import { withGenUiSystemPrompt } from "../shared/genui-prompt.ts";
 import { saveMessageImages } from "./message-images.ts";
 import { attachmentOwner, errorMessage, hostPath, type App, type RouteContext } from "./route-context.ts";
 import type {
@@ -77,6 +78,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
         thinkingOptionId: z.string().trim().min(1).max(200).optional(),
         featureValues: z.record(z.string(), z.unknown()).optional(),
         systemPrompt: z.string().max(100000).optional(),
+        enableGenUi: z.boolean().optional(),
         prompt: z.string().max(100000).optional(),
         worktreeBranch: z.string().trim().min(1).max(200).optional(),
         worktree: z
@@ -140,6 +142,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
         if (!model) return c.json({ error: "No selectable model is available for this provider. Refresh providers and select a model." }, 400);
       }
       const worktree = input.worktree ?? (input.worktreeBranch ? { mode: "branch-off" as const, newBranch: input.worktreeBranch } : undefined);
+      const effectiveSystemPrompt = withGenUiSystemPrompt(input.systemPrompt, input.enableGenUi);
       const agent = input.workspaceId
         ? await driver.createAgent({
             idempotencyKey: input.idempotencyKey,
@@ -147,7 +150,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
             cwd: input.cwd,
             provider: input.provider as never,
             model,
-            ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
+            ...(effectiveSystemPrompt ? { systemPrompt: effectiveSystemPrompt } : {}),
             ...(input.featureValues ? { featureValues: input.featureValues } : {}),
             ...(input.modeId ? { modeId: input.modeId } : {}),
             ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
@@ -161,7 +164,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
             cwd: input.cwd,
             config: {
               provider: `${input.provider}/${model}`,
-              ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
+              ...(effectiveSystemPrompt ? { systemPrompt: effectiveSystemPrompt } : {}),
               ...(input.featureValues ? { featureValues: input.featureValues } : {}),
               ...(input.modeId ? { modeId: input.modeId } : {}),
               ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),

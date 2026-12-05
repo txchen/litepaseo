@@ -6,6 +6,7 @@ export type FontSizePreset = "small" | "default" | "large";
 export type SendShortcutMode = "enter" | "mod-enter";
 export type DefaultDeliveryPref = "auto" | "steer" | "queue" | "interrupt";
 export type ChatDensityMode = "full" | "collapse-tools" | "collapse-turns";
+export type GenUiSendPolicy = "confirm" | "draft-only";
 
 export interface UserPreferences {
   contentWidth: ContentWidthPreset;
@@ -18,6 +19,8 @@ export interface UserPreferences {
   chatDensity: ChatDensityMode;
   showChatOutline: boolean;
   linkHoverPreviews: boolean;
+  genUiNewSessions: boolean;
+  genUiSendPolicy: GenUiSendPolicy;
 }
 
 const KEY = "litepaseo-prefs-v1";
@@ -33,6 +36,8 @@ const DEFAULTS: UserPreferences = {
   chatDensity: "full",
   showChatOutline: true,
   linkHoverPreviews: true,
+  genUiNewSessions: false,
+  genUiSendPolicy: "confirm",
 };
 
 function load(): UserPreferences {
@@ -59,6 +64,8 @@ function load(): UserPreferences {
           : "full",
       showChatOutline: parsed.showChatOutline !== false,
       linkHoverPreviews: parsed.linkHoverPreviews !== false,
+      genUiNewSessions: parsed.genUiNewSessions === true,
+      genUiSendPolicy: parsed.genUiSendPolicy === "draft-only" ? "draft-only" : "confirm",
     };
   } catch {
     return { ...DEFAULTS };

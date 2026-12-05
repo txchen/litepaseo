@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { draftCounts, rewriteCodexCitations } from "../src/web/codex-blocks.ts";
 import { renderMarkdown } from "../src/web/markdown.ts";
-import { splitAssistantContent, splitUserSystemEnvelopes } from "../src/web/structured-content.ts";
+import { expandGenUiSlashPrompt } from "../src/shared/genui-prompt.ts";
+import { plainUserMessageText, splitAssistantContent, splitUserSystemEnvelopes } from "../src/web/structured-content.ts";
 import { fileReferenceHref, parseFileLink } from "../src/web/timeline-display.ts";
 
 const fileContext = { session: "host:a", cwd: "/repo/packages/app", workspace: "/repo" };
@@ -117,5 +118,64 @@ test("user messages parse complete system envelopes while keeping plain user tex
   assert.equal(segments[0].type, "system");
   assert.equal(segments[0].label, "Paseo");
   assert.deepEqual(segments[1], { type: "text", text: "Follow up text" });
+});
+
+test("top-level ```app blocks segment cleanly while ordinary code and nested examples stay Markdown", () => {
+  assert.equal(splitAssistantContent("```html\n<div>plain</div>\n```"), null);
+  assert.equal(splitAssistantContent("```ts\nconst app = 1;\n```"), null);
+
+  const nested = [
+    "````markdown",
+    "```app title=\"Example\"",
+    "<div>Not rendered</div>",
+    "```",
+    "````",
+    "",
+    "> ```app title=\"Quoted\"",
+    "> <div>Not rendered</div>",
+    "> ```",
+  ].join("\n");
+  assert.equal(splitAssistantContent(nested), null);
+
+  const closed = [
+    "Here is a calculator:",
+    "",
+    '```app title="Rate Calculator"',
+    "<div>Hello</div>",
+    "```",
+    "",
+    "Adjust the slider above.",
+  ].join("\n");
+  assert.deepEqual(splitAssistantContent(closed), [
+    { type: "markdown", text: "Here is a calculator:\n\n" },
+    { type: "genui", title: "Rate Calculator", code: "<div>Hello</div>", closed: true },
+    { type: "markdown", text: "\nAdjust the slider above." },
+  ]);
+
+  const streaming = "Working:\n\n```app Latency\n<svg><circle r='5'/>";
+  assert.deepEqual(splitAssistantContent(streaming), [
+    { type: "markdown", text: "Working:\n\n" },
+    { type: "genui", title: "Latency", code: "<svg><circle r='5'/>", closed: false },
+  ]);
+
+  const expanded = expandGenUiSlashPrompt("/ui build a simulator", false);
+  const userSegs = splitUserSystemEnvelopes(expanded.text);
+  assert.ok(userSegs && userSegs.length === 2);
+  assert.deepEqual(userSegs[0], { type: "text", text: "build a simulator" });
+  assert.equal(userSegs[1].type, "system");
+  assert.equal(userSegs[1].title, "Interactive UI enabled");
+  assert.equal(plainUserMessageText(expanded.text), "build a simulator");
+
+  // 4+ space indented ``` inside an app block must not prematurely close the fence.
+  const indentedFence = [
+    '```app title="Code Sample"',
+    "<pre>",
+    "    ```",
+    "</pre>",
+    "```",
+  ].join("\n");
+  assert.deepEqual(splitAssistantContent(indentedFence), [
+    { type: "genui", title: "Code Sample", code: "<pre>\n    ```\n</pre>", closed: true },
+  ]);
 });
 

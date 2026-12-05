@@ -516,6 +516,99 @@
   .codex-writing-disclosure { transition: none; }
 }
 
+.genui-card {
+  padding: 0;
+  overflow: hidden;
+}
+.genui-header {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+}
+.genui-actions {
+  margin-left: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.genui-notice {
+  color: var(--accent);
+  border-color: var(--accent-soft);
+  background: var(--accent-soft);
+}
+.genui-stage {
+  position: relative;
+  width: 100%;
+  background: var(--surface-0);
+}
+.genui-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+}
+.genui-skeleton {
+  padding: 12px 14px;
+  min-height: 76px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  background: var(--surface-0);
+}
+.genui-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.genui-incomplete {
+  padding: 10px 12px;
+  background: var(--surface-0);
+}
+.genui-code {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 360px;
+  overflow: auto;
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: var(--code-font-size, 13px);
+  line-height: 1.5;
+}
+.genui-paused {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  background: var(--surface-1);
+}
+.genui-diag {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--warn-soft, var(--surface-2));
+  color: var(--fg);
+  font-size: 12px;
+}
+.genui-diag-text {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
 /* The body-mounted card is only created after a qualifying desktop link hover. */
 .link-hover-card {
   position: fixed;

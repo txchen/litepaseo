@@ -2,6 +2,8 @@
 import { modelSelection } from "./model-selection.ts";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { CheckoutWorktreeOption, ForkContextResult, HostState, ProjectOption, ProviderOption } from "../shared/wire.ts";
+import { expandGenUiSlashPrompt } from "../shared/genui-prompt.ts";
+import { plainUserMessageText } from "./structured-content.ts";
 import { AttachmentStore } from "./attachment-store.ts";
 import AttachmentPanel from "./AttachmentPanel.vue";
 import { prefs as uiPrefs } from "./preferences.ts";
@@ -87,6 +89,7 @@ const provider = ref("");
 const model = ref("");
 const thinking = ref("");
 const mode = ref("");
+const enableGenUi = ref(uiPrefs.genUiNewSessions);
 const useWorktree = ref(false);
 const worktreeKind = ref<"new" | "branch" | "pr" | "existing">("new");
 const branch = ref("");
@@ -366,7 +369,7 @@ watch(model, () => {
 let restoringPrompt = false;
 watch(
   [
-    hostId, project, customPath, provider, model, thinking, mode, featureValues,
+    hostId, project, customPath, provider, model, thinking, mode, featureValues, enableGenUi,
     useWorktree, worktreeKind, branch, checkoutBranch, prNumber, selectedWorktreePath, prompt, systemPrompt,
     () => selectedAttachments.value.map((e) => e.id ?? e.localId).join(","),
   ],
@@ -428,7 +431,10 @@ function pasteFiles(event: ClipboardEvent) {
 let unmounted = false;
 async function create() {
   if (!canCreate.value) return;
-  const sentPrompt = prompt.value;
+  const rawPrompt = prompt.value;
+  const expanded = expandGenUiSlashPrompt(rawPrompt, true);
+  const sentPrompt = expanded.expanded ? expanded.text : rawPrompt;
+  const wantGenUi = enableGenUi.value || expanded.expanded;
   const selected = [...selectedAttachments.value];
   const currentDraftKey = draftKey.value;
   const attachmentIds = selected.map((e) => e.id!);
@@ -440,7 +446,7 @@ async function create() {
   const sentMessageId = clientMessageId;
   busy.value = true;
   error.value = "";
-  pendingMessage.value = { text: sentPrompt, images: pendingImages, attachmentNames };
+  pendingMessage.value = { text: plainUserMessageText(sentPrompt), images: pendingImages, attachmentNames };
   prompt.value = "";
   void nextTick(autosize);
   const effectiveCwd = props.workspaceId
@@ -472,6 +478,7 @@ async function create() {
         ...(mode.value ? { modeId: mode.value } : {}),
         ...(thinking.value ? { thinkingOptionId: thinking.value } : {}),
         ...(systemPrompt.value.trim() ? { systemPrompt: systemPrompt.value.trim() } : {}),
+        ...(wantGenUi ? { enableGenUi: true } : {}),
         prompt: sentPrompt,
         ...(props.forkContext?.attachment ? { attachments: [props.forkContext.attachment] } : {}),
         ...(attachmentIds.length ? { attachmentIds } : {}),
@@ -491,9 +498,9 @@ async function create() {
     // Keep the keys and error: programmatic prompt restoration must not invalidate retry idempotency.
     revokeUrls(pendingImages);
     pendingMessage.value = null;
-    if (sentPrompt !== prompt.value) {
+    if (rawPrompt !== prompt.value) {
       restoringPrompt = true;
-      prompt.value = sentPrompt;
+      prompt.value = rawPrompt;
     }
     error.value = (e as Error).message;
     void nextTick(autosize);
@@ -615,6 +622,32 @@ onUnmounted(() => {
           >
             <Icon name="branch" :size="14" />
             <span>Worktree</span>
+          </button>
+          <button
+            type="button"
+            class="target-chip target-toggle"
+            :class="{ chosen: enableGenUi }"
+            :aria-pressed="enableGenUi"
+            :disabled="busy"
+            title="Allow agent to render sandboxed interactive HTML/SVG views in chat"
+            @click="enableGenUi = !enableGenUi"
+          >
+            <Icon name="sparkle" :size="14" />
+            <span>Interactive UI</span>
+          </button>
+        </div>
+        <div v-else class="new-session-targets">
+          <button
+            type="button"
+            class="target-chip target-toggle"
+            :class="{ chosen: enableGenUi }"
+            :aria-pressed="enableGenUi"
+            :disabled="busy"
+            title="Allow agent to render sandboxed interactive HTML/SVG views in chat"
+            @click="enableGenUi = !enableGenUi"
+          >
+            <Icon name="sparkle" :size="14" />
+            <span>Interactive UI</span>
           </button>
         </div>
 

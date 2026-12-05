@@ -352,10 +352,10 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
   });
 
   // ---- Sending ------------------------------------------------------------------------------------
-  async function send() {
-    await sendText(prompt.value, true);
+  async function send(overrideText?: string, restoreText?: string) {
+    await sendText(overrideText ?? prompt.value, true, restoreText);
   }
-  async function sendText(text: string, fromComposer = false) {
+  async function sendText(text: string, fromComposer = false, restoreText?: string) {
     const a = active.value;
     if (!a || (!text.trim() && (!fromComposer || !selectedAttachments.value.length)) || uncertain.value || busy.value || (fromComposer && !attachmentsReady.value)) return;
     const switchDraft = providerSwitches.get(a.key);
@@ -366,7 +366,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
       }
       const selected = fromComposer ? [...selectedAttachments.value] : [];
       if (fromComposer) drafts.setText(a.key, "");
-      await deliver(a, text, selected, "send", { restore: fromComposer, switchDraft, queueSwitch: !turnIdle(a) });
+      await deliver(a, text, selected, "send", { restore: fromComposer, restoreText, switchDraft, queueSwitch: !turnIdle(a) });
       return;
     }
     // If the sidebar reports queued items for this workspace but the detail read hasn't succeeded yet,
@@ -388,7 +388,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
         catch (e) { await refreshQueue(); throw e; }
         queueAttempts.delete(attempt);
         for (const entry of selected) attachments.remove(a.key, entry, true);
-        if (fromComposer && drafts.state(a.key).text === text) drafts.setText(a.key, "");
+        if (fromComposer && drafts.state(a.key).text === (restoreText ?? text)) drafts.setText(a.key, "");
         suggestions.delete(a.key);
         await refreshQueue();
         void nextTick(autosize);
@@ -397,11 +397,11 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     }
     const selected = fromComposer ? [...selectedAttachments.value] : [];
     if (fromComposer) drafts.setText(a.key, "");
-    await deliver(a, text, selected, turnIdle(a) || deliveryMode.value === "queue" ? "send" : deliveryMode.value, { restore: fromComposer });
+    await deliver(a, text, selected, turnIdle(a) || deliveryMode.value === "queue" ? "send" : deliveryMode.value, { restore: fromComposer, restoreText });
   }
   /** Sends immediately; uncertain outcomes remain in the delivery check. */
   async function deliver(a: AgentSummary, text: string, selected: LocalAttachment[], mode: "send" | "steer" | "interrupt",
-    { restore, switchDraft, queueSwitch }: { restore: boolean; switchDraft?: PendingProviderSwitch; queueSwitch?: boolean }) {
+    { restore, restoreText, switchDraft, queueSwitch }: { restore: boolean; restoreText?: string; switchDraft?: PendingProviderSwitch; queueSwitch?: boolean }) {
     const state = drafts.state(a.key);
     const generation = drafts.generation;
     const sent = { text, messageId: newId(),
@@ -469,7 +469,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
             for (const entry of selected) entry.error = "Not sent. Retry the upload or remove this attachment.";
         }
         if (restore && !state.text) {
-          drafts.restoreFailed(a.key, sent);
+          drafts.restoreFailed(a.key, restoreText ? { ...sent, text: restoreText } : sent);
         }
         throw e;
       }
@@ -532,7 +532,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     dictationReady, loadDictation, notice, showNotice,
     behavior, running, deliveryModes, deliveryMode,
     offerSuggestion, composerSuggestion,
-    send, stop, respond,
+    send, sendText, stop, respond,
     signedOut,
   };
 }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import type { AgentBackgroundWorkItem, AgentSummary, SlashCommandOption } from "../shared/wire.ts";
+import { expandGenUiSlashPrompt } from "../shared/genui-prompt.ts";
 import AgentControls from "./AgentControls.vue";
 import AttachmentPanel from "./AttachmentPanel.vue";
 import BackgroundWorkBar from "./BackgroundWorkBar.vue";
@@ -22,6 +23,7 @@ const props = defineProps<{
   busy: boolean;
   hostConnected: boolean;
   backgroundWork?: AgentBackgroundWorkItem[];
+  hasGenUi?: () => boolean;
 }>();
 const emit = defineEmits<{
   /** The open agent's current model, as the composer chip names it ("" when unknown). */
@@ -60,6 +62,15 @@ async function stopBackgroundWork(item: AgentBackgroundWorkItem) {
 // ---- Composer / slash commands and @ file mentions autocomplete ------------------------------
 const acTrigger = ref<AutocompleteTrigger | null>(null);
 const acCommands = ref<SlashCommandOption[]>([]);
+const LOCAL_UI_COMMAND: SlashCommandOption = {
+  name: "ui",
+  description: "Ask for an interactive HTML/SVG view in chat",
+  argumentHint: "<request>",
+  kind: "command",
+};
+const allCommands = computed(() =>
+  acCommands.value.some((cmd) => cmd.name === "ui") ? acCommands.value : [LOCAL_UI_COMMAND, ...acCommands.value],
+);
 const acFiles = ref<string[]>([]);
 const acLoading = ref(false);
 const acDismissedAt = ref<string | null>(null);
@@ -199,16 +210,23 @@ function recordHistory(text: string) {
 
 async function submitComposer() {
   const blocks = pastedBlocks.value.map((b) => b.text);
+  const rawPrompt = blocks.length
+    ? [prompt.value.trim(), ...blocks].filter(Boolean).join("\n\n")
+    : prompt.value;
   if (blocks.length) {
-    const combined = [prompt.value.trim(), ...blocks].filter(Boolean).join("\n\n");
-    recordHistory(prompt.value.trim() || combined.slice(0, 500));
-    prompt.value = combined;
+    recordHistory(prompt.value.trim() || rawPrompt.slice(0, 500));
+    prompt.value = rawPrompt;
     clearPastedBlocks();
     await nextTick();
   } else {
-    recordHistory(prompt.value);
+    recordHistory(rawPrompt);
   }
-  await send();
+  const expanded = expandGenUiSlashPrompt(rawPrompt, props.hasGenUi?.() ?? false);
+  if (expanded.expanded) {
+    await send(expanded.text, rawPrompt);
+  } else {
+    await send();
+  }
 }
 
 /** Pasted screenshots/files become attachments; rich hyperlinks convert to Markdown; long pastes collapse. */
@@ -381,7 +399,7 @@ defineExpose({
         <ComposerAutocomplete
           ref="autocomplete"
           :trigger="acTrigger"
-          :commands="acCommands"
+          :commands="allCommands"
           :files="acFiles"
           :loading="acLoading"
           @select="applyAutocomplete"

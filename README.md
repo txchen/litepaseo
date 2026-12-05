@@ -50,7 +50,8 @@ The approach is simple: update less often, send only changes, keep rendered hist
 - **Instant switching & long-history reading**: recent conversations reopen scrolled where you left them and fetch only deltas; scroll back through full history on demand, jump via the prompt outline rail, and search across the full conversation.
 - **Selection bar, tables & image gallery**: highlight text to copy or quote into the composer (`Add to chat`), copy Markdown tables as GFM or native PNG images (including multi-cell selection), inspect conversation images in a zoomable multi-image gallery, and hover desktop links for file-size or page-title previews.
 - **Grouped tools, Block Details & structured cards**: consecutive same-file reads/writes/edits collapse into a single row with cumulative diff stats; inspect long tool calls, reasoning, or todos in a resizable **Block Details** panel / mobile drawer; pin a live Todo checklist; and view delegated and provider subagents (Claude Task, Codex, pi-subagents) live and read-only.
-- **Customizable reading & appearance**: configure content width, font size, chat detail density (Full / Compact / Replies), auto-expand thinking or failed tools, and send shortcut in **Settings → Reading & Chat**, and choose themes and color palettes in **Settings → Appearance**.
+- **Sandboxed Interactive UI (```` ```app ```` & `/ui`)**: let agents answer with self-contained interactive calculators, sliders, clickable SVG diagrams, and simulators rendered inline in an offline opaque-origin sandbox—with zero daemon plugins, automatic light/dark theming, lazy loading (~3.6 kB gzip), and safe `draft` / confirmed `send` actions back to the composer.
+- **Customizable reading & appearance**: configure content width, font size, chat detail density (Full / Compact / Replies), auto-expand thinking or failed tools, interactive view defaults, and send shortcut in **Settings → Reading & Chat**, and choose themes and color palettes in **Settings → Appearance**.
 
 ### Composer, switching & queueing
 
@@ -126,6 +127,15 @@ Open **Hosts → Settings** beside a connected host—or jump straight there fro
 - **Network, Devices & Daemon**: configure Relay connections and protected E2EE enforcement, toggle **Tailscale** with disconnect confirmation, inspect on-demand **Connected devices** and permissions, view full daemon status, and trigger remote **Restart** or **Update & restart** (Desktop-managed daemons update through Paseo Desktop).
 
 Changes are saved on that Paseo host and apply to all its clients. Save explicitly; reload if another client changed the configuration. Remote restart and update jobs continue on the LitePaseo server if you leave the page (see [remote daemon lifecycle notes](docs/troubleshooting.md#remote-daemon-restarts--updates)). Provider credentials and arbitrary runtime environment overrides stay managed on the host and are never exposed in this form.
+
+### Interactive UI (```` ```app ```` & `/ui`)
+
+LitePaseo can render self-contained HTML, CSS, SVG, and vanilla JavaScript views inline inside conversations—without installing any Paseo daemon plugin or loading any heavy runtime on first paint.
+
+- **Use on demand in any thread**: type `/ui <request>` in the composer (with `/` autocomplete). LitePaseo attaches the short rendering instructions as a collapsible notice while keeping your prompt text clean in the timeline, outlines, copies, and rewinds.
+- **Enable for new sessions**: toggle the **Interactive UI** chip in **New session** (or turn on **Settings → Reading & Chat → Interactive UI in new sessions** to make it the default) to append the ~170-token instruction block to the new agent's `systemPrompt`.
+- **Hardened offline sandbox**: every ```` ```app ```` block runs inside an opaque-origin `<iframe>` served from `/__genui-sandbox` with strict CSP (`sandbox allow-scripts; default-src 'none'; connect-src 'none'; frame-ancestors 'self'`), leaving the main console's CSP untouched. Host theme variables, auto-sizing, and `window.litepaseo.draft(text)` / `send(text)` travel over a private `MessageChannel` gated on real user clicks.
+- **Safe send policy & state preservation**: under **Settings → Reading & Chat → Interactive view send actions**, choose **Confirm** (default: shows the full message in a confirmation dialog focused on **Cancel**) or **Draft only** (always fills the composer). Up to 4 live views keep their interactive state while scrolling or toggling **Code / Preview**, with **Reset**, **Expand**, and **Collapse** controls on every card.
 
 ### Voice input
 

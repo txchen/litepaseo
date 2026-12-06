@@ -1095,6 +1095,11 @@ p.todo-stage { margin: 0 0 6px; font-size: 12px; }
   flex: 1;
   border-top: 1px solid var(--border);
 }
+.row-date-divider {
+  margin: 16px 0 10px;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
 .row-line + .row-line {
   margin-top: -4px;
 }

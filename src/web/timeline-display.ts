@@ -320,15 +320,50 @@ export function formatDuration(ms: number): string {
 }
 
 const timeOfDay = (d: Date) => d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-const dayIndex = (d: Date) => Math.floor((d.getTime() - d.getTimezoneOffset() * 60_000) / 86_400_000);
-/** Today: "23:23"; this week: "Tuesday 23:23"; older: "12 Nov 2026, 23:23". */
+const dayIndex = (d: Date) => Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000);
+/** Full local date and time for tooltips: "12 Nov 2026, 23:23". */
+export function formatFullTimestamp(at: Date): string {
+  return `${at.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}, ${timeOfDay(at)}`;
+}
+/** Today: "23:23"; tomorrow: "Tomorrow 23:23"; this week: "Tue, 10 Nov, 23:23"; older: "12 Nov 2026, 23:23". */
 export function formatMessageTimestamp(at: Date, now = new Date()): string {
   const t = timeOfDay(at);
   const days = dayIndex(now) - dayIndex(at);
   if (days === 0) return t;
   if (days === -1) return `Tomorrow ${t}`;
-  if (days < 7 && days > -7) return `${at.toLocaleDateString(undefined, { weekday: "long" })} ${t}`;
-  return `${at.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}, ${t}`;
+  if (days < 7 && days > -7 && at.getFullYear() === now.getFullYear()) {
+    return `${at.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}, ${t}`;
+  }
+  return formatFullTimestamp(at);
+}
+/** Day divider label in chat history: "Today · 12 Nov", "Yesterday · 11 Nov", "Tue, 10 Nov", or "Mon, 10 Nov 2025". */
+export function formatDayDivider(at: Date, now = new Date()): string {
+  const days = dayIndex(now) - dayIndex(at);
+  const sameYear = at.getFullYear() === now.getFullYear();
+  const dateOnly = at.toLocaleDateString(undefined, sameYear
+    ? { day: "numeric", month: "short" }
+    : { day: "numeric", month: "short", year: "numeric" });
+  if (days === 0) return `Today · ${dateOnly}`;
+  if (days === 1) return `Yesterday · ${dateOnly}`;
+  return at.toLocaleDateString(undefined, sameYear
+    ? { weekday: "short", day: "numeric", month: "short" }
+    : { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+}
+/** Map of row seqStart -> day divider label for the first row of each local calendar day. */
+export function dayDividers(rows: readonly TimelineRow[], now = new Date()): Map<number, string> {
+  const out = new Map<number, string>();
+  let lastDay: number | null = null;
+  for (const row of rows) {
+    const ms = Date.parse(row.timestamp);
+    if (!Number.isFinite(ms)) continue;
+    const at = new Date(ms);
+    const day = dayIndex(at);
+    if (day !== lastDay) {
+      out.set(row.seqStart, formatDayDivider(at, now));
+      lastDay = day;
+    }
+  }
+  return out;
 }
 
 /** Sidebar age: "now", "5m", "3h", "2d", "4w", "Mar 3". */
@@ -346,6 +381,8 @@ export function relativeAge(at: number, now = Date.now()): string {
 export interface TurnFooter {
   /** Completion time label. */
   at: string;
+  /** Full local date and time for tooltips. */
+  fullAt: string;
   /** "11m 40s", or "" when the turn's start is outside the loaded rows. */
   took: string;
   /** seqStarts of the turn's assistant messages, for "Copy turn". */
@@ -379,8 +416,10 @@ export function turnFooters(
     if (!Number.isFinite(end)) return;
     const start = current.first.item.type === "user_message" ? Date.parse(current.first.timestamp) : NaN;
     const anchor = (displayed ? current.lastDisplayed : current.last) ?? current.last;
+    const endDate = new Date(end);
     out.set(anchor.seqStart, {
-      at: formatMessageTimestamp(new Date(end), now),
+      at: formatMessageTimestamp(endDate, now),
+      fullAt: formatFullTimestamp(endDate),
       took: Number.isFinite(start) && end >= start ? formatDuration(end - start) : "",
       messages: current.messages,
       ...(current.metrics?.length ? { metrics: current.metrics } : {}),

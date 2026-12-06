@@ -5,7 +5,7 @@ import { renderMarkdown } from "./markdown.ts";
 import { loadMarkstream, markstream } from "./markstream-loader.ts";
 import { attachQuoteCopyButtons } from "./paste-links.ts";
 import { attachTableTools } from "./table-tools.ts";
-import { TIMELINE_CONTEXT, formatMessageTimestamp, rewriteFileLinks, rewriteImageSources, rewriteIssueLinks, rewriteMessageImages, type FileLinkContext } from "./timeline-display.ts";
+import { TIMELINE_CONTEXT, formatFullTimestamp, formatMessageTimestamp, rewriteFileLinks, rewriteImageSources, rewriteIssueLinks, rewriteMessageImages, type FileLinkContext } from "./timeline-display.ts";
 import { plainUserMessageText, splitAssistantContent, splitUserSystemEnvelopes } from "./structured-content.ts";
 import { rewriteCodexCitations } from "./codex-blocks.ts";
 import { clipDetail, todoContent, toolContent } from "./block-content.ts";
@@ -199,6 +199,11 @@ const userTime = computed(() => {
   const at = Date.parse(row.value.timestamp);
   return Number.isFinite(at) ? formatMessageTimestamp(new Date(at)) : "";
 });
+const userFullTime = computed(() => {
+  if (item.value.type !== "user_message") return "";
+  const at = Date.parse(row.value.timestamp);
+  return Number.isFinite(at) ? formatFullTimestamp(new Date(at)) : "";
+});
 const rewindModes = computed(() =>
   item.value.type === "user_message" && typeof item.value.messageId === "string" ? context?.value.rewindModes ?? [] : []);
 const rewindBusy = computed(() => !!context?.value.rewinding?.value);
@@ -243,7 +248,7 @@ async function copyMessage() {
       </a>
     </div>{{ item.text }}</div>
     <div class="user-actions">
-      <span v-if="userTime" class="user-time">{{ userTime }}</span>
+      <span v-if="userTime" class="user-time" :title="userFullTime">{{ userTime }}</span>
       <RewindMenu v-if="rewindModes.length" :modes="rewindModes" :busy="rewindBusy" @rewind="rewind" />
       <button type="button" class="icon-btn" :aria-label="copied ? 'Copied' : 'Copy message'" :title="copied ? 'Copied' : 'Copy message'" @click="copyMessage">
         <Icon :name="copied ? 'check' : 'copy'" :size="14" />

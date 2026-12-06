@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  dayDividers,
   editDiff,
+  formatDayDivider,
   formatDuration,
+  formatFullTimestamp,
   formatMessageTimestamp,
   localLinkPath,
   localLinkTarget,
@@ -49,9 +52,43 @@ test("durations and timestamps follow Paseo's formats", () => {
   const today = new Date(2026, 10, 12, 23, 23);
   assert.equal(formatMessageTimestamp(today, now), today.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }));
   const earlier = new Date(2026, 10, 10, 9, 5);
-  assert.ok(formatMessageTimestamp(earlier, now).startsWith(earlier.toLocaleDateString(undefined, { weekday: "long" })));
+  assert.equal(
+    formatMessageTimestamp(earlier, now),
+    `${earlier.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}, ${earlier.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`,
+  );
+  const lastYear = new Date(2025, 11, 30, 14, 0);
+  assert.equal(formatMessageTimestamp(lastYear, new Date(2026, 0, 2, 10, 0)), formatFullTimestamp(lastYear));
+  assert.ok(formatDayDivider(today, now).startsWith("Today · "));
+  assert.ok(formatDayDivider(new Date(2026, 10, 11, 15, 0), now).startsWith("Yesterday · "));
+  assert.equal(
+    formatDayDivider(earlier, now),
+    earlier.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }),
+  );
+  assert.equal(
+    formatDayDivider(lastYear, now),
+    lastYear.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" }),
+  );
   assert.equal(relativeAge(Date.now() - 30_000), "now");
   assert.equal(relativeAge(Date.now() - 3 * 3600_000), "3h");
+});
+
+test("dayDividers marks the first row of each local calendar day and skips invalid timestamps", () => {
+  const now = new Date(2026, 10, 12, 23, 30);
+  const d1a = new Date(2026, 10, 10, 9, 0).toISOString();
+  const d1b = new Date(2026, 10, 10, 18, 30).toISOString();
+  const d2a = new Date(2026, 10, 11, 8, 15).toISOString();
+  const d3a = new Date(2026, 10, 12, 10, 0).toISOString();
+  const rows = [
+    row(1, "a", "user_message", "not-a-date"),
+    row(2, "a", "user_message", d1a),
+    row(3, "a", "assistant_message", d1b),
+    row(4, "b", "user_message", d2a),
+    row(5, "c", "user_message", d3a),
+  ];
+  const dividers = dayDividers(rows, now);
+  assert.deepEqual([...dividers.keys()], [2, 4, 5]);
+  assert.ok(dividers.get(4)!.startsWith("Yesterday · "));
+  assert.ok(dividers.get(5)!.startsWith("Today · "));
 });
 
 const row = (seqStart: number, turnId: string | undefined, type: string, at: string, text = ""): TimelineRow => ({

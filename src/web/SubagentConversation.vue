@@ -4,7 +4,7 @@ import type { TimelineMessage, TimelinePage } from "../shared/wire.ts";
 import { openStream } from "./event-stream.ts";
 import { TimelineStore, type RowRef } from "./timeline-store.ts";
 import { pageHistory, RENDER_WINDOW } from "./timeline-window.ts";
-import { TIMELINE_CONTEXT, type TimelineContext } from "./timeline-display.ts";
+import { TIMELINE_CONTEXT, dayDividers, type TimelineContext } from "./timeline-display.ts";
 import TimelineRowView from "./TimelineRowView.vue";
 
 /** A provider subagent's conversation: live and read-only, older rows paged in on request. */
@@ -41,6 +41,7 @@ const rows = computed(() => {
   store.value.membership.value;
   return store.value.rows.slice(-RENDER_WINDOW);
 });
+const dateDividers = computed(() => dayDividers(rows.value.map((r) => r.row.value), new Date()));
 const hasOlder = computed(() => {
   version.value;
   if (historyRows.value) return historyHasOlder.value;
@@ -140,13 +141,16 @@ async function showOlder() {
         <button v-else class="btn btn-ghost" @click="showOlder">Show earlier messages</button>
       </div>
       <p v-if="notice" class="notice">{{ notice }}</p>
-      <TimelineRowView
-        v-for="r in rows"
-        :key="store.epoch + ':' + r.seqStart"
-        :entry="r.row"
-        :disclosure-scope="base + ':' + store.epoch"
-        :final="r.seqStart !== lastSeq || !running"
-      />
+      <template v-for="r in rows" :key="store.epoch + ':' + r.seqStart">
+        <div v-if="dateDividers.has(r.seqStart)" class="row-divider row-date-divider" role="separator">
+          <span>{{ dateDividers.get(r.seqStart) }}</span>
+        </div>
+        <TimelineRowView
+          :entry="r.row"
+          :disclosure-scope="base + ':' + store.epoch"
+          :final="r.seqStart !== lastSeq || !running"
+        />
+      </template>
       <div v-if="historyRows" class="older">
         <button class="btn btn-ghost" @click="showLatest">Back to latest</button>
       </div>

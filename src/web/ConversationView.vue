@@ -6,7 +6,7 @@ import { TimelineStore, type RowRef } from "./timeline-store.ts";
 import { findMatchedOptimisticIds, type OptimisticStore } from "./optimistic-messages.ts";
 import { PAGE_STEP, pageHistory, RENDER_WINDOW } from "./timeline-window.ts";
 import { openStream } from "./event-stream.ts";
-import { TIMELINE_CONTEXT, turnFooters, type TimelineContext } from "./timeline-display.ts";
+import { TIMELINE_CONTEXT, dayDividers, turnFooters, type TimelineContext } from "./timeline-display.ts";
 import { trackTimelineOpen, type OpenWait } from "./open-timing.ts";
 import { formatElapsed } from "./elapsed.ts";
 import { attachSelectionActions } from "./selection-actions.ts";
@@ -377,6 +377,7 @@ const turnMeta = computed(() => {
   const lastFinished = (!!historyRows.value && historyNewer.value.length > 0) || !(a.turnActive ?? a.state === "running");
   return turnFooters(rows, lastFinished, new Date(), displayed);
 });
+const dateDividers = computed(() => dayDividers(displayRows.value.map((r) => r.row.value), new Date()));
 const lastTimelineSeq = computed(() => {
   const s = store.value;
   s.membership.value;
@@ -1081,6 +1082,9 @@ defineExpose({
         </div>
         <p v-if="timelineNotice" class="notice"><Icon name="alert" :size="14" />{{ timelineNotice }}</p>
         <template v-for="r in displayRows" :key="`${store.epoch}:${r.seqStart}`">
+          <div v-if="dateDividers.has(r.seqStart)" class="row-divider row-date-divider" role="separator">
+            <span>{{ dateDividers.get(r.seqStart) }}</span>
+          </div>
           <TimelineRowView :entry="r.row" :members="r.members" :final="r.seqStart !== lastTimelineSeq || settled"
             :disclosure-scope="agent.key + ':' + store.epoch" :data-seq-start="r.seqStart"
             :class="{ 'is-details-active': activeBlock?.seqStart === r.seqStart }"
@@ -1101,7 +1105,7 @@ defineExpose({
             <span v-if="footerModel && r.footerRow.value.provider === agent.provider" class="turn-item" :title="'Model: ' + footerModel">
               <ProviderIcon :provider="r.footerRow.value.provider" />{{ footerModel }}
             </span>
-            <span class="turn-item" :title="'Finished ' + turnMeta.get(r.footerSeq)!.at"><Icon name="clock" :size="14" />{{ turnMeta.get(r.footerSeq)!.at }}</span>
+            <span class="turn-item" :title="'Finished ' + turnMeta.get(r.footerSeq)!.fullAt"><Icon name="clock" :size="14" />{{ turnMeta.get(r.footerSeq)!.at }}</span>
             <span v-if="turnMeta.get(r.footerSeq)!.took" class="turn-item" :title="'Worked for ' + turnMeta.get(r.footerSeq)!.took">
               <Icon name="hourglass" :size="14" />{{ turnMeta.get(r.footerSeq)!.took }}
             </span>

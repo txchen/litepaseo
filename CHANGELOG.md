@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.2
+
+- **Chat history dates & day dividers**:
+  - Added calendar day dividers (`Today · …`, `Yesterday · …`, weekday + date, and year for prior years) in both main and subagent conversation timelines whenever the local calendar day starts or changes.
+  - Updated `formatMessageTimestamp` so messages from earlier this week include the calendar date alongside the weekday and time (e.g. `Tue, 10 Nov, 23:23`) instead of weekday-only, and added full date-and-time hover tooltips on user message timestamps and turn footers.
+
 ## 0.17.1
 
 - **Chat outline preview fix**: moved `-webkit-line-clamp: 2` onto an inner `.outline-preview-text` span inside `.outline-preview` so the 3rd line no longer bleeds into the tooltip's bottom padding.

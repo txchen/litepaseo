@@ -108,7 +108,7 @@ try {
   const hostsEvent = {
     type: "hosts",
     hosts: [
-      { id: "alpha", label: "Alpha", state: "connected", version: "0.19.0", customIcons: true },
+      { id: "alpha", label: "Alpha", state: "connected", version: "0.21.1", customIcons: true, toolPolicyEvaluation: true, archivedAgentsFilter: true },
       { id: "beta", label: "Beta", state: "connected" },
     ],
   };
@@ -664,6 +664,9 @@ try {
   await expect(draft.getByLabel("Model")).toHaveValue("gpt-5-codex");
   await expect(draft.getByLabel("Thinking")).toHaveValue("high");
   assert.equal(await draft.getByLabel("Project").inputValue(), "/code/litepaseo");
+  await draft.locator("summary", { hasText: "Tool policy" }).click();
+  await draft.getByLabel("Preapprove without asking", { exact: false }).fill("Read\nmcp:docs:search");
+  await draft.getByLabel("Deny other permission requests", { exact: false }).check();
   await draft.getByLabel("First message").fill("Add a new session dialog");
   failCreation = true;
   await draft.getByRole("button", { name: "Start session" }).click();
@@ -694,6 +697,7 @@ try {
       model: "gpt-5-codex",
       thinkingOptionId: "high",
       prompt: "Add a new session dialog",
+      toolPolicy: { preapproved: [{ kind: "tool", name: "Read" }, { kind: "mcp", server: "docs", tool: "search" }], unmatched: "deny" },
     },
   );
   assert.equal(await draft.count(), 0, "the draft view closes after creation");
@@ -921,6 +925,7 @@ try {
       questions: [{ header: "Scope", question: "Choose scope", options: [{ label: "Small" }, { label: "Large" }] }],
     } }]),
     boardAgent("alpha", "run", "Board runner", { state: "running", status: "running", turnStartedAt: Date.now() - 84_000, parentAgentId: "shared-id", contextUsed: 950_000 }),
+    boardAgent("alpha", "waiting", "Waiting on build", { state: "waiting", waitingOn: 2, activityAt: 2 }),
     boardAgent("alpha", "settled", "Board settled child", { state: "done", parentAgentId: "shared-id", activityAt: 1 }),
   ];
   const previewRequests = [];
@@ -943,6 +948,8 @@ try {
   const boardCard = (title) => boardUI.getByRole("article", { name: title, exact: true });
   const runner = boardCard("Board runner"), alphaBoardCard = boardCard("alpha conversation");
   await runner.waitFor();
+  await expect(boardCard("Waiting on build").getByText("Waiting · 2")).toBeVisible();
+  await expect(boardCard("Waiting on build").getByRole("button", { name: "Stop" })).toHaveCount(0);
   await expect(runner.getByRole("img", { name: "Context: 950000 / 1000000 (95%)" })).toHaveClass(/is-danger/);
   await expect(runner.getByText("Board Ready", { exact: true })).toBeVisible();
   await expect(runner.locator(".board-diff")).toHaveText("+12−3");
@@ -961,12 +968,12 @@ try {
   await expect(boardUI.getByRole("tab", { name: "Needs you (3)" })).toHaveAttribute("aria-selected", "true");
   await expect(boardUI.locator(".lane")).toHaveCount(1);
   assert.equal(await activeClocks(), 0, "no elapsed clock for an inactive mobile lane");
-  await boardUI.getByRole("tab", { name: "Running (1)" }).click();
+  await boardUI.getByRole("tab", { name: "Running (2)" }).click();
   await expect(runner).toBeVisible();
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
     assert.equal(await boardUI.evaluate(el => el.scrollWidth > el.clientWidth + 1), false, `board fits ${width}px`);
-    assert.ok(await boardUI.getByRole("tab", { name: "Running (1)" }).evaluate(el => el.getBoundingClientRect().height) >= 44);
+    assert.ok(await boardUI.getByRole("tab", { name: "Running (2)" }).evaluate(el => el.getBoundingClientRect().height) >= 44);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(boardUI.locator(".lane")).toHaveCount(4);
@@ -1038,6 +1045,9 @@ try {
   await page.keyboard.press("j");
   await expect(drawer.getByRole("heading", { name: "alpha conversation" })).toBeVisible();
   await page.keyboard.press("h");
+  await expect(drawer.getByRole("heading", { name: "Waiting on build" })).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "Stop" })).toHaveCount(0);
+  await page.keyboard.press("k");
   await expect(drawer.getByRole("heading", { name: "Board runner" })).toBeVisible();
   assert.equal(previewRequests.filter(id => id === "board-run").length, 1, "reselecting a card in the same drawer uses the preview cache");
   await page.keyboard.press("Escape");
@@ -1051,7 +1061,7 @@ try {
   await expect.poll(() => boardStops.length).toBe(1);
 
   await page.setViewportSize({ width: 320, height: 844 });
-  await boardUI.getByRole("tab", { name: "Running (1)" }).click();
+  await boardUI.getByRole("tab", { name: "Running (2)" }).click();
   await runner.click();
   const mobileDrawer = page.getByRole("dialog", { name: "Board runner" });
   await expect(mobileDrawer).toBeVisible();
@@ -1130,12 +1140,12 @@ try {
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByText("Push notifications").waitFor();
   const hostShortcut = page.locator(".card-row", { hasText: "Alpha" });
-  await expect(hostShortcut).toContainText("Paseo 0.19.0");
+  await expect(hostShortcut).toContainText("Paseo 0.21.1");
   await hostShortcut.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("heading", { name: "Alpha", exact: true }).waitFor();
   await page.getByRole("button", { name: "Back to hosts", exact: true }).click();
   await page.getByRole("heading", { name: "Hosts", exact: true }).waitFor();
-  await expect(page.locator(".card-row", { hasText: "Alpha" })).toContainText("Paseo 0.19.0");
+  await expect(page.locator(".card-row", { hasText: "Alpha" })).toContainText("Paseo 0.21.1");
   await page.getByRole("button", { name: "Settings", exact: true }).first().click();
   await page.getByLabel('Instance name',{exact:true}).fill('Home · Build');
   await page.getByRole('button',{name:'Save instance name',exact:true}).click();

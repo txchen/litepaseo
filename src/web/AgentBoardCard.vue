@@ -31,6 +31,7 @@ const detail = computed(() => {
   if (p) return `${p.kind === "question" ? "Asks:" : "Wants to"} ${midSentence(p.title || p.name)}`;
   if (a.state === "needs_input") return "Waiting for you";
   if (a.state === "failed") return a.lastError || "Turn failed";
+  if (a.state === "waiting") return a.waitingOn ? `Waiting · ${a.waitingOn}` : "Waiting";
   if (a.state === "running") return elapsed.value ? "" : "Working…";
   if (!a.activityAt || a.activityAt < 1_577_836_800_000) return a.state === "unread" ? "Finished" : "";
   const s = Math.max(0, (Date.now() - a.activityAt) / 1000);

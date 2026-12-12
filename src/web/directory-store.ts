@@ -53,6 +53,7 @@ export interface ProjectGroup<T extends DirectoryItem = DirectoryItem> {
   attention: number;
   failed: number;
   running: number;
+  waiting: number;
   unread: number;
   /** Members per host: the project row names the machine(s) it lives on. O(1) per change. */
   hosts: Map<string, number>;
@@ -62,10 +63,11 @@ export interface ProjectGroup<T extends DirectoryItem = DirectoryItem> {
 
 /** The most urgent state a project holds (Paseo's order for collapsed projects). */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function groupState(group: ProjectGroup<any>): "needs_input" | "failed" | "running" | "unread" | "done" {
+export function groupState(group: ProjectGroup<any>): AgentState {
   if (group.attention) return "needs_input";
   if (group.failed) return "failed";
   if (group.running) return "running";
+  if (group.waiting) return "waiting";
   if (group.unread) return "unread";
   return "done";
 }
@@ -145,6 +147,7 @@ class View<T extends DirectoryItem> {
         attention: 0,
         failed: 0,
         running: 0,
+        waiting: 0,
         unread: 0,
         hosts: new Map(),
       };
@@ -183,6 +186,7 @@ class View<T extends DirectoryItem> {
         attention: 0,
         failed: 0,
         running: 0,
+        waiting: 0,
         unread: 0,
         hosts: new Map(),
       };
@@ -280,6 +284,7 @@ class View<T extends DirectoryItem> {
     const state = stateOf(item);
     if (state === "failed") group.failed += delta;
     else if (state === "running") group.running += delta;
+    else if (state === "waiting") group.waiting += delta;
     else if (state === "unread") group.unread += delta;
   }
 }

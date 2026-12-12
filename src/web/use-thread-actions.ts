@@ -126,7 +126,7 @@ export function useThreadActions({ api, action, directory, selectedThread, selec
   async function archiveThreads(threads: WorkspaceSummary[]) {
     if (!threads.length) return;
     if (threads.length === 1) return archiveThread(threads[0]!);
-    const activeCount = threads.filter((t) => t.state === "running" || t.attention).length;
+    const activeCount = threads.filter((t) => t.state === "running" || t.state === "waiting" || t.attention).length;
     const msg = activeCount
       ? `${activeCount} of the selected workspaces ${activeCount === 1 ? "is" : "are"} still active. All ${threads.length} will leave the sidebar; the host keeps their history.`
       : "They leave the sidebar; the host keeps their history.";

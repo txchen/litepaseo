@@ -46,12 +46,13 @@ export function boardOptions(cards: readonly BoardCard[]) {
 }
 
 /** Parent identity is scoped to the daemon, not the workspace (or another host with the same id). */
-export function groupSubagents(cards: readonly BoardCard[]) {
+export function groupSubagents(cards: readonly BoardCard[], hostByServer?: ReadonlyMap<string, string>) {
   const byIdentity = new Map(cards.map((card) => [`${card.agent.hostId}:${card.agent.id}`, card]));
   const children = new Map<string, BoardCard[]>(), parents = new Map<string, string>();
   for (const card of cards) {
     const a = card.agent;
-    const parent = a.parentAgentId && byIdentity.get(`${a.hostId}:${a.parentAgentId}`);
+    const host = a.parentServerId ? hostByServer?.get(a.parentServerId) : a.hostId;
+    const parent = host && a.parentAgentId && byIdentity.get(`${host}:${a.parentAgentId}`);
     if (!parent || parent === card) continue;
     const key = parent.agent.key;
     const list = children.get(key);

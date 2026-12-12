@@ -187,7 +187,17 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
   async function interruptWith(m: QueuedMessage) {
     const a = active.value;
     if (!a || busy.value || uncertain.value) return;
-    await action(async () => { await api(path(a) + "/queue/" + encodeURIComponent(m.id) + "/send", "POST", m.source === "host" ? { behavior: deliveryModes.value.includes("steer") ? "steer" : "interrupt" } : undefined); await refreshQueue(); });
+    await action(async () => {
+      const native = m.source === "host";
+      try {
+        // The daemon acknowledges dispatch, not receipt. Outlast the SDK's 150s deadline.
+        await api(path(a) + "/queue/" + encodeURIComponent(m.id) + "/send", "POST",
+          native ? { behavior: deliveryModes.value.includes("steer") ? "steer" : "interrupt" } : undefined,
+          native ? 165_000 : undefined);
+      } finally {
+        if (active.value?.key === a.key) await refreshQueue();
+      }
+    });
   }
 
   // ---- Voice input and notices --------------------------------------------------------------------

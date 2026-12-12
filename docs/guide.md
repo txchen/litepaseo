@@ -53,6 +53,16 @@ Optional two-factor sign-in (TOTP) is under **Settings → Authenticator code**;
 
 The access token is generated on first start. Choose your own with `litepaseo token set`, or replace it with `litepaseo token rotate` if it may have leaked. Both take effect immediately and sign out every browser. A token sent as `Authorization: Bearer` (for scripts) is accepted only on direct connections, never through a tunnel or proxy, and only while authenticator sign-in is off.
 
+## Paseo 0.21 features
+
+- **Waiting** means a turn has ended but the agent is waiting on background work. Look for the hollow dot and the Waiting label in the Running column. Unlike **Needs you**, it does not ask for input.
+- Open **Subagents** to jump to a delegated agent on another connected host. Workspace, branch, pull request and CI details appear when the daemon supplies them.
+- Choose **Archived agents** from a workspace menu or Command Center to search and reopen a saved provider session. Sessions without a persistence handle are unavailable. Use **Archived workspaces** to recover an entire workspace.
+- On **New session → Tool policy**, list trusted tools one per line, for example `Read` or `mcp:docs:search`. These tools are approved without prompting. Optionally deny other permission requests. Policies apply to this new session only.
+- **Hosts → Password** updates the password LitePaseo saves for reconnection without removing the host. To rotate the password for all clients, explicitly select **Also change the password on the daemon** and confirm. Leaving the password blank removes it. Other clients may need to reconnect.
+
+Features requiring daemon support appear only on compatible hosts. Older daemons still use agent history for archived workspaces.
+
 ## Host settings
 
 Open **Hosts → Settings** beside a connected host—or jump straight there from **Settings → Host settings**—to configure:

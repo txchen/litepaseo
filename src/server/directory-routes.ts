@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { serializeRelayConnectionUri } from "@getpaseo/protocol/daemon-endpoints";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import { deleteHostMessageImages } from "./message-images.ts";
 import { eventStream } from "./sse.ts";
@@ -7,6 +8,18 @@ import { VERSION } from "./version.ts";
 import type { Store } from "./store.ts";
 import { customIcons, type App, type RouteContext } from "./route-context.ts";
 import type { DirectoryMessage, HostState } from "../shared/wire.ts";
+
+/** Preserve the trusted destination (including a relay's pairing key) across password rotation. */
+export function withHostPassword(connection: string, password: string | null) {
+  const target = parseHostTarget(connection);
+  if (target.kind === "socket" && target.socketPath) return null;
+  if (target.kind === "socket" && target.offer)
+    return serializeRelayConnectionUri({ offer: target.offer, password: password ?? undefined });
+  const url = new URL(target.kind === "ssh" ? connection : target.url);
+  if (password) url.searchParams.set("password", password);
+  else url.searchParams.delete("password");
+  return url.toString();
+}
 
 const AGENT_FLUSH_MS = 100;
 const HOST_FLUSH_MS = 100;
@@ -39,12 +52,22 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
   /** Set on shutdown: closing the hosts still reports changes, but the store is about to close. */
   let disposed = false;
 
+  function hostFeatures(id: string) {
+    const info = hosts.clients.get(id)?.driver.getLastServerInfoMessage?.();
+    return {
+      version: info?.version ?? null,
+      serverId: info?.serverId,
+      toolPolicyEvaluation: info?.features?.toolPolicyEvaluation === true,
+      archivedAgentsFilter: info?.features?.archivedAgentsFilter === true,
+      daemonPasswordManagement: info?.features?.daemonPasswordManagement === true,
+    };
+  }
   const hostStates = (): HostState[] =>
     store.hosts().map((h) => ({
       id: h.id,
       label: h.label,
       state: hosts.state(h.id),
-      version: hosts.clients.get(h.id)?.driver.getLastServerInfoMessage?.()?.version ?? null,
+      ...hostFeatures(h.id),
       diagnostic: hosts.diagnostic(h.id),
       ...(customIcons(hosts, h.id) ? { customIcons: true } : {}),
       ...(isLocalConnection(h.connection) ? { local: true } : {}),
@@ -193,8 +216,40 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
     }
     return c.json({ id: host.id, label: host.label }, 201);
   });
+  const changingPassword = new Set<string>();
+  app.put("/api/hosts/:host/password", async (c) => {
+    const id = c.req.param("host");
+    const input = z.object({
+      password: z.string().min(1).max(1024).nullable(),
+      changeDaemon: z.boolean(), currentPassword: z.string().max(1024).optional(),
+    }).strict().parse(await c.req.json());
+    if (changingPassword.has(id)) return c.json({ error: "Password update in progress." }, 409);
+    const host = store.hosts().find(h => h.id === id);
+    if (!host) return c.json({ error: "Host not found." }, 404);
+    const connection = withHostPassword(host.connection, input.password);
+    if (!connection) return c.json({ error: "Local IPC connections do not use a saved password." }, 409);
+    changingPassword.add(id);
+    try {
+      parseHostTarget(connection);
+      if (input.changeDaemon) {
+        const driver = hosts.get(id).driver;
+        if (!driver.getLastServerInfoMessage?.()?.features?.daemonPasswordManagement)
+          return c.json({ error: "This host cannot change daemon passwords." }, 409);
+        await driver.setDaemonPassword({ password: input.password, currentPassword: input.currentPassword });
+      }
+      store.updateHostConnection(id, connection);
+      await hosts.remove(id);
+      hosts.add({ ...host, connection });
+      return c.json({ ok: true });
+    } catch {
+      return c.json({ error: "Could not confirm password update. Check the daemon password and saved credentials." }, 502);
+    } finally {
+      changingPassword.delete(id);
+    }
+  });
   app.delete("/api/hosts/:host", async (c) => {
     const id = c.req.param("host");
+    if (changingPassword.has(id)) return c.json({ error: "Password update in progress." }, 409);
     await hosts.remove(id);
     // What belongs to the host goes with it: a host added again gets a new ID.
     const unpinned = store.transaction(() => {

@@ -255,8 +255,16 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     const hostId = c.req.param("host");
     const q = z.string().max(200).optional().parse(c.req.query("q") || undefined);
     const { driver } = hosts.get(hostId);
-    if (typeof driver.fetchAgentHistory !== "function") return c.json([] satisfies ArchivedWorkspaceSummary[]);
     try {
+      if (driver.getLastServerInfoMessage?.()?.features?.workspaceArchiveList) {
+        const { workspaces } = await driver.listArchivedWorkspaces({ limit: 100, query: q?.trim() || undefined });
+        return c.json(workspaces.map(ws => ({
+          hostId, id: ws.workspaceId, workspaceId: ws.workspaceId,
+          name: ws.name, project: ws.projectName, branch: ws.branch,
+          archivedAt: ws.archivedAt, provider: ws.agents[0]?.provider ?? "",
+        } satisfies ArchivedWorkspaceSummary)));
+      }
+      if (typeof driver.fetchAgentHistory !== "function") return c.json([] satisfies ArchivedWorkspaceSummary[]);
       const seen = new Set<string>();
       const out: ArchivedWorkspaceSummary[] = [];
       let cursor: string | undefined;
@@ -296,6 +304,45 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
       return c.json(out);
     } catch (error) {
       return c.json({ error: errorMessage(error, "Could not load archived workspaces.") }, 502);
+    }
+  });
+
+  app.get("/api/hosts/:host/workspaces/:workspace/archived-agents", async (c) => {
+    const { host: hostId, workspace: workspaceId } = c.req.param();
+    const { driver } = hosts.get(hostId);
+    if (!driver.getLastServerInfoMessage?.()?.features?.archivedAgentsFilter)
+      return c.json({ error: "This host does not support archived agent search." }, 409);
+    const search = z.string().trim().max(200).optional().parse(c.req.query("q"));
+    try {
+      const { entries } = await driver.fetchAgentHistory({
+        filter: { workspaceId, archivedOnly: true, excludeSubagents: true },
+        search: search || undefined, sort: [{ key: "archived_at", direction: "desc" }], page: { limit: 100 },
+      });
+      return c.json(entries.flatMap(({ agent }) => agent.archivedAt && agent.workspaceId === workspaceId ? [{
+        hostId, workspaceId, id: agent.id, name: agent.title || agent.provider,
+        provider: agent.provider, project: agent.provider, branch: null, archivedAt: agent.archivedAt,
+        resumable: !!agent.persistence?.sessionId,
+      } satisfies ArchivedWorkspaceSummary] : []));
+    } catch (error) {
+      return c.json({ error: errorMessage(error, "Could not load archived agents.") }, 502);
+    }
+  });
+
+  app.post("/api/hosts/:host/workspaces/:workspace/archived-agents/:agent/restore", async (c) => {
+    const { host, workspace, agent: id } = c.req.param();
+    const { driver } = hosts.get(host);
+    if (!driver.getLastServerInfoMessage?.()?.features?.archivedAgentsFilter)
+      return c.json({ error: "This host does not support archived agent search." }, 409);
+    try {
+      // Never accept a provider persistence handle from the browser.
+      const record = await driver.fetchAgent(id);
+      const agent = record?.agent;
+      if (!agent?.archivedAt || agent.workspaceId !== workspace || !agent.persistence?.sessionId)
+        return c.json({ error: "Archived session unavailable or not resumable." }, 409);
+      const resumed = await driver.resumeAgent(agent.persistence);
+      return c.json({ key: `${host}:${resumed.id}` });
+    } catch {
+      return c.json({ error: "Could not reopen this provider session." }, 502);
     }
   });
 

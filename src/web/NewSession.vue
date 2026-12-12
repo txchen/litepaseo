@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { modelSelection } from "./model-selection.ts";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import type { CheckoutWorktreeOption, ForkContextResult, HostState, ProjectOption, ProviderOption } from "../shared/wire.ts";
+import type { CreateSessionRequest, CheckoutWorktreeOption, ForkContextResult, HostState, ProjectOption, ProviderOption } from "../shared/wire.ts";
 import { expandGenUiSlashPrompt } from "../shared/genui-prompt.ts";
 import { plainUserMessageText } from "./structured-content.ts";
 import { AttachmentStore } from "./attachment-store.ts";
@@ -211,6 +211,26 @@ watch(
 let idempotencyKey = newId();
 let clientMessageId = newId();
 
+const toolNames = ref("");
+const denyUnmatched = ref(false);
+watch([hostId, provider], () => {
+  toolNames.value = "";
+  denyUnmatched.value = false;
+});
+function sessionPolicy(): CreateSessionRequest["toolPolicy"] {
+  const lines = toolNames.value.split("\n").map(line => line.trim()).filter(Boolean);
+  if (!lines.length && !denyUnmatched.value) return;
+  if (lines.length > 100) throw new Error("Use at most 100 preapproved tools.");
+  return {
+    unmatched: denyUnmatched.value ? "deny" : "ask",
+    preapproved: lines.map(line => {
+      if (!line.startsWith("mcp:")) return { kind: "tool", name: line };
+      const [, server, tool, ...extra] = line.split(":");
+      if (!server?.trim() || !tool?.trim() || extra.length) throw new Error("Use mcp:server:tool for MCP tools.");
+      return { kind: "mcp", server: server.trim(), tool: tool.trim() };
+    }),
+  };
+}
 const selectedHost = computed(() => connected.value.find((h) => h.id === hostId.value));
 const selectedProvider = computed(() => providers.value?.find((p) => p.id === provider.value));
 const models = computed(() => selectedProvider.value?.models ?? []);
@@ -369,7 +389,7 @@ watch(model, () => {
 let restoringPrompt = false;
 watch(
   [
-    hostId, project, customPath, provider, model, thinking, mode, featureValues, enableGenUi,
+    hostId, project, customPath, provider, model, thinking, mode, featureValues, enableGenUi, toolNames, denyUnmatched,
     useWorktree, worktreeKind, branch, checkoutBranch, prNumber, selectedWorktreePath, prompt, systemPrompt,
     () => selectedAttachments.value.map((e) => e.id ?? e.localId).join(","),
   ],
@@ -479,6 +499,7 @@ async function create() {
         ...(thinking.value ? { thinkingOptionId: thinking.value } : {}),
         ...(systemPrompt.value.trim() ? { systemPrompt: systemPrompt.value.trim() } : {}),
         ...(wantGenUi ? { enableGenUi: true } : {}),
+        toolPolicy: sessionPolicy(),
         prompt: sentPrompt,
         ...(props.forkContext?.attachment ? { attachments: [props.forkContext.attachment] } : {}),
         ...(attachmentIds.length ? { attachmentIds } : {}),
@@ -579,6 +600,14 @@ onUnmounted(() => {
         <p class="sheet-note">No connected hosts. Connect a host first.</p>
       </div>
       <div v-else class="new-session-card">
+        <details v-if="selectedHost?.toolPolicyEvaluation" class="tool-policy">
+          <summary>Tool policy{{ toolNames.trim() || denyUnmatched ? " · customized" : "" }}</summary>
+          <label class="field">
+            <span>Preapprove without asking · one tool name or mcp:server:tool per line</span>
+            <textarea v-model="toolNames" rows="3" placeholder="Read&#10;mcp:docs:search" spellcheck="false"></textarea>
+          </label>
+          <label><input v-model="denyUnmatched" type="checkbox" /> Deny other permission requests instead of asking</label>
+        </details>
         <label v-if="systemPrompt" class="field">
           <span>Profile system prompt (new session only)</span>
           <textarea v-model="systemPrompt" rows="3" maxlength="100000"></textarea>
@@ -900,6 +929,9 @@ onUnmounted(() => {
   text-align: center;
   gap: 10px;
 }
+.tool-policy { width: 100%; font-size: 13px; }
+.tool-policy summary { cursor: pointer; color: var(--muted); }
+.tool-policy .field { text-align: left; margin-block: 8px; }
 .new-session-card h2 {
   margin: 4px 0 0;
   font-size: 20px;

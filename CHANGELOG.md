@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.0
+
+- Support Paseo 0.21.1. Waiting agents stay in the Running lane with a separate indicator; waiting on background work is not an active turn.
+- Show delegated agents across connected hosts with workspace, branch, PR and CI context when available.
+- Use the native archived workspace list on supported hosts, retaining history fallback for older daemons. Search and reopen archived agents from workspace actions or Command Center.
+- Add opt-in MCP and native tool policies for new sessions on compatible hosts.
+- Update saved host passwords without removing the host, or explicitly change the daemon password on supported hosts.
+- Let native queue promotions wait for dispatch and refresh the queue even after an uncertain response.
+
 ## 0.17.2
 
 - **Chat history dates & day dividers**:

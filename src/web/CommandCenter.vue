@@ -116,7 +116,7 @@ const results = computed<ResultRow[]>(() => {
         icon: "chat",
         title: w.name,
         sub: [w.project, w.branch, props.hosts.length > 1 ? hostLabels.value.get(w.hostId) : ""].filter(Boolean).join(" · "),
-        badge: w.attention ? "needs input" : w.state === "running" ? "running" : undefined,
+        badge: w.attention ? "needs input" : w.state === "waiting" ? "waiting" : w.state === "running" ? "running" : undefined,
         run: () => {
           emit("selectWorkspace", w.key);
           emit("close");

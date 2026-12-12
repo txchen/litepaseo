@@ -18,7 +18,7 @@ const emit = defineEmits<{
   close: []; open: []; stop: []; read: []; archive: [];
   select: [key: string]; respond: [permission: Permission, response: PermissionResponse];
 }>();
-const stateLabels: Record<AgentState, string> = { needs_input: "Needs you", running: "Running", failed: "Failed", unread: "To review", done: "Done" };
+const stateLabels: Record<AgentState, string> = { needs_input: "Needs you", running: "Running", waiting: "Waiting", failed: "Failed", unread: "To review", done: "Done" };
 const a = computed(() => props.card.agent);
 const directory = computed(() => props.card.workspace?.directory || a.value.cwd);
 const usage = computed(() => contextUsage(a.value));

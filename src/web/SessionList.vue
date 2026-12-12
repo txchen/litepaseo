@@ -131,6 +131,7 @@ const summary = (g: ProjectGroup<WorkspaceSummary>) =>
   [
     g.attention && `${g.attention} need you`,
     g.failed && `${g.failed} failed`,
+    g.waiting && `${g.waiting} waiting`,
     g.running && `${g.running} running`,
     g.unread && `${g.unread} finished, not viewed`,
   ]
@@ -142,7 +143,7 @@ const dot = (t: WorkspaceSummary) =>
     ? "is-attention"
     : t.state === "failed"
       ? "is-error"
-      : t.state === "running"
+      : t.state === "waiting" ? "is-waiting" : t.state === "running"
         ? "is-running"
         : t.unread || t.state === "unread"
           ? "is-unread"
@@ -325,6 +326,7 @@ onUnmounted(() => {
             <span v-if="groupState(row.group) !== 'done'" class="group-marks" :title="summary(row.group)">
               <span v-if="row.group.attention" class="group-flag is-attention">{{ row.group.attention }}</span>
               <span v-if="row.group.failed" class="status-dot is-error"></span>
+              <span v-if="row.group.waiting" class="status-dot is-waiting"></span>
               <span v-if="row.group.running" class="status-dot is-running"></span>
               <span v-if="row.group.unread" class="status-dot is-unread"></span>
             </span>
@@ -382,6 +384,7 @@ onUnmounted(() => {
             </span>
             <span v-if="mode === 'recent'" class="session-project">{{ row.item.project }}</span>
             <span v-if="row.item.attention" class="pill pill-attention">Needs you</span>
+            <span v-else-if="row.item.state === 'waiting'" class="session-age">Waiting</span>
             <span v-else class="session-age">{{ relativeAge(row.item.activityAt, now) }}</span>
           </button>
           <button

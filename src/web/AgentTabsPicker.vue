@@ -29,7 +29,7 @@ const filtered = computed(() => {
 });
 
 const dot = (a: AgentSummary) =>
-  "is-" + (a.attention ? "attention" : a.state === "failed" ? "error" : a.state === "running" ? "running" : a.unread ? "unread" : "idle");
+  "is-" + (a.attention ? "attention" : a.state === "failed" ? "error" : a.state === "waiting" ? "waiting" : a.state === "running" ? "running" : a.unread ? "unread" : "idle");
 
 function pick(fn: () => void) {
   fn();

@@ -16,6 +16,7 @@ const props = defineProps<{
   store: DirectoryStore<AgentSummary>;
   workspaceStore: DirectoryStore<WorkspaceSummary>;
   hostLabels: Map<string, string>;
+  hostByServer?: Map<string, string>;
   hostFilter: string | null;
   query: string;
   busy: boolean;
@@ -26,7 +27,7 @@ const emit = defineEmits<{ open: [key: string]; stop: [agent: AgentSummary]; rea
 const PAGE = 40;
 const TITLES: Record<Lane, string> = { needs_input: "Needs you", running: "Running", review: "To review", done: "Done" };
 const HINTS: Record<Lane, string> = {
-  needs_input: "Waiting on a permission or an answer", running: "Working right now",
+  needs_input: "Waiting on a permission or an answer", running: "Working or waiting on background tasks",
   review: "Finished or failed, not looked at yet", done: "Seen and settled",
 };
 const SORT_LABELS: Record<BoardSort, string> = { recent: "Recent", oldest: "Oldest", project: "Project", title: "Title", context: "Context" };
@@ -59,7 +60,7 @@ const cards = computed(() => {
   return Array.from(props.store.items(), cardFor);
 });
 const options = computed(() => boardOptions(cards.value));
-const relations = computed(() => groupSubagents(cards.value));
+const relations = computed(() => groupSubagents(cards.value, props.hostByServer));
 const pageVisible = ref(!document.hidden);
 const board = computed(() => {
   // Re-evaluate time windows on directory/filter changes and on resuming the tab, not on a timer.

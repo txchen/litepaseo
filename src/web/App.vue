@@ -95,7 +95,8 @@ const hosts = shallowRef<HostState[]>([]),
   agentDirectory = new DirectoryStore<AgentSummary>({
     indexBy: (a) => [
       a.workspaceId ? `${a.hostId}:${a.workspaceId}` : null,
-      a.parentAgentId ? `parent:${a.hostId}:${a.parentAgentId}` : null,
+      a.parentAgentId && !a.parentServerId ? `parent:${a.hostId}:${a.parentAgentId}` : null,
+      a.parentAgentId && a.parentServerId ? `remote-parent:${a.parentServerId}:${a.parentAgentId}` : null,
     ],
   }),
   /** The thread shown; the agent shown is `selectedKey`, one of the thread's agents. */
@@ -189,6 +190,7 @@ watch(() => active.value?.key ?? null, () => {
 /** Model name for turn footers: the open agent's current model, as the composer chip names it. */
 const footerModel = ref("");
 
+const hostByServer = computed(() => new Map(hosts.value.flatMap(h => h.serverId ? [[h.serverId, h.id] as const] : [])));
 const hostLabels = computed(() => new Map(hosts.value.map((h) => [h.id, h.label])));
 const hostStates = computed(() => new Map(hosts.value.map((h) => [h.id, h.state])));
 const settingsHost = ref<HostState | null>(null);
@@ -196,13 +198,29 @@ const settingsHost = ref<HostState | null>(null);
 const delegatedAgents = computed(() => {
   agentDirectory.version.value;
   const a = active.value;
-  return a ? agentDirectory.indexed(`parent:${a.hostId}:${a.id}`, 50) : [];
+  if (!a) return [];
+  directory.version.value;
+  const server = hosts.value.find(h => h.id === a.hostId)?.serverId;
+  const local = agentDirectory.indexed(`parent:${a.hostId}:${a.id}`, 50);
+  const remote = server ? agentDirectory.indexed(`remote-parent:${server}:${a.id}`, 50) : [];
+  return [...local, ...remote].sort((x, y) => y.activityAt - x.activityAt).slice(0, 50).map(child => {
+    const ws = directory.get(`${child.hostId}:${child.workspaceId}`);
+    const pr = ws?.pullRequest;
+    const delegatedContext = [
+      hostLabels.value.get(child.hostId) || child.hostId, ws?.name || child.project, ws?.branch,
+      pr && `PR${pr.number ? " #" + pr.number : ""} ${pr.state}`,
+      pr?.checksStatus && pr.checksStatus !== "none" && `CI ${pr.checksStatus}`,
+    ].filter(Boolean).join(" · ");
+    return { ...child, delegatedContext };
+  });
 });
 /** The agent that delegated the open one, when it is a subagent. */
 const parentAgent = computed(() => {
   agentDirectory.version.value;
   const a = active.value;
-  return a?.parentAgentId ? agentDirectory.get(`${a.hostId}:${a.parentAgentId}`) ?? null : null;
+  if (!a?.parentAgentId) return null;
+  const host = a.parentServerId ? hostByServer.value.get(a.parentServerId) : a.hostId;
+  return host ? agentDirectory.get(`${host}:${a.parentAgentId}`) ?? null : null;
 });
 /** The chat header's subagent summary, as Paseo's pill words it. */
 const subagentSummary = computed(() => {
@@ -210,11 +228,13 @@ const subagentSummary = computed(() => {
   const total = agents.length + subagents.length;
   if (!total) return null;
   const attention = agents.filter((a) => a.attention).length;
+  const waiting = agents.filter(a => a.state === "waiting").length;
   const working = agents.filter((a) => a.state === "running" && !a.attention).length + subagents.filter((s) => s.status === "running").length;
   const failed = agents.filter((a) => a.state === "failed").length + subagents.filter((s) => s.status === "failed").length;
   const label = attention ? `${attention} need${attention === 1 ? "s" : ""} input`
     : working ? `${working} working`
     : failed ? `${failed} failed`
+    : waiting ? `${waiting} waiting`
     : `${total} subagent${total === 1 ? "" : "s"}`;
   return { total, label, tone: attention ? "attention" : working ? "running" : failed ? "error" : "idle" };
 });
@@ -553,6 +573,7 @@ const composerDock = ref<InstanceType<typeof ComposerDock> | null>(null);
 const newSessionRef = ref<InstanceType<typeof NewSession> | null>(null);
 const commandCenterOpen = ref(false);
 const archivedOpen = ref(false);
+const agentArchive = ref<{ hostId: string; workspaceId: string }>();
 const addProjectOpen = ref(false);
 const importSessionOpen = ref(false);
 const labelingThread = shallowRef<WorkspaceSummary | null>(null);
@@ -690,6 +711,9 @@ const commandActions = computed<CommandAction[]>(() => {
     const a = active.value;
     const t = activeThread.value;
     if (a.workspaceId) {
+      if (hosts.value.find(h => h.id === a.hostId)?.archivedAgentsFilter)
+        list.push({ id: "archived-agents", label: "Archived agents", sub: t?.name || a.project, icon: "archive",
+          run: () => { agentArchive.value = { hostId: a.hostId, workspaceId: a.workspaceId! }; } });
       list.unshift({ id: "new-agent", label: "New agent in workspace", sub: t?.name || a.project, icon: "bot", run: () => startNewAgentInWorkspace() });
     }
     list.push({ id: "rename-agent", label: "Rename current agent session", sub: a.title || a.provider, icon: "edit", run: () => { renamingAgent.value = a; } });
@@ -832,7 +856,7 @@ async function renameAgent(title: string) {
 }
 async function closeAgent(a: AgentSummary) {
   const name = a.title || a.provider || "this session";
-  const running = a.turnActive || a.attention;
+  const running = a.turnActive || a.attention || a.state === "waiting";
   const message = running
     ? "This session is still active. Closing it archives the session and removes its tab; the host keeps its history."
     : "It leaves this workspace’s tabs; the host keeps its history.";
@@ -1115,6 +1139,7 @@ onUnmounted(() => {
         v-model:board="board"
         :store="agentDirectory"
         :workspace-store="directory"
+        :host-by-server="hostByServer"
         :active="active"
         :host-labels="hostLabels"
         :host-filter="hostFilter"
@@ -1322,6 +1347,8 @@ onUnmounted(() => {
     <ThreadMenu
       v-if="menu"
       :thread="menu.thread"
+      :can-reopen="hosts.some(h => h.id === menu?.thread.hostId && h.archivedAgentsFilter)"
+      @archived-agents="t => { agentArchive = { hostId: t.hostId, workspaceId: t.id }; }"
       :agent="menu.fromHeader ? active : null"
       :x="menu.x"
       :y="menu.y"
@@ -1384,10 +1411,12 @@ onUnmounted(() => {
       @restore-archived="restoreArchivedWorkspace"
     />
     <ArchivedWorkspaces
-      v-if="archivedOpen"
+      v-if="archivedOpen || agentArchive"
+      :scope="agentArchive"
+      @reopened="key => { agentArchive = undefined; select(key); }"
       :hosts="hosts"
       :api="api"
-      @close="archivedOpen = false"
+      @close="archivedOpen = false; agentArchive = undefined"
     />
     <AddProjectDialog
       v-if="addProjectOpen"

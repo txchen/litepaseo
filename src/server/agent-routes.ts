@@ -79,6 +79,13 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
         featureValues: z.record(z.string(), z.unknown()).optional(),
         systemPrompt: z.string().max(100000).optional(),
         enableGenUi: z.boolean().optional(),
+        toolPolicy: z.object({
+          preapproved: z.array(z.discriminatedUnion("kind", [
+            z.object({ kind: z.literal("tool"), name: z.string().trim().min(1).max(256) }),
+            z.object({ kind: z.literal("mcp"), server: z.string().trim().min(1).max(256), tool: z.string().trim().min(1).max(256) }),
+          ])).max(100),
+          unmatched: z.enum(["ask", "deny"]),
+        }).strict().optional(),
         prompt: z.string().max(100000).optional(),
         worktreeBranch: z.string().trim().min(1).max(200).optional(),
         worktree: z
@@ -121,6 +128,8 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
       .parse(await c.req.json()) satisfies CreateSessionRequest;
     const hostId = c.req.param("host");
     const { api, driver } = hosts.get(hostId);
+    if (input.toolPolicy && driver.getLastServerInfoMessage?.()?.features?.toolPolicyEvaluation !== true)
+      return c.json({ error: "This host cannot enforce tool policies.", delivery: "not-sent" }, 409);
     let prepared: { images: { data: string; mimeType: string }[]; attachments: unknown[] } = { images: [], attachments: [] };
     if (input.attachmentIds?.length) {
       try {
@@ -150,6 +159,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
             cwd: input.cwd,
             provider: input.provider as never,
             model,
+            ...(input.toolPolicy ? { toolPolicy: input.toolPolicy } : {}),
             ...(effectiveSystemPrompt ? { systemPrompt: effectiveSystemPrompt } : {}),
             ...(input.featureValues ? { featureValues: input.featureValues } : {}),
             ...(input.modeId ? { modeId: input.modeId } : {}),
@@ -164,6 +174,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
             cwd: input.cwd,
             config: {
               provider: `${input.provider}/${model}`,
+              ...(input.toolPolicy ? { toolPolicy: input.toolPolicy } : {}),
               ...(effectiveSystemPrompt ? { systemPrompt: effectiveSystemPrompt } : {}),
               ...(input.featureValues ? { featureValues: input.featureValues } : {}),
               ...(input.modeId ? { modeId: input.modeId } : {}),

@@ -264,6 +264,10 @@ h3 {
   border-radius: 50%;
   background: var(--fg-faint);
 }
+.status-dot.is-waiting {
+  background: transparent;
+  border: 2px solid var(--running);
+}
 .status-dot.is-running {
   background: var(--running);
   box-shadow: 0 0 0 0 var(--running-soft);

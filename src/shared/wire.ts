@@ -14,15 +14,15 @@ export interface Permission {
 
 /**
  * Where an agent stands from the user's side, per Paseo's own `deriveAgentStateBucket`:
- * needs_input (a permission or question), running, failed, unread (a finished turn not yet
+ * needs_input (a permission or question), running, waiting (background work), failed, unread (a finished turn not yet
  * looked at), done. `initializing` counts as running: work in flight, not a finished task.
  */
-export type AgentState = "needs_input" | "running" | "failed" | "unread" | "done";
+export type AgentState = "needs_input" | "running" | "waiting" | "failed" | "unread" | "done";
 /** Task-board lanes. Failed and unread share "review": both want a look. */
 export type Lane = "needs_input" | "running" | "review" | "done";
 export const LANES: Lane[] = ["needs_input", "running", "review", "done"];
 export const laneOf = (state: AgentState): Lane =>
-  state === "failed" || state === "unread" ? "review" : state;
+  state === "failed" || state === "unread" ? "review" : state === "waiting" ? "running" : state;
 
 /** A formatted metric badge reported by the daemon (turn timing, tokens, cache, cost). */
 export interface AgentMetric {
@@ -72,6 +72,9 @@ export interface AgentSummary {
   rewind?: RewindMode[];
   /** The agent that delegated this one through Paseo (same host), when it is a subagent. */
   parentAgentId?: string;
+  parentServerId?: string;
+  delegatedContext?: string;
+  waitingOn?: number;
 }
 
 export type MessageDeliveryMode = "queue" | "steer" | "interrupt";
@@ -114,6 +117,7 @@ export interface WorkspaceSummary {
   directory: string;
   kind: string;
   branch: string | null;
+  pullRequest?: { number?: number; state: string; checksStatus?: string };
   /** Milliseconds; 0 when not pinned. */
   pinnedAt: number;
   activityAt: number;
@@ -146,6 +150,10 @@ export interface HostDiagnostic {
   error?: { code: string; message: string };
 }
 export interface HostState {
+  serverId?: string;
+  toolPolicyEvaluation?: boolean;
+  archivedAgentsFilter?: boolean;
+  daemonPasswordManagement?: boolean;
   version?: string | null;
   id: string;
   label: string;
@@ -280,11 +288,12 @@ export interface ArchivedWorkspaceSummary {
   workspaceId: string | null;
   name: string;
   project: string;
-  cwd: string;
+  cwd?: string;
   branch: string | null;
   archivedAt: string;
   provider: string;
-  status: string;
+  status?: string;
+  resumable?: boolean;
 }
 
 /** An existing git worktree on a host repository. */
@@ -492,6 +501,10 @@ export interface CreateSessionRequest {
   systemPrompt?: string;
   /** Inject LitePaseo's self-contained interactive UI instructions into the new session's system prompt. */
   enableGenUi?: boolean;
+  toolPolicy?: {
+    preapproved: ({ kind: "tool"; name: string } | { kind: "mcp"; server: string; tool: string })[];
+    unmatched: "ask" | "deny";
+  };
   idempotencyKey: string;
   cwd: string;
   provider: string;

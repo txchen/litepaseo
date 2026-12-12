@@ -34,9 +34,9 @@ watch(
   { immediate: true },
 );
 const agentDot = (a: AgentSummary) =>
-  a.attention ? "attention" : a.state === "failed" ? "error" : a.state === "running" ? "running" : a.unread ? "unread" : "idle";
+  a.attention ? "attention" : a.state === "failed" ? "error" : a.state === "waiting" ? "waiting" : a.state === "running" ? "running" : a.unread ? "unread" : "idle";
 const agentStatus = (a: AgentSummary) =>
-  a.attention ? "Needs input" : a.state === "failed" ? "Failed" : a.state === "running" ? "Working" : a.unread ? "Ready to review" : "Idle";
+  a.attention ? "Needs input" : a.state === "failed" ? "Failed" : a.state === "waiting" ? "Waiting" : a.state === "running" ? "Working" : a.unread ? "Ready to review" : "Idle";
 const subagentDot = (s: ProviderSubagent) =>
   s.status === "running" ? "running" : s.status === "failed" ? "error" : "idle";
 const subagentStatus = (s: ProviderSubagent) =>
@@ -76,6 +76,7 @@ const subagentDetail = (s: ProviderSubagent) => {
           <span class="subagent-text">
             <span class="subagent-name">{{ a.title || "Untitled session" }}</span>
             <span class="subagent-sub">{{ agentStatus(a) }} · {{ a.provider }}</span>
+            <span v-if="a.delegatedContext" class="subagent-sub" :title="a.delegatedContext">{{ a.delegatedContext }}</span>
           </span>
           <Icon name="chevron" :size="12" class="subagent-go" />
         </button>

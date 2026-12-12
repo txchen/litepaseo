@@ -15,6 +15,30 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ back: []; settings: [host: HostState] }>();
 
+const editing = ref("");
+const currentPassword = ref("");
+const password = ref("");
+const changeDaemon = ref(false);
+function editPassword(id: string) {
+  currentPassword.value = password.value = "";
+  changeDaemon.value = false;
+  editing.value = id;
+}
+async function savePassword(host: HostState) {
+  const remote = changeDaemon.value;
+  const next = password.value || null;
+  if (remote && !(await confirmAction({
+    title: next ? "Change daemon password?" : "Remove daemon password?",
+    message: `This changes authentication for everyone on ${host.label}. Other clients may be disconnected.`,
+    confirmLabel: next ? "Change password" : "Remove password", danger: true,
+  }))) return;
+  await props.action(async () => {
+    await props.api("/hosts/" + encodeURIComponent(host.id) + "/password", "PUT", {
+      password: next, changeDaemon: remote, currentPassword: remote ? currentPassword.value || undefined : undefined,
+    });
+    editPassword("");
+  });
+}
 const label = ref("");
 const connection = ref("");
 async function addHost() {
@@ -43,7 +67,8 @@ async function removeHost(host: HostState) {
     </header>
     <div class="page-body">
       <div class="card">
-        <div v-for="h in hosts" :key="h.id" class="card-row">
+        <template v-for="h in hosts" :key="h.id">
+        <div class="card-row host-row">
           <span class="status-dot" :class="h.state === 'connected' ? 'is-idle-ok' : 'is-offline'"></span>
           <div class="grow">
             <div class="row-title">{{ h.label }}</div>
@@ -53,9 +78,24 @@ async function removeHost(host: HostState) {
             <div v-if="h.diagnostic?.attempt" class="row-sub">Connection attempt {{ h.diagnostic.attempt }}</div>
             <div v-if="h.diagnostic?.nextRetryAt" class="row-sub">Next retry: {{ new Date(h.diagnostic.nextRetryAt).toLocaleString() }}</div>
           </div>
+          <button class="btn btn-outline" :disabled="busy" @click="editPassword(editing === h.id ? '' : h.id)">Password</button>
           <button class="btn btn-outline" :disabled="h.state !== 'connected'" @click="emit('settings', h)">Settings</button>
           <button class="btn btn-outline" :disabled="busy" @click="removeHost(h)">Remove</button>
         </div>
+        <form v-if="editing === h.id" class="form-card" @submit.prevent="savePassword(h)">
+          <label v-if="h.daemonPasswordManagement && h.state === 'connected'">
+            <input v-model="changeDaemon" type="checkbox" /> Also change the password on the daemon for all clients
+          </label>
+          <label v-if="changeDaemon" class="field">Current daemon password, if set
+            <input v-model="currentPassword" type="password" autocomplete="current-password" />
+          </label>
+          <label class="field">{{ changeDaemon ? "New daemon password" : "Saved password for LitePaseo" }}
+            <input v-model="password" type="password" maxlength="1024" autocomplete="new-password" />
+          </label>
+          <p class="subtle">Leave blank to remove the password. LitePaseo will reconnect to this host.</p>
+          <button class="btn btn-primary" :disabled="busy || (changeDaemon && h.state !== 'connected')">Save and reconnect</button>
+        </form>
+        </template>
         <div v-if="!hosts.length" class="card-row muted-text">No hosts yet.</div>
       </div>
       <h2 class="section-label">Add a host</h2>
@@ -108,3 +148,8 @@ async function removeHost(host: HostState) {
     </div>
   </section>
 </template>
+
+<style scoped>
+.host-row { flex-wrap: wrap; }
+.host-row .grow { min-width: 100px; }
+</style>

@@ -17,6 +17,7 @@ const props = defineProps<{
   /** The open agent, offered first when linking a task. */
   active: AgentSummary | null;
   hostLabels: Map<string, string>;
+  hostByServer?: Map<string, string>;
   hostFilter: string | null;
   query: string;
   api: Api;
@@ -71,6 +72,7 @@ async function archiveAgent(a: AgentSummary) {
         v-if="mode === 'agents'"
         :store="store"
         :workspace-store="workspaceStore"
+        :host-by-server="hostByServer"
         :host-labels="hostLabels"
         :host-filter="hostFilter"
         :query="query"

@@ -1,7 +1,7 @@
 import { messageDeliveryModes } from "./message-delivery.ts";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
-import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
+import { deriveAgentStateBucket, getAgentWaitingOn } from "@getpaseo/protocol/agent-state-bucket";
+import { getParentAgentIdFromLabels, PARENT_SERVER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { AgentState, AgentSummary, EmptyProjectSummary, Permission, RewindMode, WorkspaceSummary } from "../shared/wire.ts";
 import type { VersionedCollection } from "./versioned-collection.ts";
 
@@ -376,7 +376,9 @@ export function summarize(
   activity = time(agent.updatedAt),
 ): AgentSummary {
   const permissions = (agent.pendingPermissions ?? []) as unknown as Permission[];
+  const waitingOn = getAgentWaitingOn(agent);
   const bucket = deriveAgentStateBucket({
+    waitingOn,
     status: agent.status,
     pendingPermissionCount: permissions.length,
     requiresAttention: agent.requiresAttention,
@@ -421,7 +423,8 @@ export function summarize(
       ? { sessionMetrics: (agent as { sessionMetrics: AgentSummary["sessionMetrics"] }).sessionMetrics }
       : {}),
     rewind: rewindModes(agent.capabilities),
-    ...(parentAgentId ? { parentAgentId } : {}),
+    ...(waitingOn ? { waitingOn } : {}),
+    ...(parentAgentId ? { parentAgentId, parentServerId: agent.labels?.[PARENT_SERVER_ID_LABEL]?.trim() || undefined } : {}),
   };
 }
 
@@ -521,7 +524,7 @@ export interface WorkspaceDescriptor {
   internal?: boolean;
   background?: boolean;
   archivingAt?: string | null;
-  status: "needs_input" | "failed" | "running" | "attention" | "done";
+  status: "needs_input" | "failed" | "running" | "waiting" | "attention" | "done";
   statusEnteredAt?: string | null;
   activityAt: string | null;
   createdAt?: string;
@@ -529,6 +532,7 @@ export interface WorkspaceDescriptor {
   labels?: string[];
   diffStat?: { additions: number; deletions: number } | null;
   gitRuntime?: { currentBranch?: string | null } | null;
+  githubRuntime?: { pullRequest?: WorkspaceSummary["pullRequest"] | null } | null;
   project?: { projectKey: string; projectName: string } | null;
   syncSeq?: number;
 }
@@ -538,6 +542,7 @@ export interface WorkspaceDescriptor {
  * workspace's agents; recency follows the same turn-end rule as agents.
  */
 export function summarizeWorkspace(hostId: string, ws: WorkspaceDescriptor, activity: number): WorkspaceSummary {
+  const pr = ws.githubRuntime?.pullRequest;
   const state: AgentState = ws.status === "attention" ? "unread" : ws.status;
   return {
     key: `${hostId}:${ws.id}`,
@@ -554,6 +559,7 @@ export function summarizeWorkspace(hostId: string, ws: WorkspaceDescriptor, acti
     directory: ws.workspaceDirectory ?? ws.projectRootPath,
     kind: ws.workspaceKind,
     branch: ws.gitRuntime?.currentBranch ?? null,
+    ...(pr ? { pullRequest: { number: pr.number, state: pr.state, checksStatus: pr.checksStatus } } : {}),
     pinnedAt: time(ws.pinnedAt),
     activityAt: activity,
     state,
@@ -645,8 +651,9 @@ const AGENT_STATE_PRIORITY: Record<AgentState, number> = {
   needs_input: 0,
   failed: 1,
   running: 2,
-  unread: 3,
-  done: 4,
+  waiting: 3,
+  unread: 4,
+  done: 5,
 };
 
 /**

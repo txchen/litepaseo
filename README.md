@@ -6,7 +6,7 @@
 
 A fast, resource-conscious web console for your existing Paseo daemons—manage coding agents across machines, render sandboxed interactive UIs in chat, switch providers mid-conversation, review Git diffs, and respond from desktop or mobile without keeping your browser busy.
 
-Supports Paseo daemons up to **0.19** · Requires **Node.js 24.11+**
+Supports Paseo daemons up to **0.21.1** · Requires **Node.js 24.11+**
 
 [Install](#install-and-start) · [Interactive UI](#interactive-ui-in-chat) · [Why LitePaseo](#why-litepaseo) · [Highlights](#highlights) · [Full Guide](docs/guide.md)
 

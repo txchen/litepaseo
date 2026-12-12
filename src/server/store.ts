@@ -160,6 +160,9 @@ export class Store {
     this.db.prepare("INSERT INTO hosts VALUES(?,?,?)").run(h.id, label, connection);
     return h;
   }
+  updateHostConnection(id: string, connection: string) {
+    this.db.prepare("UPDATE hosts SET connection=? WHERE id=?").run(connection, id);
+  }
   removeHost(id: string) {
     this.db.prepare("DELETE FROM hosts WHERE id=?").run(id);
   }

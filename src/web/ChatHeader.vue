@@ -52,7 +52,7 @@ const project = computed(() => {
   return cwd.replace(/\/+$/, "").split("/").pop() || cwd;
 });
 const dot = (a: AgentSummary, unread = false) =>
-  "is-" + (a.attention ? "attention" : a.state === "failed" ? "error" : a.state === "running" ? "running" : unread && a.unread ? "unread" : "idle");
+  "is-" + (a.attention ? "attention" : a.state === "failed" ? "error" : a.state === "waiting" ? "waiting" : a.state === "running" ? "running" : unread && a.unread ? "unread" : "idle");
 function showAgent(key: string) {
   emit("selectAgent", key);
   showConversation();
@@ -93,7 +93,8 @@ watch([() => props.selectedKey, activeFile, terminalActive], () => {
     <button class="icon-btn back" aria-label="Back to sessions" @click="emit('back')">
       <Icon name="back" :size="18" />
     </button>
-    <span class="status-dot chat-status" :class="dot(agent)" :title="agent.status"></span>
+    <span class="status-dot chat-status" :class="dot(agent)" :title="agent.state === 'waiting' ? 'Waiting on background work' : agent.status"></span>
+    <span v-if="agent.state === 'waiting'" class="badge">Waiting · {{ agent.waitingOn }}</span>
     <h1 class="chat-title" :title="thread?.name || agent.title || ''">
       <Icon v-if="thread?.pinnedAt" name="pin" :size="12" class="title-pin" />{{ thread?.name || agent.title || "Untitled session" }}
     </h1>

@@ -5,9 +5,10 @@ import Icon from "./Icon.vue";
 import { useMenu } from "./use-menu.ts";
 
 // The thread actions Paseo's sidebar offers: rename, pin, unread/read, archive.
-const props = defineProps<{ thread: WorkspaceSummary; agent?: AgentSummary | null; x: number; y: number }>();
+const props = defineProps<{ thread: WorkspaceSummary; canReopen?: boolean; agent?: AgentSummary | null; x: number; y: number }>();
 const emit = defineEmits<{
   close: [];
+  archivedAgents: [thread: WorkspaceSummary];
   rename: [thread: WorkspaceSummary];
   renameAgent: [agent: AgentSummary];
   pin: [thread: WorkspaceSummary, pinned: boolean];
@@ -37,6 +38,7 @@ const { position } = useMenu(element, { x: props.x, y: props.y }, () => emit("cl
   >
     <div class="menu-title">{{ thread.name }}</div>
     <button role="menuitem" @click="pick(() => emit('rename', thread))"><Icon name="edit" :size="14" />{{ agent ? "Rename workspace…" : "Rename…" }}</button>
+    <button v-if="canReopen" role="menuitem" @click="pick(() => emit('archivedAgents', thread))"><Icon name="archive" :size="14" />Archived agents…</button>
     <button v-if="agent" role="menuitem" @click="pick(() => emit('renameAgent', agent!))"><Icon name="edit" :size="14" />Rename session…</button>
     <button role="menuitem" @click="pick(() => emit('pin', thread, !thread.pinnedAt))">
       <Icon name="pin" :size="14" />{{ thread.pinnedAt ? "Unpin" : "Pin to top" }}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { AgentSummary, WorkspaceSummary } from "../shared/wire.ts";
 import AgentTabsPicker from "./AgentTabsPicker.vue";
 import Icon from "./Icon.vue";
@@ -39,6 +39,7 @@ const emit = defineEmits<{
   /** Closes (archives) one of the thread's agents. */
   closeAgent: [agent: AgentSummary];
   subagents: [];
+  recent: [];
   menu: [event: MouseEvent];
   newAgent: [];
 }>();
@@ -86,6 +87,14 @@ watch([() => props.selectedKey, activeFile, terminalActive], () => {
     else if (itemRect.right > navRect.right) nav.scrollLeft += itemRect.right - navRect.right;
   });
 });
+let hold: ReturnType<typeof setTimeout> | undefined;
+function cancelHold() { clearTimeout(hold); }
+function holdTitle(event: PointerEvent) {
+  if (event.pointerType !== "touch") return;
+  cancelHold();
+  hold = setTimeout(() => emit("recent"), 500);
+}
+onUnmounted(cancelHold);
 </script>
 
 <template>
@@ -95,7 +104,7 @@ watch([() => props.selectedKey, activeFile, terminalActive], () => {
     </button>
     <span class="status-dot chat-status" :class="dot(agent)" :title="agent.state === 'waiting' ? 'Waiting on background work' : agent.status"></span>
     <span v-if="agent.state === 'waiting'" class="badge">Waiting · {{ agent.waitingOn }}</span>
-    <h1 class="chat-title" :title="thread?.name || agent.title || ''">
+    <h1 class="chat-title" @pointerdown="holdTitle" @pointerup="cancelHold" @pointercancel="cancelHold" @pointerleave="cancelHold" @contextmenu.prevent :title="thread?.name || agent.title || ''">
       <Icon v-if="thread?.pinnedAt" name="pin" :size="12" class="title-pin" />{{ thread?.name || agent.title || "Untitled session" }}
     </h1>
     <span

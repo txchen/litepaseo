@@ -665,7 +665,8 @@
   box-shadow: var(--shadow-lg);
   font-size: 12.5px;
   color: var(--fg-muted);
-  pointer-events: none;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
   animation: fade 0.12s ease-out;
 }
 .thread-card p {

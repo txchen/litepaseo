@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import type { AgentSummary, ArchivedWorkspaceSummary, HostState, WorkspaceSummary } from "../shared/wire.ts";
+import { computed, nextTick, ref, shallowRef, watch } from "vue";
+import type { AgentConfigOptions, AgentSummary, ArchivedWorkspaceSummary, HostState, ProviderOption, WorkspaceSummary } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
+import ModelPicker from "./ModelPicker.vue";
+import { agentPath, type Api } from "./use-api.ts";
 import { useDialog } from "./use-dialog.ts";
+import { useMessageSearch } from "./use-message-search.ts";
 
 export interface CommandAction {
   id: string;
@@ -10,256 +13,245 @@ export interface CommandAction {
   sub?: string;
   icon: string;
   shortcut?: string;
-  run: () => void;
+  run?: () => void;
+  children?: CommandAction[];
+  page?: "models" | "prompts" | "files" | "sessions" | "messages";
 }
-
+interface PickerContext {
+  provider: string;
+  current: string | null;
+  hostPath: string;
+  options?: AgentConfigOptions;
+  catalog?: ProviderOption[];
+  pendingProvider?: ProviderOption;
+  select: (provider: ProviderOption, id: string) => void;
+}
 const props = defineProps<{
   workspaces: WorkspaceSummary[];
+  agents: AgentSummary[];
+  recent: AgentSummary[];
+  startRecent: boolean;
   hosts: HostState[];
   activeAgent: AgentSummary | null;
   actions: CommandAction[];
-  api: (path: string, method?: string, body?: unknown) => Promise<any>;
+  picker?: PickerContext;
+  api: Api;
 }>();
 const emit = defineEmits<{
   close: [];
   selectWorkspace: [key: string];
+  selectAgent: [key: string];
+  jump: [key: string, seq: number, epoch: string];
   openFile: [path: string];
   restoreArchived: [hostId: string, workspaceId: string];
+  reopen: [item: ArchivedWorkspaceSummary];
 }>();
 
-type Mode = "workspaces" | "files" | "actions";
-const sheet = ref<HTMLElement | null>(null);
-const inputEl = ref<HTMLInputElement | null>(null);
-useDialog(sheet, () => emit("close"));
-
-const mode = ref<Mode>("workspaces");
-const query = ref("");
-const selectedIndex = ref(0);
-const hostLabels = computed(() => new Map(props.hosts.map((h) => [h.id, h.label])));
-
-// ---- Archived search (loaded once on demand when searching workspaces) -------------------------
-const archived = ref<ArchivedWorkspaceSummary[]>([]);
-const archivedLoaded = ref(false);
-async function loadArchived() {
-  if (archivedLoaded.value) return;
-  archivedLoaded.value = true;
-  const connected = props.hosts.filter((h) => h.state === "connected");
-  const results = await Promise.allSettled(
-    connected.map((h) => props.api(`/hosts/${encodeURIComponent(h.id)}/archived-workspaces`) as Promise<ArchivedWorkspaceSummary[]>),
-  );
-  const merged: ArchivedWorkspaceSummary[] = [];
-  for (const r of results) if (r.status === "fulfilled" && Array.isArray(r.value)) merged.push(...r.value);
-  merged.sort((a, b) => Date.parse(b.archivedAt) - Date.parse(a.archivedAt));
-  archived.value = merged;
-}
-
-// ---- Files search (debounced against current workspace) ----------------------------------------
-const files = ref<string[]>([]);
-const filesLoading = ref(false);
-let fileTimer: ReturnType<typeof setTimeout> | undefined;
-let fileSeq = 0;
-
-async function searchFiles() {
-  const agent = props.activeAgent;
-  if (!agent) {
-    files.value = [];
-    return;
-  }
-  const seq = ++fileSeq;
-  filesLoading.value = true;
-  try {
-    const res = await props.api(
-      `/hosts/${encodeURIComponent(agent.hostId)}/fs/search?cwd=${encodeURIComponent(agent.cwd)}&q=${encodeURIComponent(query.value.trim())}&limit=40`,
-    );
-    if (seq === fileSeq) files.value = Array.isArray(res.files) ? res.files : [];
-  } catch {
-    if (seq === fileSeq) files.value = [];
-  } finally {
-    if (seq === fileSeq) filesLoading.value = false;
-  }
-}
-
-watch([mode, query], ([m, q]) => {
-  selectedIndex.value = 0;
-  if (m === "files") {
-    clearTimeout(fileTimer);
-    fileTimer = setTimeout(() => void searchFiles(), q ? 120 : 0);
-  } else if (m === "workspaces" && q.trim().length >= 2) {
-    void loadArchived();
-  }
-});
-onUnmounted(() => {
-  clearTimeout(fileTimer);
-});
-
-interface ResultRow {
-  key: string;
-  icon: string;
-  title: string;
-  sub: string;
-  badge?: string;
-  shortcut?: string;
-  run: () => void;
-}
-
-const results = computed<ResultRow[]>(() => {
-  const q = query.value.trim().toLowerCase();
-  const tokens = q.split(/\s+/).filter(Boolean);
-  const matches = (text: string) => !tokens.length || tokens.every((t) => text.toLowerCase().includes(t));
-
-  if (mode.value === "workspaces") {
-    const activeRows: ResultRow[] = props.workspaces
-      .filter((w) => matches(`${w.name} ${w.project} ${w.branch ?? ""} ${(w.labels ?? []).join(" ")} ${hostLabels.value.get(w.hostId) ?? ""}`))
-      .slice(0, 30)
-      .map((w) => ({
-        key: "ws:" + w.key,
-        icon: "chat",
-        title: w.name,
-        sub: [w.project, w.branch, props.hosts.length > 1 ? hostLabels.value.get(w.hostId) : ""].filter(Boolean).join(" · "),
-        badge: w.attention ? "needs input" : w.state === "waiting" ? "waiting" : w.state === "running" ? "running" : undefined,
-        run: () => {
-          emit("selectWorkspace", w.key);
-          emit("close");
-        },
-      }));
-    const archivedRows: ResultRow[] = q
-      ? archived.value
-          .filter((a) => a.workspaceId && matches(`${a.name} ${a.project} ${hostLabels.value.get(a.hostId) ?? ""}`))
-          .slice(0, 12)
-          .map((a) => ({
-            key: `arch:${a.hostId}:${a.workspaceId}`,
-            icon: "archive",
-            title: a.name,
-            sub: `${a.project} · archived`,
-            badge: "restore",
-            run: () => {
-              if (a.workspaceId) emit("restoreArchived", a.hostId, a.workspaceId);
-              emit("close");
-            },
-          }))
-      : [];
-    return [...activeRows, ...archivedRows];
-  }
-
-  if (mode.value === "files") {
-    return files.value.map((f) => ({
-      key: "file:" + f,
-      icon: "file",
-      title: f.split("/").pop() || f,
-      sub: f,
-      run: () => {
-        emit("openFile", f);
-        emit("close");
-      },
-    }));
-  }
-
-  return props.actions
-    .filter((a) => matches(`${a.label} ${a.sub ?? ""}`))
-    .map((a) => ({
-      key: "act:" + a.id,
-      icon: a.icon,
-      title: a.label,
-      sub: a.sub ?? "",
-      shortcut: a.shortcut,
-      run: () => {
-        emit("close");
-        a.run();
-      },
-    }));
-});
-
-const TABS: { id: Mode; label: string }[] = [
-  { id: "workspaces", label: "Workspaces" },
-  { id: "files", label: "Files" },
-  { id: "actions", label: "Actions" },
+type Mode = "prompts" | "workspaces" | "sessions" | "messages" | "files" | "actions";
+const sheet = ref<HTMLElement | null>(null), input = ref<HTMLInputElement | null>(null), list = ref<HTMLElement | null>(null);
+const mode = ref<Mode>(props.startRecent ? "sessions" : "workspaces");
+const query = ref(""), index = ref(0);
+const parent = ref<{ id: string; title: string; query: string; index: number; top: number }>();
+const submenu = computed(() => props.actions.find(a => a.id === parent.value?.id));
+const models = computed(() => submenu.value?.page === "models" && props.picker);
+const workspaces = computed(() => new Map(props.workspaces.map(w => [w.key, w])));
+const hostLabels = computed(() => new Map(props.hosts.map(h => [h.id, h.label])));
+const host = (id: string) => hostLabels.value.get(id) ?? id;
+const connected = computed(() => props.hosts.filter(h => h.state === "connected"));
+const tabs: { id: Mode; label: string }[] = [
+  { id: "workspaces", label: "Workspaces" }, { id: "sessions", label: "Sessions" },
+  { id: "messages", label: "Messages" }, { id: "files", label: "Files" }, { id: "actions", label: "Actions" },
 ];
+const hints: Record<Mode, string> = {
+  prompts: "Jump to prompt…", workspaces: "Jump to workspace or archived session…", sessions: "Search sessions across hosts…",
+  messages: "Search message text · Enter to start", files: "Search files in current workspace…", actions: "Run an action…",
+};
+function finish(fn: () => void) { emit("close"); fn(); }
+function goBack() {
+  const saved = parent.value;
+  if (!saved) { emit("close"); return; }
+  parent.value = undefined;
+  mode.value = "actions";
+  query.value = saved.query;
+  index.value = saved.index;
+  void nextTick(() => { input.value?.focus(); if (list.value) list.value.scrollTop = saved.top; });
+}
+useDialog(sheet, goBack, { initialFocus: () => input.value });
+function enter(action: CommandAction) {
+  if (!action.children && !action.page) { if (action.run) finish(action.run); return; }
+  parent.value = { id: action.id, title: action.label, query: query.value, index: index.value, top: list.value?.scrollTop ?? 0 };
+  query.value = "";
+  if (action.page && action.page !== "models") mode.value = action.page;
+  resetIndex();
+  if (!models.value) input.value?.focus();
+}
+function resetIndex() { index.value = 0; if (list.value) list.value.scrollTop = 0; }
+watch([mode, query], resetIndex, { flush: "sync" });
+function tab(id: Mode) { mode.value = id; input.value?.focus(); }
 
+const promptIndex = shallowRef<import("../shared/wire.ts").PromptIndex>();
+watch([mode, () => props.activeAgent?.key], async ([page], _, cleanup) => {
+  promptIndex.value = undefined;
+  const a = props.activeAgent;
+  if (!a || page !== "prompts") return;
+  let live = true;
+  cleanup(() => { live = false; });
+  try {
+    const index = await props.api(agentPath(a) + "/timeline/prompts");
+    if (live) promptIndex.value = index;
+  } catch { if (live) failures.value++; }
+});
+const files = shallowRef<string[]>([]), archived = shallowRef<ArchivedWorkspaceSummary[]>([]);
+const loading = ref(false), failures = ref(0);
+// Ignore late responses, including ones that arrive during the next debounce window.
+watch([mode, query, () => props.activeAgent?.key], ([page, raw], _, cleanup) => {
+  files.value = []; archived.value = []; failures.value = 0; loading.value = false;
+  const q = raw.trim(), a = props.activeAgent;
+  const sessions = page === "sessions";
+  if (page === "files" ? !a : ((!sessions && page !== "workspaces") || q.length < 2 || q.length > 200)) return;
+  let live = true;
+  loading.value = true;
+  const timer = setTimeout(async () => {
+    if (page === "files" && a) {
+      try {
+        const data = await props.api(`/hosts/${encodeURIComponent(a.hostId)}/fs/search?cwd=${encodeURIComponent(a.cwd)}&q=${encodeURIComponent(q)}&limit=40`);
+        if (live) files.value = data.files ?? [];
+      } catch { if (live) failures.value++; }
+    } else {
+      const path = sessions ? "archived-agents" : "archived-workspaces";
+      const hosts = connected.value.filter(h => !sessions || h.archivedAgentsFilter);
+      const responses = await Promise.allSettled(hosts.map(h => props.api(`/hosts/${encodeURIComponent(h.id)}/${path}?q=${encodeURIComponent(q)}`)));
+      if (!live) return;
+      const items: ArchivedWorkspaceSummary[] = [];
+      for (const r of responses) {
+        if (r.status === "fulfilled" && Array.isArray(r.value)) items.push(...r.value);
+        else failures.value++;
+      }
+      archived.value = items.sort((a, b) => Date.parse(b.archivedAt) - Date.parse(a.archivedAt));
+    }
+    if (live) loading.value = false;
+  }, page === "files" ? 120 : 250);
+  cleanup(() => { live = false; clearTimeout(timer); });
+});
+const messages = useMessageSearch(() => mode.value === "messages" ? query.value.trim() : "", () => props.agents, () => connected.value, props.api);
+interface Row { key: string; icon: string; title: string; sub: string; badge?: string; shortcut?: string; run: () => void }
+const context = (a: AgentSummary) => {
+  const w = workspaces.value.get(`${a.hostId}:${a.workspaceId}`);
+  return [host(a.hostId), a.project, w?.name, w?.branch, a.provider].filter(Boolean).join(" · ");
+};
+const results = computed<Row[]>(() => {
+  const tokens = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (text: string) => tokens.every(t => text.toLowerCase().includes(t));
+  if (mode.value === "prompts") {
+    const a = props.activeAgent, data = promptIndex.value;
+    if (!a || !data) return [];
+    return data.prompts.filter(p => matches(p.preview)).slice(-100).reverse().map(p => ({
+      key: "prompt:" + p.seq, icon: "chat", title: p.preview || "Prompt", badge: "#" + p.seq, sub: a.title ?? a.project,
+      run: () => finish(() => emit("jump", a.key, p.seq, data.epoch)),
+    }));
+  }
+  if (mode.value === "messages") {
+    const rows: Row[] = messages.matches.value.map(({ agent: a, seq, epoch, role }) => ({
+      key: `hit:${a.key}:${seq}`, title: a.title || a.project, sub: context(a), icon: "chat",
+      badge: `${role === "assistant" ? "reply" : "you"} #${seq}`, run: () => finish(() => emit("jump", a.key, seq, epoch)),
+    }));
+    if (tokens.length && !messages.busy.value && messages.more.value) rows.push({
+      key: "search", icon: "search", title: messages.scanned.value ? "Search next sessions" : "Search connected hosts",
+      sub: "Up to 12 sessions per batch · first match in each", run: () => void messages.search(),
+    });
+    return rows;
+  }
+  if (mode.value === "files") return files.value.map(f => ({
+    key: "file:" + f, icon: "file", title: f.split("/").pop() || f, sub: f, run: () => finish(() => emit("openFile", f)),
+  }));
+  if (mode.value === "actions") {
+    const items = submenu.value?.children ?? props.actions;
+    return items.filter(a => matches(`${a.label} ${a.sub ?? ""}`)).map(a => ({
+      key: "act:" + a.id, title: a.label, sub: a.sub ?? "", icon: a.icon, shortcut: a.shortcut,
+      badge: a.children || a.page ? "›" : undefined, run: () => enter(a),
+    }));
+  }
+  const sessions = mode.value === "sessions";
+  const rows: Row[] = [];
+  if (sessions) {
+    const recent = new Set(props.recent.map(a => a.key));
+    for (const a of [...props.recent, ...props.agents.filter(a => !recent.has(a.key))]) {
+      const sub = context(a);
+      if (!matches(`${a.title ?? ""} ${sub} ${a.cwd}`)) continue;
+      rows.push({ key: a.key, title: a.title || a.project, sub, icon: recent.has(a.key) ? "clock" : "chat",
+        badge: a.state.replace("_", " "), run: () => finish(() => emit("selectAgent", a.key)) });
+      if (rows.length === 60) break;
+    }
+  } else {
+    for (const w of props.workspaces) {
+      if (!matches(`${w.name} ${w.project} ${w.branch ?? ""} ${(w.labels ?? []).join(" ")} ${host(w.hostId)} ${w.directory}`)) continue;
+      rows.push({ key: w.key, title: w.name, icon: "chat", sub: [w.project, w.branch, host(w.hostId)].filter(Boolean).join(" · "),
+        badge: w.state === "done" ? undefined : w.state.replace("_", " "), run: () => finish(() => emit("selectWorkspace", w.key)) });
+      if (rows.length === 60) break;
+    }
+  }
+  for (const a of archived.value) {
+    if (!a.workspaceId) continue;
+    const workspaceId = a.workspaceId;
+    const reopen = sessions && workspaces.value.has(`${a.hostId}:${workspaceId}`);
+    if (reopen && !a.resumable) continue;
+    rows.push({ key: `arch:${a.hostId}:${a.id}`, title: a.name, icon: "archive",
+      sub: [host(a.hostId), a.project, a.branch, "archived"].filter(Boolean).join(" · "), badge: reopen ? "reopen" : "restore workspace",
+      run: () => finish(() => reopen ? emit("reopen", a) : emit("restoreArchived", a.hostId, workspaceId)) });
+  }
+  return rows;
+});
+watch(() => results.value.length, count => { if (index.value >= count) index.value = Math.max(0, count - 1); });
 function onKey(event: KeyboardEvent) {
-  if (event.key === "Tab") {
+  if (models.value || event.isComposing || event.defaultPrevented) return;
+  if (event.key === "Backspace" && !query.value && parent.value) { event.preventDefault(); goBack(); return; }
+  if (event.key === "Tab" && !parent.value) {
     event.preventDefault();
-    const idx = TABS.findIndex((t) => t.id === mode.value);
-    const next = TABS[(idx + (event.shiftKey ? TABS.length - 1 : 1)) % TABS.length]!;
-    mode.value = next.id;
-    return;
-  }
-  if (event.key === "ArrowDown" && results.value.length) {
+    const enabled = tabs.filter(t => t.id !== "files" || props.activeAgent);
+    const i = enabled.findIndex(t => t.id === mode.value);
+    tab(enabled[(i + (event.shiftKey ? -1 : 1) + enabled.length) % enabled.length]!.id);
+  } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && results.value.length) {
     event.preventDefault();
-    selectedIndex.value = (selectedIndex.value + 1) % results.value.length;
-    return;
-  }
-  if (event.key === "ArrowUp" && results.value.length) {
-    event.preventDefault();
-    selectedIndex.value = (selectedIndex.value - 1 + results.value.length) % results.value.length;
-    return;
-  }
-  if (event.key === "Enter" && results.value[selectedIndex.value]) {
-    event.preventDefault();
-    results.value[selectedIndex.value]!.run();
+    index.value = (index.value + (event.key === "ArrowDown" ? 1 : -1) + results.value.length) % results.value.length;
+    void nextTick(() => list.value?.querySelector(".active")?.scrollIntoView({ block: "nearest" }));
+  } else if (event.key === "Enter" && event.target === input.value) {
+    event.preventDefault(); results.value[index.value]?.run();
   }
 }
-
-onMounted(() => {
-  void nextTick(() => inputEl.value?.focus());
-});
 </script>
-
 <template>
   <div class="overlay cc-overlay" @mousedown.self="emit('close')">
     <section ref="sheet" class="sheet cc-sheet" role="dialog" aria-modal="true" aria-label="Command center" tabindex="-1" @keydown="onKey">
-      <div class="cc-input-row">
-        <Icon name="search" :size="16" class="cc-search-icon" />
-        <input
-          ref="inputEl"
-          v-model="query"
-          type="search"
-          class="cc-input"
-          :placeholder="mode === 'workspaces' ? 'Jump to workspace or archived session…' : mode === 'files' ? 'Search files in current workspace…' : 'Run an action…'"
-          aria-label="Command center search"
-        />
-        <kbd class="cc-kbd">Esc</kbd>
-      </div>
-      <div class="cc-tabs" role="tablist">
-        <button
-          v-for="tab in TABS"
-          :key="tab.id"
-          type="button"
-          role="tab"
-          class="cc-tab"
-          :class="{ chosen: mode === tab.id }"
-          :aria-selected="mode === tab.id"
-          :disabled="tab.id === 'files' && !activeAgent"
-          @click="mode = tab.id; inputEl?.focus()"
-        >
-          {{ tab.label }}
-        </button>
-        <span class="cc-hint">Tab to switch</span>
-      </div>
-      <div class="cc-list" role="listbox">
-        <p v-if="mode === 'files' && filesLoading && !results.length" class="cc-empty"><span class="spinner spinner-sm"></span> Searching files…</p>
-        <p v-else-if="!results.length" class="cc-empty">
-          {{ mode === "files" && !activeAgent ? "Open a conversation to search its files." : "No matches." }}
-        </p>
-        <button
-          v-for="(item, i) in results"
-          :key="item.key"
-          type="button"
-          role="option"
-          class="cc-item"
-          :class="{ active: i === selectedIndex }"
-          :aria-selected="i === selectedIndex"
-          @click="item.run()"
-          @pointerenter="selectedIndex = i"
-        >
-          <Icon :name="item.icon" :size="15" class="cc-item-icon" />
-          <span class="cc-item-body">
-            <span class="cc-item-title">{{ item.title }}</span>
-            <span v-if="item.sub" class="cc-item-sub">{{ item.sub }}</span>
-          </span>
-          <span v-if="item.badge" class="cc-badge">{{ item.badge }}</span>
-          <kbd v-if="item.shortcut" class="cc-kbd">{{ item.shortcut }}</kbd>
-        </button>
-      </div>
+      <ModelPicker v-if="models" embedded :provider="models.provider" :pending-provider="models.pendingProvider" :current="models.current"
+        :options="models.options" :catalog="models.catalog" :host-path="models.hostPath" :api="api" @close="goBack"
+        @select="(provider, id) => { if (models) models.select(provider, id); emit('close'); }" />
+      <template v-else>
+        <div class="cc-input-row">
+          <button v-if="parent" class="icon-btn" aria-label="Back to actions" @click="goBack"><Icon name="back" :size="16" /></button>
+          <Icon v-else name="search" :size="16" class="cc-search-icon" />
+          <input ref="input" v-model="query" type="search" class="cc-input" maxlength="200" :placeholder="parent?.title ?? hints[mode]" aria-label="Command center search" />
+          <kbd class="cc-kbd">Esc</kbd>
+        </div>
+        <div v-if="!parent" class="cc-tabs" role="tablist">
+          <button v-for="t in tabs" :key="t.id" type="button" role="tab" class="cc-tab" :class="{ chosen: mode === t.id }"
+            :aria-selected="mode === t.id" :disabled="t.id === 'files' && !activeAgent" @click="tab(t.id)">{{ t.label }}</button>
+        </div>
+        <small v-if="mode === 'messages'" class="cc-status" role="status">{{ messages.status.value }}</small>
+        <small v-if="failures" class="cc-status" role="status">Some results could not be loaded.</small>
+        <div ref="list" class="cc-list" role="listbox">
+          <p v-if="!results.length && mode !== 'messages'" class="cc-empty">{{ loading || (mode === 'prompts' && !promptIndex && !failures) ? 'Searching…' : 'No matches.' }}</p>
+          <button v-for="(item, i) in results" :key="item.key" type="button" role="option" class="cc-item" :class="{ active: i === index }"
+            :aria-selected="i === index" @click="item.run()" @pointermove="index = i">
+            <Icon :name="item.icon" :size="15" class="cc-item-icon" />
+            <span class="cc-item-body"><span class="cc-item-title">{{ item.title }}</span><span v-if="item.sub" class="cc-item-sub">{{ item.sub }}</span></span>
+            <span v-if="item.badge" class="cc-badge">{{ item.badge }}</span><kbd v-if="item.shortcut" class="cc-kbd">{{ item.shortcut }}</kbd>
+          </button>
+        </div>
+      </template>
     </section>
   </div>
 </template>
+<style scoped>
+.cc-tabs { overflow-x: auto; flex-shrink: 0; }
+.cc-status { padding: 8px 14px; color: var(--fg-muted); }
+</style>

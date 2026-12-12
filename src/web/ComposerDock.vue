@@ -329,6 +329,8 @@ function onKey(event: KeyboardEvent) {
 
 defineExpose({
   focusModel: () => agentControls.value?.focusModel(),
+  pickerContext: () => agentControls.value?.pickerContext(),
+  thinkingChoices: () => agentControls.value?.thinkingChoices() ?? [],
   cycleThinking: () => agentControls.value?.cycleThinking(),
 });
 </script>

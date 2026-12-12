@@ -360,6 +360,12 @@ try {
     return route.fulfill({json: pinnedProjects});
   });
   await page.getByRole('button', {name: 'View options', exact: true}).click();
+  await page.getByRole("radio", { name: "Status", exact: true }).click();
+  await expect(page.locator(".group-row", { hasText: "Needs you" })).toBeVisible();
+  await expect(page.locator(".group-row", { hasText: "Unread" })).toBeVisible();
+  await page.getByLabel("Hide done").check();
+  await page.getByLabel("Hide done").uncheck();
+  await page.getByRole("radio", { name: "By project" }).click();
   // The sidebar count and the host chips count the same thing: workspaces.
   const listCount = () => page.locator('.side-section .list-summary').textContent();
   const hostChips = page.getByRole('radiogroup', {name: 'Filter by host'});
@@ -822,6 +828,47 @@ try {
   assert.ok(timelineOpens.filter((h) => h === "alpha").length > alphaOpens, "back in view, it reconnects");
   assert.equal(await page.locator(".timeline [data-seq-start=\"1\"]").getAttribute("data-cached-mark"), "kept", "an unchanged reset keeps the rendered rows");
   assert.equal(latestOpens.length, alphaLatest, "a cached conversation is not fetched again");
+
+  // Visits are independent of host activity. Alt release commits, Escape cancels.
+  await page.keyboard.down("Alt");
+  await page.keyboard.press("Backquote");
+  await expect(page.getByRole("listbox", { name: "Recent sessions" }).getByRole("option", { selected: true })).toContainText("beta conversation");
+  await page.keyboard.press("Escape");
+  await page.keyboard.up("Alt");
+  await expect(page.getByText("Hello from alpha")).toBeVisible();
+  await page.keyboard.press("Alt+Backquote");
+  await page.getByText("Hello from beta").waitFor();
+  await page.keyboard.press("Alt+Backquote");
+  await page.getByText("Hello from alpha").waitFor();
+  await page.route("**/agents/*/result-preview", route => route.fulfill({ json: { reply: "Finished preview text" } }));
+  await page.locator("button.session", { hasText: "alpha conversation" }).hover();
+  await expect(page.getByRole("group", { name: "Session preview" })).toContainText("Finished preview text");
+  await page.mouse.move(1, 1);
+  await page.route("**/archived-agents?q=*", route => route.fulfill({ json: [{
+    hostId: "alpha", workspaceId: "w-alpha", id: "archived", name: "Archived research", project: "litepaseo", resumable: true,
+  }] }));
+  await page.keyboard.press("Control+k");
+  const center = page.getByRole("dialog", { name: "Command center" });
+  const commandInput = center.getByLabel("Command center search");
+  await center.getByRole("tab", { name: "Sessions" }).click();
+  await commandInput.fill("beta conversation");
+  await expect(center.getByRole("option", { name: /beta conversation/ }).first()).toBeVisible();
+  await commandInput.fill("research");
+  await expect(center.getByRole("option", { name: /Archived research/ })).toContainText("reopen");
+  await center.getByRole("tab", { name: "Actions" }).click();
+  await commandInput.fill("theme");
+  await commandInput.press("Enter");
+  await expect(center.getByRole("option", { name: "Dark" })).toBeVisible();
+  await commandInput.press("Backspace");
+  await expect(commandInput).toHaveValue("theme");
+  await commandInput.fill("Switch model");
+  await commandInput.press("Enter");
+  await expect(center.getByLabel("Search models")).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(commandInput).toHaveValue("Switch model");
+  await page.keyboard.press("Escape");
+  await expect(center).toBeHidden();
 
   // Host settings: devices are loaded on demand, never on settings mount.
   let deviceReads = 0;

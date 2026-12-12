@@ -39,7 +39,9 @@ import { loadMarkstream } from "./markstream-loader.ts";
 import { version as WEB_VERSION } from "../../package.json";
 import SchedulesPage from "./SchedulesPage.vue";
 import { TIMELINE_CONTEXT, parseFileLink, type FileLink, type TimelineContext } from "./timeline-display.ts";
-import { cycleTheme } from "./theme.ts";
+import { applyTheme, theme } from "./theme.ts";
+import { useSessionNavigation } from "./session-navigation.ts";
+import { clearPreviews } from "./ResultPreview.vue";
 import type { CommandAction } from "./CommandCenter.vue";
 // These load on first use: the board, host settings, the file viewer and xterm.js stay out of the first page.
 const KanbanPage = defineAsyncComponent(() => import("./KanbanPage.vue"));
@@ -101,8 +103,9 @@ const hosts = shallowRef<HostState[]>([]),
   }),
   /** The thread shown; the agent shown is `selectedKey`, one of the thread's agents. */
   selectedThread = ref<string | null>(null),
-  listMode = ref<"projects" | "recent">(
-    safeGetItem("litepaseo-list-mode") === "recent" ? "recent" : "projects",
+  hideDone = ref(safeGetItem("litepaseo-hide-done") === "true"),
+  listMode = ref<"projects" | "recent" | "status">(
+    safeGetItem("litepaseo-list-mode") === "status" ? "status" : safeGetItem("litepaseo-list-mode") === "recent" ? "recent" : "projects",
   ),
   directoryState = ref<StreamState>("closed"),
   selectedKey = ref<string | null>(null),
@@ -380,6 +383,10 @@ let directoryStream: { close(): void } | null = null,
 function signOut(reason: "user" | "ended") {
   authenticated.value = false;
   composer.signedOut(reason);
+  commandCenterOpen.value = false;
+  navigation.clear();
+  clearPreviews();
+  pendingJump.value = null;
   if (reason === "user") {
     // Nothing from the signed-out account stays in memory for the next person at this computer.
     tabs.clear();
@@ -482,7 +489,8 @@ const labelFilter = ref<string | null>(null);
 function applyDirectoryFilter() {
   const needle = query.value.trim().toLowerCase();
   const lbl = labelFilter.value;
-  if (!needle && !lbl) {
+  const hide = hideDone.value;
+  if (!needle && !lbl && !hide) {
     directory.setFilter(null);
     agentDirectory.setFilter(null);
     return;
@@ -490,6 +498,7 @@ function applyDirectoryFilter() {
   const labels = hostLabels.value;
   directory.setFilter(
     (w) => {
+      if (hide && w.state === "done") return false;
       if (lbl && !(w.labels ?? []).includes(lbl)) return false;
       if (!needle) return true;
       return `${w.name}\n${w.project}\n${w.branch ?? ""}\n${w.directory}\n${(w.labels ?? []).join(" ")}\n${labels.get(w.hostId) ?? ""}`
@@ -501,6 +510,7 @@ function applyDirectoryFilter() {
       `${p.name}\n${p.rootPath}\n${labels.get(p.hostId) ?? ""}`
         .toLowerCase()
         .includes(needle),
+    hide && !needle && !lbl,
   );
   agentDirectory.setFilter(
     needle
@@ -516,6 +526,7 @@ watch(query, () => {
   searchTimer = setTimeout(applyDirectoryFilter, 120);
 });
 watch(labelFilter, () => applyDirectoryFilter());
+watch(hideDone, hide => { safeSetItem("litepaseo-hide-done", String(hide)); applyDirectoryFilter(); }, { immediate: true });
 
 /** Opens an agent (board, notification, a new session) and the thread it belongs to. */
 function select(key: string) {
@@ -571,7 +582,14 @@ function openTab(next: Tab) {
 const sidebar = ref<InstanceType<typeof Sidebar> | null>(null);
 const composerDock = ref<InstanceType<typeof ComposerDock> | null>(null);
 const newSessionRef = ref<InstanceType<typeof NewSession> | null>(null);
-const commandCenterOpen = ref(false);
+const commandCenterOpen = ref(false), startRecent = ref(false);
+watch(commandCenterOpen, open => { if (!open) startRecent.value = false; });
+const commandControls = computed(() => newSession.value ? newSessionRef.value : composerDock.value);
+const commandPicker = computed(() => commandControls.value?.pickerContext());
+function previewAgent(key: string) {
+  agentDirectory.version.value;
+  return agentDirectory.indexed(key, 1)[0];
+}
 const archivedOpen = ref(false);
 const agentArchive = ref<{ hostId: string; workspaceId: string }>();
 const addProjectOpen = ref(false);
@@ -677,7 +695,11 @@ async function rewindLatestFromCommandCenter() {
 
 const allWorkspaces = computed(() => {
   directory.version.value;
-  return directory.range(0, directory.size);
+  return [...directory.items()].sort(comparePinnedFirst);
+});
+const allAgents = computed(() => {
+  agentDirectory.version.value;
+  return [...agentDirectory.items()].sort((a, b) => b.activityAt - a.activityAt);
 });
 
 const commandActions = computed<CommandAction[]>(() => {
@@ -690,11 +712,19 @@ const commandActions = computed<CommandAction[]>(() => {
     { id: "schedules", label: "Open Schedules", icon: "clock", run: () => openTab("schedules") },
     { id: "hosts", label: "Manage Hosts", icon: "server", run: () => openTab("hosts") },
     { id: "settings", label: "Open Settings", icon: "gear", run: () => openTab("settings") },
-    { id: "theme", label: "Cycle theme (System / Light / Dark)", icon: "sun", run: () => cycleTheme() },
+    { id: "sessions", label: "Recent and archived sessions", icon: "clock", page: "sessions", shortcut: "Alt+`" },
+    { id: "messages", label: "Search messages across hosts", icon: "search", page: "messages" },
+    { id: "theme", label: "Change theme", icon: "sun", sub: theme.value, children: (["system", "light", "dark"] as const).map(choice => ({
+      id: choice, label: choice[0]!.toUpperCase() + choice.slice(1), icon: theme.value === choice ? "check" : "sun", run: () => applyTheme(choice),
+    })) },
+    { id: "host-filter", label: "Filter sidebar by host", icon: "server", children: [{ id: "", label: "All hosts" }, ...hosts.value].map(h => ({
+      id: h.id, label: h.label, icon: (hostFilter.value ?? "") === h.id ? "check" : "server", run: () => { hostFilter.value = h.id || null; },
+    })) },
   ];
+  const profiles: CommandAction[] = [];
   for (const p of commandProfiles.value) {
     const summary = [p.provider, p.model, p.modeId].filter(Boolean).join(" · ");
-    list.push({
+    profiles.push({
       id: "profile:" + p.id,
       label: `Profile › ${p.name}`,
       sub: summary || p.provider,
@@ -702,12 +732,8 @@ const commandActions = computed<CommandAction[]>(() => {
       run: () => void applyCommandProfile(p),
     });
   }
-  if (newSession.value) {
-    list.unshift(
-      { id: "draft-model", label: "Switch model", sub: "Draft session", icon: "sparkle", shortcut: "⌘/", run: () => newSessionRef.value?.focusModel() },
-      { id: "draft-thinking", label: "Cycle thinking level", sub: "Draft session", icon: "brain", shortcut: "⌘⇧/", run: () => newSessionRef.value?.cycleThinking() },
-    );
-  } else if (active.value) {
+  if (profiles.length) list.push({ id: "profiles", label: "Apply profile", icon: "sliders", children: profiles });
+  if (!newSession.value && active.value) {
     const a = active.value;
     const t = activeThread.value;
     if (a.workspaceId) {
@@ -724,8 +750,8 @@ const commandActions = computed<CommandAction[]>(() => {
       list.unshift({ id: "rewind-latest", label: "Rewind latest turn", sub: a.title || a.provider, icon: "undo", run: () => void rewindLatestFromCommandCenter() });
     }
     list.unshift(
-      { id: "model", label: "Switch model", sub: footerModel.value || a.provider, icon: "sparkle", shortcut: "⌘/", run: () => composerDock.value?.focusModel() },
-      { id: "thinking", label: "Cycle thinking level", sub: a.thinking || "Default", icon: "brain", shortcut: "⌘⇧/", run: () => composerDock.value?.cycleThinking() },
+      { id: "prompts", label: "Jump to prompt", icon: "chat", page: "prompts" },
+      { id: "file-search", label: "Open file", icon: "file", page: "files" },
       { id: "panel-files", label: "Toggle Files panel", icon: "folder", run: () => togglePanel("files") },
       { id: "panel-changes", label: "Toggle Changes panel", icon: "file", run: () => togglePanel("changes") },
       { id: "panel-search", label: "Search conversation", icon: "search", run: () => togglePanel("search") },
@@ -740,6 +766,10 @@ const commandActions = computed<CommandAction[]>(() => {
       );
     }
   }
+  const choices = commandControls.value?.thinkingChoices() ?? [];
+  if (choices.length) list.unshift({ id: "thinking", label: "Change thinking level", icon: "brain",
+    children: choices.map(t => ({ id: t.id, label: t.label, icon: "brain", run: t.run })) });
+  if (commandPicker.value) list.unshift({ id: "model", label: "Switch model", sub: commandPicker.value.current ?? "", icon: "sparkle", shortcut: "⌘/", page: "models" });
   return list;
 });
 
@@ -935,6 +965,42 @@ const viewingConversation = computed(
     !terminalActive.value,
 );
 
+function openSession(key: string) {
+  if (!agentDirectory.get(key)) { error.value = "Session is no longer available."; return; }
+  select(key);
+  showConversation();
+}
+const navigation = useSessionNavigation(agentDirectory, () =>
+  viewingConversation.value && !newSession.value ? active.value?.key ?? null : null, openSession);
+const pendingJump = shallowRef<{ key: string; seq: number; epoch: string } | null>(null);
+async function openMatch(key: string, seq: number, epoch: string) {
+  if (!agentDirectory.get(key)) { error.value = "Session is no longer available."; return; }
+  pendingJump.value = { key, seq, epoch };
+  openSession(key);
+  await nextTick();
+  void finishJump();
+}
+async function finishJump() {
+  const jump = pendingJump.value;
+  if (!jump || jump.key !== active.value?.key || readyKey.value !== jump.key || !conversation.value?.epoch()) return;
+  pendingJump.value = null;
+  await jumpSearch(jump.seq, jump.epoch);
+}
+function ready(key: string) {
+  if (key !== active.value?.key) return;
+  readyKey.value = key;
+  void nextTick(finishJump);
+}
+watch(selectedKey, key => { if (key !== pendingJump.value?.key) pendingJump.value = null; });
+async function reopenArchived(item: import("../shared/wire.ts").ArchivedWorkspaceSummary) {
+  if (!item.workspaceId) return;
+  const base = `/hosts/${encodeURIComponent(item.hostId)}/workspaces/${encodeURIComponent(item.workspaceId)}`;
+  await action(async () => {
+    const result = await api(`${base}/archived-agents/${encodeURIComponent(item.id)}/restore`, "POST", {}, 120_000);
+    select(result.key);
+  });
+}
+
 // The sidebar's thread and project menus.
 const {
   menu, renaming, openMenu, openHeaderMenu, renameThread, pinThread, markThreadUnread, markThreadRead, archiveThread, archiveThreads,
@@ -1054,6 +1120,8 @@ onUnmounted(() => {
       ref="sidebar"
       v-model:query="query"
       v-model:list-mode="listMode"
+      v-model:hide-done="hideDone"
+      :preview-agent="previewAgent"
       v-model:host-filter="hostFilter"
       v-model:label-filter="labelFilter"
       :instance-name="instanceName"
@@ -1068,6 +1136,7 @@ onUnmounted(() => {
       :directory-state="directoryState"
       :tab="tab"
       @select="selectThread"
+      @read="markThreadRead"
       @new="startNew"
       @menu="openMenu"
       @project-menu="openProjectMenu"
@@ -1168,6 +1237,7 @@ onUnmounted(() => {
           @back="closeDetail"
           @select="select"
           @select-agent="(key) => (selectedKey = key)"
+          @recent="startRecent = true; commandCenterOpen = true"
           @rename-agent="(a) => (renamingAgent = a)"
           @agent-menu="openAgentTabMenu"
           @close-agent="closeAgent"
@@ -1219,7 +1289,7 @@ onUnmounted(() => {
             @error="(message) => (error = message)"
             @subagents="(key, list) => key === active?.key && (providerSubagents = list)"
             @background-work="(key, list) => key === active?.key && (backgroundWork = list)"
-            @ready="(key) => key === active?.key && (readyKey = key)"
+            @ready="ready"
             @timeline-click="onTimelineClick"
             @unauthorized="signOut('ended')"
             @suggestion="offerSuggestion"
@@ -1347,6 +1417,7 @@ onUnmounted(() => {
     <ThreadMenu
       v-if="menu"
       :thread="menu.thread"
+      :preview-agent="isCompact ? previewAgent(menu.thread.key) : undefined"
       :can-reopen="hosts.some(h => h.id === menu?.thread.hostId && h.archivedAgentsFilter)"
       @archived-agents="t => { agentArchive = { hostId: t.hostId, workspaceId: t.id }; }"
       :agent="menu.fromHeader ? active : null"
@@ -1398,9 +1469,26 @@ onUnmounted(() => {
     <ImagePreview v-if="lightbox" v-model:index="lightbox.index" :images="lightbox.images" @close="lightbox = null" />
     <RenameThread v-if="renaming" :thread="renaming" :busy="busy" @close="renaming = null" @save="renameThread" />
     <RenameAgent v-if="renamingAgent" :agent="renamingAgent" :busy="busy" @close="renamingAgent = null" @save="renameAgent" />
+    <div v-if="navigation.choices.value.length" class="overlay cc-overlay" @mousedown.self="navigation.cancel()">
+      <section class="sheet cc-sheet" style="overflow-y: auto" role="listbox" aria-label="Recent sessions">
+        <div v-for="a in navigation.choices.value" :key="a.key" role="option" class="cc-item"
+          :class="{ active: navigation.selected.value === a.key }" :aria-selected="navigation.selected.value === a.key">
+          <span class="cc-item-body"><span class="cc-item-title">{{ a.title || a.project }}</span>
+          <span class="cc-item-sub">{{ hostLabels.get(a.hostId) }} · {{ a.project }} · {{ a.provider }}</span></span>
+          <span class="cc-badge">{{ a.state.replace('_', ' ') }}</span>
+        </div>
+      </section>
+    </div>
     <CommandCenter
       v-if="commandCenterOpen"
       :workspaces="allWorkspaces"
+      :agents="allAgents"
+      :recent="navigation.recent.value"
+      :start-recent="startRecent"
+      :picker="commandPicker"
+      @select-agent="openSession"
+      @jump="openMatch"
+      @reopen="reopenArchived"
       :hosts="hosts"
       :active-agent="active"
       :actions="commandActions"

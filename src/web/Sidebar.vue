@@ -19,6 +19,7 @@ const props = defineProps<{
   instanceName: string;
   hosts: HostState[];
   store: DirectoryStore<WorkspaceSummary>;
+  previewAgent: (workspace: string) => import("../shared/wire.ts").AgentSummary | undefined;
   hostLabels: Map<string, string>;
   hostStates: Map<string, string>;
   queues: Record<string, { count: number; paused: boolean }>;
@@ -29,11 +30,13 @@ const props = defineProps<{
   tab: Tab;
 }>();
 const query = defineModel<string>("query", { required: true });
-const listMode = defineModel<"projects" | "recent">("listMode", { required: true });
+const hideDone = defineModel<boolean>("hideDone", { required: true });
+const listMode = defineModel<"projects" | "recent" | "status">("listMode", { required: true });
 const hostFilter = defineModel<string | null>("hostFilter", { required: true });
 const labelFilter = defineModel<string | null>("labelFilter", { default: null });
 const emit = defineEmits<{
   select: [key: string];
+  read: [thread: WorkspaceSummary];
   new: [group: ProjectGroup<WorkspaceSummary>];
   menu: [thread: WorkspaceSummary, x: number, y: number];
   projectMenu: [group: ProjectGroup<WorkspaceSummary>, x: number, y: number];
@@ -126,7 +129,7 @@ defineExpose({
       </button>
     </nav>
     <div class="side-section">
-      <span class="side-label">{{ listMode === "projects" ? "Workspaces" : "Recent" }}</span>
+      <span class="side-label">{{ listMode === "projects" ? "Workspaces" : listMode === "status" ? "By status" : "Recent" }}</span>
       <!-- Always the number of workspaces listed: the same unit as the host chips. -->
       <span class="list-summary" :title="listSummary" :aria-label="listSummary">{{ viewSize }}</span>
       <button
@@ -139,7 +142,7 @@ defineExpose({
       </button>
       <button
         class="icon-btn side-tool"
-        :class="{ chosen: viewMenu || hostFilter !== null || labelFilter !== null || listMode !== 'projects' }"
+        :class="{ chosen: viewMenu || hideDone || hostFilter !== null || labelFilter !== null || listMode !== 'projects' }"
         aria-label="View options"
         title="Group and filter"
         :aria-expanded="viewMenu"
@@ -168,7 +171,9 @@ defineExpose({
           By project
         </button>
         <button role="radio" :aria-checked="listMode === 'recent'" :class="{ chosen: listMode === 'recent' }" @click="listMode = 'recent'">Recent</button>
+        <button role="radio" :aria-checked="listMode === 'status'" :class="{ chosen: listMode === 'status' }" @click="listMode = 'status'">Status</button>
       </div>
+      <label class="host-filter"><input v-model="hideDone" type="checkbox" /> Hide done</label>
       <div v-if="availableLabels?.length" class="host-filter" role="radiogroup" aria-label="Filter by label">
         <button role="radio" :aria-checked="labelFilter === null" :class="{ chosen: labelFilter === null }" @click="labelFilter = null">All labels</button>
         <button v-for="lbl in availableLabels" :key="lbl" role="radio" :aria-checked="labelFilter === lbl" :class="{ chosen: labelFilter === lbl }" @click="labelFilter = labelFilter === lbl ? null : lbl">{{ lbl }}</button>
@@ -195,12 +200,14 @@ defineExpose({
       ref="sessionListRef"
       :queues="queues"
       :mode="listMode"
+      :preview-agent="previewAgent"
       :store="store"
       :host-labels="hostLabels"
       :host-states="hostStates"
       :selected-key="selectedThread"
       :searching="!!query.trim()"
       @select="(key) => emit('select', key)"
+      @read="thread => emit('read', thread)"
       @new="(group) => emit('new', group)"
       @menu="(thread, x, y) => emit('menu', thread, x, y)"
       @project-menu="(group, x, y) => emit('projectMenu', group, x, y)"

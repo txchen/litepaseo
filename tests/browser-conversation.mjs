@@ -857,6 +857,8 @@ try {
   await expect(modelTrigger, "stale running directory ticks cannot undo optimistic model").toHaveText("Extra model");
   await openModels();
   await expect(picker.getByRole("option", { selected: true })).toContainText("Extra model");
+  await picker.getByRole("button", { name: "Recent", exact: true }).click();
+  await expect(picker.getByRole("option").first()).toContainText("Extra model");
   await page.getByLabel("Search models").fill("legacy");
   await page.getByRole("dialog", { name: "Choose model" }).getByRole("option", { name: /Legacy Claude/ }).waitFor();
   await page.getByLabel("Search models").fill("gpt");
@@ -1296,7 +1298,8 @@ try {
   await page.getByRole('searchbox', { name: 'Search conversation content' }).fill('question');
   await page.locator('.conversation-search').getByRole('button', { name: 'Search', exact: true }).click();
   await page.getByRole('button', { name: 'More results', exact: true }).click();
-  await page.locator('.conversation-search .search-result', { hasText: '#21 ' }).click();
+  await page.getByRole("button", { name: "Previous match" }).click();
+  await expect(page.locator('.conversation-search [aria-current=true]')).toContainText('#21 ');
   await page.getByRole('button', { name: 'Close panel', exact: true }).click();
   await page.locator('.timeline [data-seq-start="21"]').waitFor();
   await page.getByRole('button', {name: 'Search conversation', exact: true}).click();
@@ -1310,6 +1313,13 @@ try {
   await page.getByRole('button', {name: 'Close panel', exact: true}).click();
   await page.locator('.timeline [data-seq-start="400"]').waitFor();
   assert.equal(await page.locator('.timeline [data-seq-start="401"]').count(), 0, 'search hit within merged reply opens the containing row');
+  await page.keyboard.press("Control+k");
+  const cc = page.getByRole("dialog", { name: "Command center" });
+  await cc.getByRole("tab", { name: "Messages" }).click();
+  await cc.getByLabel("Command center search").fill("question");
+  await cc.getByRole("option", { name: /Search connected hosts/ }).click();
+  await cc.getByRole("option", { name: /Long conversation.*#301/ }).first().click();
+  await page.locator('.timeline [data-seq-start="301"]').waitFor();
   // A file link opened in a new tab loads the app, selects the session and opens the file.
   await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1&file=src%2Fserver.ts&line=250`);
   await page.locator(".file-view .file-bar-path", { hasText: "src/server.ts" }).waitFor();

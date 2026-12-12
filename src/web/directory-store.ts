@@ -98,6 +98,16 @@ const stateOf = (item: DirectoryItem): AgentState =>
  * O(window · log n).
  */
 class View<T extends DirectoryItem> {
+  // Allocate only when a status view is opened; thereafter maintain it with each delta.
+  private byStatus?: Map<AgentState, OrderedIndex<T>>;
+  statuses() {
+    if (!this.byStatus) {
+      const order: AgentState[] = ["needs_input", "failed", "running", "waiting", "unread", "done"];
+      this.byStatus = new Map(order.map(state => [state, new OrderedIndex<T>(this.compare)]));
+      for (const item of this.flat.range(0, this.size)) this.byStatus.get(stateOf(item))!.insert(item);
+    }
+    return this.byStatus;
+  }
   readonly flat: OrderedIndex<T>;
   readonly groups = new Map<string, ProjectGroup<T>>();
   readonly index = new WeightedIndex<ProjectGroup<T>>(compareGroups);
@@ -133,6 +143,7 @@ class View<T extends DirectoryItem> {
 
   add(item: T) {
     this.flat.insert(item);
+    this.byStatus?.get(stateOf(item))?.insert(item);
     this.lanes.get(laneOf(stateOf(item)))!.insert(item);
     const key = groupKey(item);
     let group = this.groups.get(key);
@@ -161,6 +172,7 @@ class View<T extends DirectoryItem> {
 
   remove(item: T) {
     if (!this.flat.remove(item)) return;
+    this.byStatus?.get(stateOf(item))?.remove(item);
     this.lanes.get(laneOf(stateOf(item)))!.remove(item);
     const group = this.groups.get(groupKey(item));
     if (!group) return;
@@ -216,6 +228,7 @@ class View<T extends DirectoryItem> {
 
   clear() {
     this.flat.clear();
+    this.byStatus = undefined;
     this.groups.clear();
     this.index.clear();
     for (const lane of this.lanes.values()) lane.clear();
@@ -432,6 +445,31 @@ export class DirectoryStore<T extends DirectoryItem = DirectoryItem> {
     return this.view.lanes.get(lane)!.range(start, count);
   }
 
+  statusHeight() {
+    let height = 0;
+    for (const index of this.view.statuses().values())
+      if (index.size) height += GROUP_PITCH + index.size * AGENT_PITCH;
+    return height;
+  }
+
+  statusRows(top: number, height: number) {
+    const rows: (SidebarRow<T> | { kind: "status"; key: string; top: number; state: AgentState; count: number })[] = [];
+    let y = 0;
+    const end = top + height;
+    for (const [state, index] of this.view.statuses()) {
+      if (!index.size) continue;
+      if (y >= end) break;
+      if (y + GROUP_PITCH > top) rows.push({ kind: "status", key: "status/" + state, top: y, state, count: index.size });
+      y += GROUP_PITCH;
+      const first = Math.max(0, Math.floor((top - y) / AGENT_PITCH));
+      const last = Math.min(index.size, Math.ceil((end - y) / AGENT_PITCH));
+      if (last > first) index.range(first, last - first).forEach((item, i) =>
+        rows.push({ kind: "item", key: item.key, top: y + (first + i) * AGENT_PITCH, item }));
+      y += index.size * AGENT_PITCH;
+    }
+    return rows;
+  }
+
   /** Height of the grouped list in pixels. */
   get groupedHeight() {
     return this.view.index.total;
@@ -441,15 +479,17 @@ export class DirectoryStore<T extends DirectoryItem = DirectoryItem> {
     return this.view.rows(top, height);
   }
 
+  private keepFolds = false;
   isCollapsed(key: string) {
-    return !this.filtered && this.collapsed.has(key);
+    return (!this.filtered || this.keepFolds) && this.collapsed.has(key);
   }
 
   toggleGroup(key: string) {
-    if (this.filtered) return;
+    if (this.filtered && !this.keepFolds) return;
     if (this.collapsed.has(key)) this.collapsed.delete(key);
     else this.collapsed.add(key);
     this.all.refresh(key);
+    this.filtered?.refresh(key);
     for (const view of this.byHost.values()) view.refresh(key);
     this.persist([...this.collapsed]);
     this.version.value++;
@@ -464,7 +504,8 @@ export class DirectoryStore<T extends DirectoryItem = DirectoryItem> {
   }
 
   /** Builds the search view once (O(n log n)); later changes update it in O(log n). */
-  setFilter(predicate: ((item: T) => boolean) | null, emptyPredicate?: ((project: EmptyProjectSummary) => boolean) | null) {
+  setFilter(predicate: ((item: T) => boolean) | null, emptyPredicate?: ((project: EmptyProjectSummary) => boolean) | null, keepFolds = false) {
+    this.keepFolds = keepFolds;
     this.predicate = predicate;
     this.emptyPredicate = emptyPredicate ?? null;
     if (!predicate) this.filtered = null;
@@ -552,7 +593,7 @@ export class DirectoryStore<T extends DirectoryItem = DirectoryItem> {
 
   private rebuildFiltered() {
     // Search results are always expanded so matches are never hidden in a collapsed group.
-    const filtered = new View<T>(this.compare, () => false, this.pinRank, this.emptyPinRank);
+    const filtered = new View<T>(this.compare, key => this.keepFolds && this.collapsed.has(key), this.pinRank, this.emptyPinRank);
     const base = this.base;
     for (const item of base.flat.range(0, base.size)) if (this.predicate!(item)) filtered.add(item);
     if (this.emptyPredicate) {

@@ -2,10 +2,11 @@
 import { ref } from "vue";
 import type { AgentSummary, WorkspaceSummary } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
+import ResultPreview from "./ResultPreview.vue";
 import { useMenu } from "./use-menu.ts";
 
 // The thread actions Paseo's sidebar offers: rename, pin, unread/read, archive.
-const props = defineProps<{ thread: WorkspaceSummary; canReopen?: boolean; agent?: AgentSummary | null; x: number; y: number }>();
+const props = defineProps<{ thread: WorkspaceSummary; canReopen?: boolean; previewAgent?: AgentSummary; agent?: AgentSummary | null; x: number; y: number }>();
 const emit = defineEmits<{
   close: [];
   archivedAgents: [thread: WorkspaceSummary];
@@ -37,6 +38,7 @@ const { position } = useMenu(element, { x: props.x, y: props.y }, () => emit("cl
     :style="{ left: position.left + 'px', top: position.top + 'px' }"
   >
     <div class="menu-title">{{ thread.name }}</div>
+    <ResultPreview v-if="previewAgent" :agent="previewAgent" :thread="thread" />
     <button role="menuitem" @click="pick(() => emit('rename', thread))"><Icon name="edit" :size="14" />{{ agent ? "Rename workspace…" : "Rename…" }}</button>
     <button v-if="canReopen" role="menuitem" @click="pick(() => emit('archivedAgents', thread))"><Icon name="archive" :size="14" />Archived agents…</button>
     <button v-if="agent" role="menuitem" @click="pick(() => emit('renameAgent', agent!))"><Icon name="edit" :size="14" />Rename session…</button>

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.0
+
+- Command Center gains nested model, thinking, profile, file, prompt, host filter and theme choices. Search live and archived sessions across hosts, or explicitly search message text in batches without a background index.
+- Use Alt + backquote to cycle in visit order, or long-press the chat title on touch screens. The model picker remembers the last six choices per host.
+- Group the virtualized sidebar by status, hide completed workspaces and preview a recent reply on hover or from the mobile workspace menu.
+- Jump to prompts and move between conversation search matches. Cross-host message results open at the matching message.
+- Combine shared subscription usage when the same named account reports slightly different reset timestamps. Show the freshest snapshot once and refresh all contributing hosts.
+
 ## 0.18.1
 
 - Fix the native model dropdown flashing before the searchable dialog. Chats and new sessions now use one model button with provider filters, cross-provider search and a checkmark for the selected model.

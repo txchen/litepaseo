@@ -10,6 +10,7 @@ import {
   type SidebarRow,
 } from "./directory-store.ts";
 import Icon from "./Icon.vue";
+import ResultPreview from "./ResultPreview.vue";
 import ProjectIcon from "./ProjectIcon.vue";
 import { tildeHome } from "./format.ts";
 import { relativeAge } from "./timeline-display.ts";
@@ -17,7 +18,8 @@ import { relativeAge } from "./timeline-display.ts";
 // The sidebar: projects, then their threads (Paseo workspaces), windowed.
 const props = defineProps<{
   store: DirectoryStore<WorkspaceSummary>;
-  mode: "projects" | "recent";
+  mode: "projects" | "recent" | "status";
+  previewAgent: (workspace: string) => import("../shared/wire.ts").AgentSummary | undefined;
   hostLabels: Map<string, string>;
   hostStates: Map<string, string>;
   selectedKey: string | null;
@@ -26,6 +28,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   select: [key: string];
+  read: [thread: WorkspaceSummary];
   new: [group: ProjectGroup<WorkspaceSummary>];
   menu: [thread: WorkspaceSummary, x: number, y: number];
   projectMenu: [group: ProjectGroup<WorkspaceSummary>, x: number, y: number];
@@ -41,6 +44,8 @@ let anchorKey: string | null = null;
 
 function visibleItems(): WorkspaceSummary[] {
   props.store.version.value;
+  if (props.mode === "status")
+    return props.store.statusRows(0, props.store.statusHeight()).flatMap(row => row.kind === "item" ? [row.item] : []);
   if (props.mode === "projects") {
     return props.store
       .groupedRows(0, Math.max(props.store.groupedHeight, 1))
@@ -112,13 +117,16 @@ const hasRows = computed(() => {
 });
 const listHeight = computed(() => {
   props.store.version.value;
+  if (props.mode === "status") return props.store.statusHeight();
   return props.mode === "projects" ? props.store.groupedHeight : props.store.size * AGENT_PITCH;
 });
 // Only the visible window is materialized: O(window · log n) per change or scroll frame.
-const rows = computed<SidebarRow<WorkspaceSummary>[]>(() => {
+const statusLabels = { needs_input: "Needs you", failed: "Failed", running: "Running", waiting: "Waiting", unread: "Unread", done: "Done" };
+const rows = computed<ReturnType<typeof props.store.statusRows>>(() => {
   props.store.version.value;
   const top = Math.max(0, scrollTop.value - OVERSCAN_PX);
   const span = height.value + OVERSCAN_PX * 2;
+  if (props.mode === "status") return props.store.statusRows(top, span);
   if (props.mode === "projects") return props.store.groupedRows(top, span);
   const first = Math.floor(top / AGENT_PITCH);
   return props.store
@@ -177,17 +185,19 @@ const canHover = matchMedia("(hover: hover) and (pointer: fine)").matches;
 const card = ref<{ thread: WorkspaceSummary; top: number; left: number } | null>(null);
 let cardTimer: ReturnType<typeof setTimeout> | undefined;
 function hoverStart(event: MouseEvent, thread: WorkspaceSummary) {
-  if (!canHover) return;
+  if (!canHover || selecting.value) return;
   clearTimeout(cardTimer);
+  card.value = null;
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
   cardTimer = setTimeout(() => {
     if (!rows.value.some((r) => r.kind === "item" && r.key === thread.key)) return;
-    card.value = { thread, top: Math.max(8, Math.min(rect.top - 4, window.innerHeight - 170)), left: rect.right + 10 };
-  }, card.value ? 120 : 550);
+    card.value = { thread, top: Math.max(8, Math.min(rect.top - 4, window.innerHeight - 300)), left: rect.right + 10 };
+  }, 420);
 }
+function holdCard() { clearTimeout(cardTimer); }
 function hoverEnd() {
   clearTimeout(cardTimer);
-  cardTimer = setTimeout(() => (card.value = null), 80);
+  cardTimer = setTimeout(() => (card.value = null), 180);
 }
 // A row removed under the pointer (archived, collapsed, windowed out) never sends mouseleave:
 // the card must not stay open for a thread that is no longer shown.
@@ -262,7 +272,8 @@ function projectMenuButton(event: MouseEvent, group: ProjectGroup<WorkspaceSumma
 
 function onScroll() {
   pressEnd();
-  if (card.value) hoverEnd();
+  clearTimeout(cardTimer);
+  card.value = null;
   if (frame) return;
   frame = requestAnimationFrame(() => {
     frame = 0;
@@ -302,8 +313,11 @@ onUnmounted(() => {
   <div ref="element" class="session-list" :style="{ '--row-h': AGENT_PITCH + 'px' }" @scroll.passive="onScroll">
     <div class="session-spacer" :style="{ height: listHeight + 'px' }">
       <template v-for="row in rows" :key="row.key">
+        <div v-if="row.kind === 'status'" class="group-row" :style="{ transform: `translateY(${row.top}px)`, height: GROUP_PITCH + 'px' }">
+          <span class="side-label">{{ statusLabels[row.state] }} · {{ row.count }}</span>
+        </div>
         <div
-          v-if="row.kind === 'group'"
+          v-else-if="row.kind === 'group'"
           class="group-row"
           :class="{ collapsed: row.collapsed, 'is-empty': !row.group.items.size }"
           :style="{ transform: `translateY(${row.top}px)`, height: GROUP_PITCH - 4 + 'px' }"
@@ -382,7 +396,7 @@ onUnmounted(() => {
               <span v-for="lbl in (row.item.labels ?? []).slice(0, 2)" :key="lbl" class="ws-label-pill">{{ lbl }}</span>
               <small v-if="queues?.[row.item.key]" :title="queues[row.item.key].paused ? 'Queue paused' : 'Queued messages'"> · {{ queues[row.item.key].paused ? 'Paused' : 'Queued' }} {{ queues[row.item.key].count }}</small>
             </span>
-            <span v-if="mode === 'recent'" class="session-project">{{ row.item.project }}</span>
+            <span v-if="mode !== 'projects'" class="session-project">{{ row.item.project }}</span>
             <span v-if="row.item.attention" class="pill pill-attention">Needs you</span>
             <span v-else-if="row.item.state === 'waiting'" class="session-age">Waiting</span>
             <span v-else class="session-age">{{ relativeAge(row.item.activityAt, now) }}</span>
@@ -409,14 +423,20 @@ onUnmounted(() => {
       </template>
     </div>
     <Teleport to="body">
-      <div v-if="card" class="thread-card" :style="{ top: card.top + 'px', left: card.left + 'px' }" role="tooltip">
+      <div v-if="card" class="thread-card" :style="{ top: card.top + 'px', left: card.left + 'px' }" role="group" aria-label="Session preview"
+        @mouseenter="holdCard" @mouseleave="hoverEnd" @focusin="holdCard" @focusout="hoverEnd">
         <p class="thread-card-title">{{ card.thread.name }}</p>
         <p>
           <Icon name="server" :size="14" />{{ hostLabels.get(card.thread.hostId) ?? "Unknown host" }}
           <span v-if="hostStates.get(card.thread.hostId) !== 'connected'" class="thread-card-off">offline</span>
         </p>
+        <ResultPreview v-if="hostStates.get(card.thread.hostId) === 'connected'" :agent="previewAgent(card.thread.key)" :thread="card.thread" />
         <p v-if="card.thread.branch"><Icon name="branch" :size="14" />{{ card.thread.branch }}</p>
         <p><Icon name="folder" :size="14" />{{ tildeHome(card.thread.directory || card.thread.rootPath) }}</p>
+        <p>
+          <button class="btn btn-outline btn-sm" @click="emit('select', card.thread.key); card = null">Open</button>
+          <button v-if="card.thread.unread" class="btn btn-ghost btn-sm" @click="emit('read', card.thread); card = null">Mark read</button>
+        </p>
       </div>
     </Teleport>
     <div v-if="selecting" class="select-bar" role="region" aria-label="Batch workspace actions">

@@ -7,6 +7,7 @@ Detailed setup, feature configuration, security, and CLI reference for LitePaseo
 - [Interactive UI (`app` & `/ui`)](#interactive-ui-app--ui)
 - [HTTPS & remote access](#https--remote-access)
 - [Phone app, notifications & security](#phone-app-notifications--security)
+- [Navigation and search](#navigation-and-search)
 - [Host settings](#host-settings)
 - [Voice input](#voice-input)
 - [Next message suggestions](#next-message-suggestions)
@@ -62,6 +63,16 @@ The access token is generated on first start. Choose your own with `litepaseo to
 - **Hosts → Password** updates the password LitePaseo saves for reconnection without removing the host. To rotate the password for all clients, explicitly select **Also change the password on the daemon** and confirm. Leaving the password blank removes it. Other clients may need to reconnect.
 
 Features requiring daemon support appear only on compatible hosts. Older daemons still use agent history for archived workspaces.
+
+## Navigation and search
+
+- Press **Cmd/Ctrl + K**. **Workspaces** and **Sessions** ignore sidebar filters. Sessions puts recent visits first. Type at least two characters to include archived workspaces or, on compatible hosts, archived agents. Check the host and the action label: **reopen** resumes an agent; **restore workspace** brings the workspace back.
+- **Messages** searches active sessions on connected hosts only after you submit. Each batch checks up to 12 sessions, three at a time, and lists the first hit per session. Select a hit to jump to the message. For all occurrences, use **Search conversation** and the previous/next controls. No conversation content is indexed or saved for search.
+- In **Actions**, open a submenu to choose a model, thinking level, profile, theme, host filter or file, or use **Jump to prompt** to filter recent prompts. Escape or Backspace in an empty search returns to the previous level.
+- Hold **Alt** and press **backquote** (the key below Escape on US keyboards) to cycle through up to ten recent sessions in this tab. Shift reverses the direction. Release Alt to switch, or press Escape to cancel. On touch screens, long-press the conversation title for the sessions list.
+- **View options → Status** separates running turns, waiting agents, failures and unread results. **Hide done** works with all three views. Hover over a workspace for a short reply preview, or long-press the row on a phone. A preview never marks the session read.
+- The model picker’s **Recent** filter lists up to six choices per host, saved locally in this browser. Unavailable models are omitted.
+- A shared email-labelled subscription with the same report ID, source, plan and quota periods can appear on one usage card even if the daemon reset times differ by up to a minute. The card shows one snapshot, not a sum; Refresh targets all listed machines.
 
 ## Host settings
 

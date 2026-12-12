@@ -95,6 +95,9 @@ export class UsageService {
     }));
     const accounts = new Map<string, UsageAccount>();
     const accountUpdatedAt = new Map<string, number>();
+    // Some daemons reconstruct absolute resets from a countdown. Compare with the
+    // original sample (not a rounded minute bucket, nor the last host in a chain).
+    const samples = new Map<string, { key: string; times: (string | null)[] }[]>();
     const unavailableHosts: UsageReport["unavailableHosts"] = [];
     let newest = 0;
     // Per-report recency selects duplicate readings; full-list recency breaks ties.
@@ -136,7 +139,7 @@ export class UsageService {
           tone: b.tone ?? null,
         }));
         if (!p.reportId && !windows.length && !balances.length && p.status === "unavailable" && !p.problem && !p.error) continue; // provider not signed in there
-        const key = [
+        let key = [
           p.reportId ?? "",
           p.accountLabel ?? "",
           p.providerId,
@@ -145,13 +148,34 @@ export class UsageService {
           ...windows.map((w) => `${w.id}@${w.resetsAt ?? ""}`),
           ...balances.map((b) => `b:${b.id}@${b.resetsAt ?? ""}`),
         ].join("|");
+        const namedAccount = p.reportId && typeof p.accountLabel === "string" && p.accountLabel.includes("@");
+        if (namedAccount && p.status === "available") {
+          const periods = [
+            ...windows.map(w => ({ id: "w:" + w.id, reset: w.resetsAt })),
+            ...balances.map(b => ({ id: "b:" + b.id, reset: b.resetsAt })),
+          ].sort((a, b) => a.id.localeCompare(b.id));
+          const identity = JSON.stringify([p.providerId, p.reportId, p.accountLabel, p.planLabel, p.sourceLabel, periods.map(x => x.id)]);
+          const candidates = samples.get(identity) ?? [];
+          const times = periods.map(x => x.reset);
+          const match = candidates.find(sample => sample.times.every((time, i) => {
+            const other = times[i];
+            return time === other || (!!time && !!other && Math.abs(Date.parse(time) - Date.parse(other)) <= 60_000);
+          }));
+          if (match) key = match.key;
+          else {
+            key = JSON.stringify([identity, times]);
+            candidates.push({ key, times });
+            samples.set(identity, candidates);
+          }
+        }
+        const freshness = namedAccount && Number.isFinite(p.observedAtMs) ? p.observedAtMs : updatedAt;
         const existing = accounts.get(key);
         if (existing) {
           if (!existing.hosts.includes(label)) existing.hosts.push(label);
-          existing.hostIds.push(hostId);
-          if (updatedAt <= accountUpdatedAt.get(key)!) continue;
+          if (!existing.hostIds.includes(hostId)) existing.hostIds.push(hostId);
+          if (freshness <= accountUpdatedAt.get(key)!) continue;
         }
-        accountUpdatedAt.set(key, updatedAt);
+        accountUpdatedAt.set(key, freshness);
         accounts.set(key, {
             key,
             ...(p.reportId ? { reportId: p.reportId } : {}),
@@ -204,6 +228,7 @@ export class UsageService {
           const normalize = (entries: Awaited<ReturnType<typeof driver.listUsageReports>>["reports"]) => entries.map((entry) => ({
             ...entry.report,
             updatedAt: this.now(),
+            observedAtMs: Date.parse((entry.report.status === "available" && entry.report.observedAt) || entry.successfulAt || entry.fetchedAt),
             reportId: entry.id,
             providerId: entry.sourceId,
             accountLabel: entry.account.label,

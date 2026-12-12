@@ -51,6 +51,17 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
       throw error;
     }
   });
+  // Hover previews need neither a live subscription nor the full timeline in the browser.
+  app.get("/api/hosts/:host/agents/:agent/result-preview", async c => {
+    const { host, agent } = c.req.param();
+    const page = await hosts.get(host).driver.fetchAgentTimeline(agent, { direction: "tail", limit: 32, projection: "projected", wholeTurns: false });
+    for (const { item } of [...page.entries].reverse()) {
+      if (item.type === "user_message") break;
+      if (item.type === "assistant_message" && typeof item.text === "string" && item.text.trim())
+        return c.json({ reply: item.text.trim().slice(0, 360) });
+    }
+    return c.json({ reply: "" });
+  });
   const parseResume = (query: Record<string, string>) => {
     const parsed = z.object({
       epoch: z.string().min(1).max(200),

@@ -205,7 +205,13 @@ function cycleThinking() {
   const idx = list.findIndex((t) => t.id === thinking.value);
   thinking.value = list[(idx + 1) % list.length]!.id;
 }
-defineExpose({ applyProfile, focusModel, cycleThinking });
+function pickerContext() {
+  if (busy.value || !providers.value?.length) return;
+  return { provider: provider.value, current: model.value, catalog: providers.value,
+    hostPath: "/hosts/" + encodeURIComponent(hostId.value), select: selectModel };
+}
+defineExpose({ applyProfile, focusModel, cycleThinking, pickerContext,
+  thinkingChoices: () => thinkingOptions.value.map(t => ({ ...t, run: () => { thinking.value = t.id; } })) });
 const dictationPreview = ref("");
 const dictationPreviewElement = ref<HTMLDivElement | null>(null);
 watch(

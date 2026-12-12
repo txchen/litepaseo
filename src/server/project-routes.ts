@@ -307,8 +307,9 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     }
   });
 
-  app.get("/api/hosts/:host/workspaces/:workspace/archived-agents", async (c) => {
-    const { host: hostId, workspace: workspaceId } = c.req.param();
+  app.on("GET", ["/api/hosts/:host/workspaces/:workspace/archived-agents", "/api/hosts/:host/archived-agents"], async (c) => {
+    const hostId = c.req.param("host");
+    const workspaceId = c.req.param("workspace");
     const { driver } = hosts.get(hostId);
     if (!driver.getLastServerInfoMessage?.()?.features?.archivedAgentsFilter)
       return c.json({ error: "This host does not support archived agent search." }, 409);
@@ -318,9 +319,9 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
         filter: { workspaceId, archivedOnly: true, excludeSubagents: true },
         search: search || undefined, sort: [{ key: "archived_at", direction: "desc" }], page: { limit: 100 },
       });
-      return c.json(entries.flatMap(({ agent }) => agent.archivedAt && agent.workspaceId === workspaceId ? [{
-        hostId, workspaceId, id: agent.id, name: agent.title || agent.provider,
-        provider: agent.provider, project: agent.provider, branch: null, archivedAt: agent.archivedAt,
+      return c.json(entries.flatMap(({ agent, project }) => agent.archivedAt && agent.workspaceId && (!workspaceId || agent.workspaceId === workspaceId) ? [{
+        hostId, workspaceId: agent.workspaceId, id: agent.id, name: agent.title || agent.provider,
+        provider: agent.provider, project: project?.projectName || agent.provider, branch: null, archivedAt: agent.archivedAt,
         resumable: !!agent.persistence?.sessionId,
       } satisfies ArchivedWorkspaceSummary] : []));
     } catch (error) {

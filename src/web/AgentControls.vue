@@ -79,7 +79,9 @@ function pickerContext() {
     hostPath: props.path.split("/agents/")[0]!, select: selectModel };
 }
 defineExpose({ modelLabel, focusModel, cycleThinking, pickerContext,
-  thinkingChoices: () => thinkingOptions.value.map(t => ({ ...t, run: () => void change("thinking", { thinkingOptionId: t.id }, t.id) })) });
+  thinkingChoices: () => props.disabled ? [] : thinkingOptions.value.map(t => ({ ...t, run: () => {
+    if (!props.disabled) void change("thinking", { thinkingOptionId: t.id }, t.id);
+  } })) });
 const thinking = computed(() => (target.value ? target.value.thinkingOptionId ?? modelOption.value?.defaultThinkingId ?? null : (pending.value.thinking as string | undefined) ?? props.agent.thinking ?? modelOption.value?.defaultThinkingId ?? null));
 const thinkingOptions = computed(() => modelOption.value?.thinking ?? []);
 const thinkingLabel = computed(() => thinkingOptions.value.find((t) => t.id === thinking.value)?.label ?? thinking.value ?? "");

@@ -899,9 +899,24 @@ function revealRow(seq: number) {
  * from the server (the prompt's turn, up to the next prompt). Later prompts become the forward
  * cursors, so scrolling down from there pages through the turns in order.
  */
+let pendingJump: (() => void) | undefined;
+watch(paging, (state) => {
+  if (state || !pendingJump) return;
+  const run = pendingJump;
+  pendingJump = undefined;
+  run();
+});
 async function jumpToPrompt(seq: number, exact = false) {
   const s = store.value;
-  if (paging.value || !inView) return;
+  if (!inView || disposed) return;
+  pendingJump = undefined;
+  if (paging.value) {
+    const epoch = s.epoch;
+    pendingJump = () => {
+      if (store.value === s && s.epoch === epoch) void jumpToPrompt(seq, exact);
+    };
+    return;
+  }
   if (timelineElement.value?.querySelector(`[data-seq-start="${seq}"]`)) return revealRow(seq);
   const rows = s.rows;
   const local = rows.length && rows[0].seqStart <= seq ? rows.findIndex((r) => r.seqStart >= seq || (r.row.value.item.type === "assistant_message" && r.row.value.seqEnd >= seq)) : -1;

@@ -87,7 +87,12 @@ function enter(action: CommandAction) {
 }
 function resetIndex() { index.value = 0; if (list.value) list.value.scrollTop = 0; }
 watch([mode, query], resetIndex, { flush: "sync" });
-function tab(id: Mode) { mode.value = id; input.value?.focus(); }
+function tab(id: Mode) {
+  // Messages are opt-in; never reuse their text in live archive or file queries.
+  if (id !== mode.value && (mode.value === "messages" || id === "messages")) query.value = "";
+  mode.value = id;
+  input.value?.focus();
+}
 
 const promptIndex = shallowRef<import("../shared/wire.ts").PromptIndex>();
 watch([mode, () => props.activeAgent?.key], async ([page], _, cleanup) => {

@@ -66,7 +66,10 @@ test("a dismissed or superseded search discards late answers and starts no furth
   }))!;
   const pending = search.search();
   q.value = "b";
-  release(); await pending;
+  const replacement = search.search();
+  assert.equal(calls, 3);
+  q.value = "c";
+  release(); await Promise.all([pending, replacement]);
   assert.equal(calls, 3);
   assert.equal(search.matches.value.length, 0);
   assert.equal(search.busy.value, false);

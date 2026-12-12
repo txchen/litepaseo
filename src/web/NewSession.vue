@@ -211,7 +211,7 @@ function pickerContext() {
     hostPath: "/hosts/" + encodeURIComponent(hostId.value), select: selectModel };
 }
 defineExpose({ applyProfile, focusModel, cycleThinking, pickerContext,
-  thinkingChoices: () => thinkingOptions.value.map(t => ({ ...t, run: () => { thinking.value = t.id; } })) });
+  thinkingChoices: () => busy.value ? [] : thinkingOptions.value.map(t => ({ ...t, run: () => { if (!busy.value) thinking.value = t.id; } })) });
 const dictationPreview = ref("");
 const dictationPreviewElement = ref<HTMLDivElement | null>(null);
 watch(

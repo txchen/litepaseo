@@ -841,6 +841,8 @@ try {
   await page.keyboard.press("Alt+Backquote");
   await page.getByText("Hello from alpha").waitFor();
   await page.route("**/agents/*/result-preview", route => route.fulfill({ json: { reply: "Finished preview text" } }));
+  // Clicking a row dismisses its card. Re-enter from outside even if the pointer stayed there during MRU switches.
+  await page.mouse.move(1, 1);
   await page.locator("button.session", { hasText: "alpha conversation" }).hover();
   await expect(page.getByRole("group", { name: "Session preview" })).toContainText("Finished preview text");
   await page.mouse.move(1, 1);
@@ -851,10 +853,17 @@ try {
   const center = page.getByRole("dialog", { name: "Command center" });
   const commandInput = center.getByLabel("Command center search");
   await center.getByRole("tab", { name: "Sessions" }).click();
+  const leaked = [];
+  page.on("request", request => { if (request.url().includes("privateUnsubmitted")) leaked.push(request.url()); });
+  await center.getByRole("tab", { name: "Messages" }).click();
+  await commandInput.fill("privateUnsubmitted");
+  await commandInput.press("Shift+Tab");
+  await expect(commandInput).toHaveValue("");
   await commandInput.fill("beta conversation");
   await expect(center.getByRole("option", { name: /beta conversation/ }).first()).toBeVisible();
   await commandInput.fill("research");
   await expect(center.getByRole("option", { name: /Archived research/ })).toContainText("reopen");
+  assert.deepEqual(leaked, []);
   await center.getByRole("tab", { name: "Actions" }).click();
   await commandInput.fill("theme");
   await commandInput.press("Enter");

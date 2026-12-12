@@ -6,6 +6,8 @@ type Hit = { agent: AgentSummary; seq: number; epoch: string; role: string };
 /** The daemon has no cross-session search. Only probe on explicit submit, three at a time. */
 export function useMessageSearch(query: () => string, agents: () => AgentSummary[], hosts: () => HostState[], api: Api) {
   let generation = 0;
+  // Changing the query invalidates results but does not stop in-flight RPCs.
+  let draining: Promise<unknown> | undefined;
   let targets: AgentSummary[] = [];
   const matches = shallowRef<Hit[]>([]), scanned = ref(0), failures = ref(0), busy = ref(false), more = ref(true);
   watch(query, () => {
@@ -27,14 +29,19 @@ export function useMessageSearch(query: () => string, agents: () => AgentSummary
       targets = agents().filter(a => online.has(a.hostId));
     }
     busy.value = true;
+    if (draining) await draining;
+    if (token !== generation) return;
     const end = Math.min(scanned.value + 12, targets.length);
     while (scanned.value < end) {
       const batch = targets.slice(scanned.value, Math.min(end, scanned.value + 3));
-      const replies = await Promise.allSettled(batch.map(async agent => {
+      const pending = Promise.allSettled(batch.map(async agent => {
         const data = await api(`${agentPath(agent)}/search?q=${encodeURIComponent(term)}`);
         const first = data.locations[0];
         return first ? { agent, epoch: data.epoch, seq: first.seq, role: first.role } : null;
       }));
+      draining = pending;
+      const replies = await pending;
+      draining = undefined;
       if (token !== generation) return;
       for (const reply of replies) {
         if (reply.status === "rejected") failures.value++;

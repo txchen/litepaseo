@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.1
+
+- Fix the native model dropdown flashing before the searchable dialog. Chats and new sessions now use one model button with provider filters, cross-provider search and a checkmark for the selected model.
+- Reopen the picker on the staged provider and model, preserving compatible thinking and mode choices. Mid-chat harness switches still apply on the next message.
+
 ## 0.18.0
 
 - Support Paseo 0.21.1. Waiting agents stay in the Running lane with a separate indicator; waiting on background work is not an active turn.

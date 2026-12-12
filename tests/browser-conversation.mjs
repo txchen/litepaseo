@@ -744,7 +744,17 @@ try {
   await deliveryMode.waitFor();
   assert.equal(await deliveryMode.inputValue(), "steer", "native steering is the default");
   // Search spans collapsed catalogues and providers; a different provider stays a draft until send.
-  const openModels = async () => { await page.getByLabel("Model", { exact: true }).click(); await page.getByRole("dialog", { name: "Choose model" }).waitFor(); };
+  const modelTrigger = page.getByRole("button", { name: "Model", exact: true });
+  const picker = page.getByRole("dialog", { name: "Choose model" });
+  const openModels = async () => { await modelTrigger.click(); await picker.waitFor(); };
+  await expect(page.locator('select[aria-label="Model"]')).toHaveCount(0);
+  await modelTrigger.press("Space");
+  await expect(picker.getByLabel("Search models")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(modelTrigger).toBeFocused();
+  await page.keyboard.press("Control+/");
+  await expect(picker).toBeVisible();
+  await page.keyboard.press("Escape");
   const profileRequests = [];
   let releaseProfileSave;
   await page.route("**/api/hosts/alpha/profiles", async route => {
@@ -755,7 +765,6 @@ try {
   await openModels();
   await page.getByRole("button", { name: "Save as profile…", exact: true }).click();
   await page.getByLabel("Profile name", { exact: true }).fill("My profile");
-  const picker = page.getByRole("dialog", { name: "Choose model" });
   const profileName = page.getByLabel("Profile name", { exact: true });
   const selectedModel = await picker.locator('[role="option"][aria-selected="true"]').getAttribute("id");
   for (const key of ["ArrowDown", "ArrowUp", "Escape"]) {
@@ -845,8 +854,9 @@ try {
   assert.deepEqual(configChanges.at(-1), { model: "extra", expectedProvider: "claude" });
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.waitForTimeout(300);
-  assert.equal(await page.getByLabel("Model", { exact: true }).inputValue(), "extra", "stale running directory ticks cannot undo optimistic model");
+  await expect(modelTrigger, "stale running directory ticks cannot undo optimistic model").toHaveText("Extra model");
   await openModels();
+  await expect(picker.getByRole("option", { selected: true })).toContainText("Extra model");
   await page.getByLabel("Search models").fill("legacy");
   await page.getByRole("dialog", { name: "Choose model" }).getByRole("option", { name: /Legacy Claude/ }).waitFor();
   await page.getByLabel("Search models").fill("gpt");
@@ -856,6 +866,10 @@ try {
   await page.getByLabel("Thinking", { exact: true }).selectOption("high");
   await page.getByLabel("Mode", { exact: true }).selectOption("full");
   assert.equal(configChanges.length, 1, "target thinking and mode are draft-only");
+  await openModels();
+  await expect(picker.getByRole("button", { name: "Codex", pressed: true })).toBeVisible();
+  await expect(picker.getByRole("option", { selected: true })).toContainText("GPT Switch");
+  await picker.getByRole("option", { selected: true }).click();
   await openModels();
   await page.getByRole("button", { name: "Save as profile…", exact: true }).click();
   await page.getByLabel("Profile name", { exact: true }).fill("Staged profile");
@@ -1058,14 +1072,17 @@ try {
 
   // Latest failed request falls back to the directory, never another unacknowledged value.
   deferConfig = true;
-  await page.getByLabel("Model", { exact: true }).selectOption("extra");
-  await page.getByLabel("Model", { exact: true }).selectOption("legacy");
-  while (deferredConfig.length < 2) await page.waitForTimeout(20);
+  for (const name of ["Extra model", "Legacy Claude"]) {
+    await openModels();
+    await picker.getByLabel("Search models").fill(name);
+    await picker.getByRole("option", { name: new RegExp(name) }).click();
+  }
+  await expect.poll(() => deferredConfig.length).toBe(2);
   await deferredConfig[1].fulfill({ status: 409, json: { error: "B failed" } });
-  await page.waitForFunction(() => document.querySelector('select[aria-label="Model"]').value === "claude-opus-5-5");
+  await expect(modelTrigger).toHaveText("Claude Opus 5.5");
   await deferredConfig[0].fulfill({ status: 409, json: { error: "A failed" } });
   await page.waitForTimeout(100);
-  assert.equal(await page.getByLabel("Model", { exact: true }).inputValue(), "claude-opus-5-5");
+  await expect(modelTrigger).toHaveText("Claude Opus 5.5");
   deferConfig = false;
 
   // Per-conversation switch drafts survive navigation. A provider change off-screen
@@ -1102,10 +1119,13 @@ try {
   deferConfigRead = false;
   provider = "cursor";
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await page.waitForFunction(() => !document.querySelector('select[aria-label="Model"]').disabled);
+  await expect(modelTrigger).toBeEnabled();
   await deferredConfigReads[0].fulfill({ json: { models: [{ id: "stale", label: "Stale provider catalogue" }], modes: [], features: [] } });
   await page.waitForTimeout(100);
-  assert.equal(await page.getByLabel("Model", { exact: true }).locator('option[value="stale"]').count(), 0);
+  await openModels();
+  await picker.getByLabel("Search models").fill("stale");
+  await expect(picker.getByRole("option", { name: /Stale provider catalogue/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   provider = "claude";
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.waitForTimeout(300);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { modelSelection } from "./model-selection.ts";
+import ModelPicker from "./ModelPicker.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { CreateSessionRequest, CheckoutWorktreeOption, ForkContextResult, HostState, ProjectOption, ProviderOption } from "../shared/wire.ts";
 import { expandGenUiSlashPrompt } from "../shared/genui-prompt.ts";
@@ -184,10 +184,20 @@ function showNotice(text: string) {
 }
 
 const promptElement = ref<HTMLTextAreaElement | null>(null);
-const modelSelect = ref<HTMLSelectElement | null>(null);
+const pickerOpen = ref(false);
 function focusModel() {
-  modelSelect.value?.focus();
-  try { (modelSelect.value as HTMLSelectElement & { showPicker?: () => void })?.showPicker?.(); } catch {}
+  if (!busy.value && providers.value?.length) pickerOpen.value = true;
+}
+function selectModel(next: ProviderOption, id: string) {
+  pickerOpen.value = false;
+  if (provider.value !== next.id) {
+    provider.value = next.id;
+    featureValues.value = {};
+    mode.value = next.defaultModeId ?? "";
+    pickModel(id);
+  } else {
+    model.value = id;
+  }
 }
 function cycleThinking() {
   const list = thinkingOptions.value;
@@ -234,7 +244,6 @@ function sessionPolicy(): CreateSessionRequest["toolPolicy"] {
 const selectedHost = computed(() => connected.value.find((h) => h.id === hostId.value));
 const selectedProvider = computed(() => providers.value?.find((p) => p.id === provider.value));
 const models = computed(() => selectedProvider.value?.models ?? []);
-const modelGroups = computed(() => modelSelection(models.value, selectedProvider.value?.shownModels, model.value));
 const selectedModel = computed(() => models.value.find((m) => m.id === model.value));
 const thinkingOptions = computed(() => selectedModel.value?.thinking ?? []);
 const thinkingLabel = computed(() => thinkingOptions.value.find((t) => t.id === thinking.value)?.label ?? thinking.value ?? "Default");
@@ -372,15 +381,9 @@ function pickModel(preferred?: string, preferredThinking?: string) {
 }
 
 watch(hostId, (id) => {
+  pickerOpen.value = false;
   project.value = "";
   void load(id);
-});
-watch(provider, () => {
-  featureValues.value = {};
-  const saved = prefs[hostId.value];
-  pickModel(saved?.provider === provider.value ? saved.model : undefined);
-  const p = selectedProvider.value;
-  if (p && !p.modes.some((m) => m.id === mode.value)) mode.value = p.defaultModeId ?? "";
 });
 watch(model, () => {
   const m = selectedModel.value;
@@ -801,42 +804,18 @@ onUnmounted(() => {
               <Icon name="plus" :size="18" />
             </button>
             <div class="agent-controls">
-              <label
-                class="chip"
-                :class="{ 'is-disabled': busy || !providers }"
-                :title="'Agent: ' + (selectedProvider?.label ?? 'Loading…')"
-              >
+              <button type="button" class="chip" :class="{ 'is-disabled': busy || !providers?.length }"
+                :disabled="busy || !providers?.length" aria-label="Model" aria-haspopup="dialog" :aria-expanded="pickerOpen"
+                :title="(selectedProvider?.label ?? 'Agent') + ' · Model: ' + (selectedModel?.label || model || 'Default')"
+                @click="focusModel" @keydown.down.prevent="focusModel" @keydown.up.prevent="focusModel">
                 <ProviderIcon v-if="provider" :provider="provider" />
                 <Icon v-else name="bot" :size="16" />
-                <span class="chip-text">{{ selectedProvider?.label ?? (providers ? "Agent" : "Loading…") }}</span>
+                <span class="chip-text">{{ selectedModel?.label || model || selectedProvider?.label || (providers ? "Model" : "Loading…") }}</span>
                 <Icon name="chevron" :size="11" class="chip-caret" />
-                <select v-model="provider" aria-label="Agent" :disabled="busy || !providers">
-                  <option v-if="!providers" value="">Loading…</option>
-                  <option v-for="p in providers ?? []" :key="p.id" :value="p.id" :disabled="p.status === 'error'">
-                    {{ p.label }}{{ p.status === "loading" ? " (starting)" : p.status === "error" ? " (error)" : "" }}
-                  </option>
-                </select>
-              </label>
-
-              <label
-                class="chip"
-                :class="{ 'is-disabled': busy || !models.length }"
-                :title="'Model: ' + (selectedModel?.label ?? 'Default')"
-              >
-                <span class="chip-text">{{ selectedModel?.label ?? "Default" }}</span>
-                <Icon name="chevron" :size="11" class="chip-caret" />
-                <select ref="modelSelect" v-model="model" aria-label="Model" :disabled="busy || !models.length">
-                  <option v-if="!models.length" value="">Default</option>
-                  <option v-if="modelGroups.missingCurrent" :value="modelGroups.missingCurrent">{{ modelGroups.missingCurrent }}</option>
-                  <option v-for="m in modelGroups.preferred" :key="m.id" :value="m.id">{{ m.label }}</option>
-                  <optgroup v-if="modelGroups.more.length" label="More models">
-                    <option v-for="m in modelGroups.more" :key="m.id" :value="m.id">{{ m.label }}</option>
-                  </optgroup>
-                  <optgroup v-if="modelGroups.legacy.length" label="Legacy models">
-                    <option v-for="m in modelGroups.legacy" :key="m.id" :value="m.id">{{ m.label }}</option>
-                  </optgroup>
-                </select>
-              </label>
+              </button>
+              <ModelPicker v-if="pickerOpen && providers" :provider="provider" :current="model" :catalog="providers"
+                :host-path="'/hosts/' + encodeURIComponent(hostId)" :api="request"
+                @select="selectModel" @close="pickerOpen = false" />
 
               <label
                 v-if="thinkingOptions.length"

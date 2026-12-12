@@ -272,7 +272,10 @@ try {
               { id: "gpt-5-codex", label: "GPT-5 Codex", isDefault: true, thinking: [{ id: "low", label: "Low" }, { id: "high", label: "High" }], defaultThinkingId: "high" },
             ],
           },
-          { id: "pi", label: "Pi", status: "ready", defaultModeId: null, modes: [], models: [] },
+          { id: "pi", label: "Pi", status: "ready", defaultModeId: null, modes: [], models: [
+            { id: "pi-default", label: "Pi default", isDefault: true, thinking: [] },
+            { id: "pi-other", label: "Pi other", isDefault: false, thinking: [] },
+          ] },
         ],
       });
     if (p.endsWith("/projects"))
@@ -626,7 +629,7 @@ try {
   assert.match(uploads.at(-1).name, /^pasted-\d{8}-\d{6}-\w+\.png$/);
   await page.getByRole("button", { name: "Remove attachment" }).click();
   assert.equal(await page.locator(".attachment-item").count(), 0);
-  assert.equal(await page.getByLabel("Model").inputValue(), "gpt-5");
+  await expect(page.getByRole("button", { name: "Model", exact: true })).toHaveText("GPT-5");
   await page.getByRole("img", { name: /Context window: 250k of 1M/ }).waitFor();
   await page.getByLabel("Thinking").selectOption("low");
   await page.waitForFunction(() => document.querySelector(".chip[title^='Thinking']")?.textContent?.includes("Low"));
@@ -661,7 +664,19 @@ try {
   await page.getByRole("button", { name: "New session in litepaseo" }).click();
   await draft.waitFor();
   await draft.getByLabel("Apply agent profile").selectOption("default-review");
-  await expect(draft.getByLabel("Model")).toHaveValue("gpt-5-codex");
+  const draftModel = draft.getByRole("button", { name: "Model", exact: true });
+  await expect(draftModel).toHaveText("GPT-5 Codex");
+  await draftModel.click();
+  const chooser = page.getByRole("dialog", { name: "Choose model" });
+  await chooser.getByRole("button", { name: "Pi", exact: true }).click();
+  await chooser.getByRole("option", { name: /Pi other/ }).click();
+  await expect(draftModel).toHaveText("Pi other");
+  await draftModel.press("Enter");
+  await expect(chooser.getByRole("option", { selected: true })).toContainText("Pi other");
+  await chooser.getByLabel("Search models").fill("gpt-5-codex");
+  await chooser.getByLabel("Search models").press("Enter");
+  await expect(draftModel).toHaveText("GPT-5 Codex");
+  assert.equal(creations.length, 0);
   await expect(draft.getByLabel("Thinking")).toHaveValue("high");
   assert.equal(await draft.getByLabel("Project").inputValue(), "/code/litepaseo");
   await draft.locator("summary", { hasText: "Tool policy" }).click();
@@ -1239,6 +1254,9 @@ try {
   // Phone: opening a conversation is a history entry; system back returns to the list.
   const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState() });
   phone.on("pageerror", (e) => errors.push(e.message));
+  await phone.route("**/api/hosts/alpha/agents/*/config", route => route.fulfill({ json: {
+    models: [{ id: "gpt-5", label: "GPT-5", thinking: [] }], modes: [], features: [],
+  } }));
   const phoneAgents = [
     {
       ...summary("alpha", []),
@@ -1357,6 +1375,13 @@ try {
     ws.send(JSON.stringify({ type: "ready", mode: "segmented", rate: 24000 }));
   });
   await phone.locator(".composer textarea").fill("Mobile draft");
+  await phone.getByRole("button", { name: "Model", exact: true }).tap();
+  const mobilePicker = phone.getByRole("dialog", { name: "Choose model" });
+  await expect(mobilePicker).toHaveCount(1);
+  await expect(mobilePicker.getByRole("option", { selected: true })).toContainText("GPT-5");
+  await mobilePicker.getByRole("button", { name: "Close model picker" }).tap();
+  await expect(mobilePicker).toBeHidden();
+  await expect(phone.locator(".composer textarea")).toHaveValue("Mobile draft");
   await phone.getByRole("button", { name: "Voice input", exact: true }).click();
   await phone.getByText("Provisional voice text", { exact: true }).waitFor();
   assert.ok(voicePackets > 0, "audio leaves the browser before Stop");

@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import ModelPicker from "./ModelPicker.vue";
-import { modelSelection } from "./model-selection.ts";
 import { computed, ref, watch } from "vue";
 import type { AgentConfigChange, AgentConfigOptions, AgentSummary, PendingProviderSwitch, ProviderOption } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
@@ -30,7 +29,7 @@ const pickerOpen = ref(false);
 const generations = new Map<string, number>();
 let epoch = 0;
 const inFlight = new Set<string>();
-const modelSelect = ref<HTMLSelectElement | null>(null);
+const canPick = computed(() => !props.disabled && !!(options.value?.models.length || options.value?.canSwitchProvider));
 
 function cachedOptions() {
   const hit = cache.get(props.agent.key);
@@ -70,7 +69,6 @@ watch([() => props.agent.key, () => props.agent.provider, () => props.configRevi
 const target = computed(() => props.pendingProviderSwitch);
 const displayedOptions = computed(() => target.value?.provider ?? options.value);
 const model = computed(() => target.value?.model ?? (pending.value.model as string | undefined) ?? props.agent.model ?? null);
-const modelGroups = computed(() => modelSelection(options.value?.models ?? [], options.value?.shownModels, model.value));
 const modelOption = computed(() => displayedOptions.value?.models.find((m) => m.id === model.value) ?? null);
 /** "anthropic/claude-opus-5-5" → "claude-opus-5-5" until the provider's label is known. */
 const modelLabel = computed(() => modelOption.value?.label ?? (model.value ? model.value.split("/").pop()! : "Model"));
@@ -145,17 +143,23 @@ async function change(slot: string, body: AgentConfigChange, value: string | boo
 const pick = (event: Event) => (event.target as HTMLSelectElement).value;
 
 function focusModel() {
-  if (!props.disabled && options.value) pickerOpen.value = true;
+  if (canPick.value) pickerOpen.value = true;
 }
-function closePicker() { pickerOpen.value = false; modelSelect.value?.focus(); }
+function closePicker() { pickerOpen.value = false; }
 function selectModel(provider: ProviderOption, id: string) {
   closePicker();
+  const staged = target.value;
+  if (provider.id === (staged?.provider.id ?? props.agent.provider) && id === model.value) return;
   if (provider.id === props.agent.provider) {
     emit("switch", null);
     void change("model", { model: id }, id, true);
   } else {
     const m = provider.models.find(m => m.id === id);
-    emit("switch", { provider, model: id, ...(provider.defaultModeId ? { modeId: provider.defaultModeId } : {}), ...(m?.defaultThinkingId ? { thinkingOptionId: m.defaultThinkingId } : {}) });
+    const previous = staged?.provider.id === provider.id ? staged : null;
+    const modeId = previous?.modeId ?? provider.defaultModeId;
+    const thinkingOptionId = m?.thinking.some(t => t.id === previous?.thinkingOptionId)
+      ? previous?.thinkingOptionId : m?.defaultThinkingId;
+    emit("switch", { provider, model: id, ...(modeId ? { modeId } : {}), ...(thinkingOptionId ? { thinkingOptionId } : {}) });
   }
 }
 function cycleThinking() {
@@ -180,31 +184,13 @@ const RING = 2 * Math.PI * 7;
 
 <template>
   <div class="agent-controls">
-    <label class="chip" :class="{ 'is-disabled': disabled || !options?.models.length }" :title="agent.provider + ' · Model: ' + modelLabel">
-      <ProviderIcon :provider="target?.provider.id ?? agent.provider" /><span class="chip-text">{{ modelLabel }}</span><Icon name="chevron" :size="11" class="chip-caret" />
-      <select
-        ref="modelSelect"
-        aria-label="Model"
-        @click.prevent="focusModel"
-        @keydown.enter.prevent="focusModel"
-        @keydown.space.prevent="focusModel"
-        @keydown.down.prevent="focusModel"
-        @keydown.up.prevent="focusModel"
-        :disabled="disabled || !options?.models.length"
-        :value="model ?? ''"
-        @change="change('model', { model: pick($event) }, pick($event))"
-      >
-
-        <option v-if="modelGroups.missingCurrent" :value="modelGroups.missingCurrent">{{ modelGroups.missingCurrent }}</option>
-                  <option v-for="m in modelGroups.preferred" :key="m.id" :value="m.id">{{ m.label }}</option>
-                  <optgroup v-if="modelGroups.more.length" label="More models">
-                    <option v-for="m in modelGroups.more" :key="m.id" :value="m.id">{{ m.label }}</option>
-                  </optgroup>
-                  <optgroup v-if="modelGroups.legacy.length" label="Legacy models">
-                    <option v-for="m in modelGroups.legacy" :key="m.id" :value="m.id">{{ m.label }}</option>
-                  </optgroup>
-      </select>
-    </label>
+    <button type="button" class="chip" :class="{ 'is-disabled': !canPick }" :disabled="!canPick"
+      aria-label="Model" aria-haspopup="dialog" :aria-expanded="pickerOpen"
+      :title="(target?.provider.label ?? agent.provider) + ' · Model: ' + modelLabel"
+      @click="focusModel" @keydown.down.prevent="focusModel" @keydown.up.prevent="focusModel">
+      <ProviderIcon :provider="target?.provider.id ?? agent.provider" />
+      <span class="chip-text">{{ modelLabel }}</span><Icon name="chevron" :size="11" class="chip-caret" />
+    </button>
     <label v-if="thinkingOptions.length" class="chip" :class="{ 'is-disabled': disabled }" :title="'Thinking: ' + thinkingLabel">
       <Icon name="brain" :size="18" /><span class="chip-text">{{ thinkingLabel }}</span><Icon name="chevron" :size="11" class="chip-caret" />
       <select
@@ -257,7 +243,7 @@ const RING = 2 * Math.PI * 7;
       </svg>
       <span>{{ context.percent }}%</span>
     </span>
-    <ModelPicker v-if="pickerOpen && options" :provider="agent.provider" :current="model" :options="options" :profile-config="{ provider: target?.provider.id ?? agent.provider, model, modeId: mode, thinkingOptionId: thinking }" @notice="emit('notice', $event)" :host-path="path.split('/agents/')[0]!" :api="api" @select="selectModel" @close="closePicker" />
+    <ModelPicker v-if="pickerOpen && options" :provider="agent.provider" :current="model" :options="options" :pending-provider="target?.provider" :profile-config="{ provider: target?.provider.id ?? agent.provider, model, modeId: mode, thinkingOptionId: thinking }" @notice="emit('notice', $event)" :host-path="path.split('/agents/')[0]!" :api="api" @select="selectModel" @close="closePicker" />
   </div>
 </template>
 

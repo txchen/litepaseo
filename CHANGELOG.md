@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.3
+
+- Fix conversation timeline scrolling getting pulled back to the bottom on small upward mouse-wheel scrolls near the tail (for example while a next-message suggestion is loading or turn metrics settle); scrolling back down to the bottom edge re-attaches live tail following.
+
 ## 0.19.2
 
 - Archived `Messages` search now paginates through all archived sessions on connected hosts (newest first, on demand) instead of stopping at the first 100 per host, while keeping Stop/Resume support.

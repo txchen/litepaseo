@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { effectScope, ref } from "vue";
 import { AGENT_PITCH, GROUP_PITCH, DirectoryStore } from "../src/web/directory-store.ts";
-import { useMessageSearch } from "../src/web/use-message-search.ts";
-import type { AgentSummary, HostState, WorkspaceSummary } from "../src/shared/wire.ts";
+import { useMessageSearch, type MessageSearchScope } from "../src/web/use-message-search.ts";
+import type { AgentSummary, ArchivedWorkspaceSummary, HostState, WorkspaceSummary } from "../src/shared/wire.ts";
 
 const thread = (key: string, state: WorkspaceSummary["state"]) => ({
   hostId: "a", key, id: key, project: "test", name: key, state, activityAt: 1,
@@ -29,13 +29,13 @@ test("status groups virtualize boundary rows and maintain their counts after liv
   assert.equal(store.statusHeight(), 0);
 });
 
-const online = () => [{ id: "a" }, { id: "b" }] as HostState[];
+const online = () => [{ id: "a", archivedAgentsFilter: true }, { id: "b", archivedAgentsFilter: false }] as HostState[];
 const agents = () => Array.from({ length: 16 }, (_, i) => ({ id: String(i), key: String(i), hostId: i === 0 ? "offline" : i % 2 ? "a" : "b" } as AgentSummary));
 
-test("cross-host message search is explicit, bounded, and does not skip other sessions on a failure", async () => {
-  const scope = effectScope(), q = ref("find me");
+test("cross-host active message search scans all online sessions with bounded concurrency and tolerates failures", async () => {
+  const scope = effectScope(), q = ref("find me"), mode = ref<MessageSearchScope>("active");
   let calls = 0, active = 0, peak = 0;
-  const search = scope.run(() => useMessageSearch(() => q.value, agents, online, async url => {
+  const search = scope.run(() => useMessageSearch(() => q.value, () => mode.value, agents, online, async url => {
     calls++;
     peak = Math.max(peak, ++active);
     await Promise.resolve(); active--;
@@ -44,24 +44,99 @@ test("cross-host message search is explicit, bounded, and does not skip other se
     return { epoch: "e", locations: [{ seq: 41, role: "user" }] };
   }))!;
   assert.equal(calls, 0);
-  await search.search();
-  assert.equal(calls, 12);
-  assert.equal(peak, 3);
-  assert.equal(search.matches.value.length, 11);
-  assert.match(search.status.value, /1 failed/);
+  assert.equal(search.activeCount.value, 15);
   await search.search();
   assert.equal(calls, 15);
+  assert.equal(peak, 3);
+  assert.equal(search.matches.value.length, 14);
+  assert.equal(search.matches.value[0]?.kind, "active");
+  assert.match(search.status.value, /15 \/ 15 sessions · 14 matches · 1 failed/);
   assert.equal(search.more.value, false);
   q.value = "other";
   assert.equal(search.matches.value.length, 0);
   scope.stop();
 });
 
+test("message search can be cancelled midway, preserving found matches, and resumed", async () => {
+  const scope = effectScope(), q = ref("needle"), mode = ref<MessageSearchScope>("active");
+  let calls = 0;
+  let releaseBatch!: () => void;
+  const secondBatchGate = new Promise<void>(resolve => { releaseBatch = resolve; });
+  let holdSecondBatch = true;
+  const search = scope.run(() => useMessageSearch(() => q.value, () => mode.value, agents, online, async () => {
+    calls++;
+    if (calls > 3 && calls <= 6 && holdSecondBatch) await secondBatchGate;
+    return { epoch: "e", locations: [{ seq: 7, role: "assistant" }] };
+  }))!;
+  const firstRun = search.search();
+  // Wait for first batch (3) to finish and second batch (3) to pause.
+  for (let i = 0; i < 10 && calls < 6; i++) await Promise.resolve();
+  assert.equal(search.scanned.value, 3);
+  assert.equal(search.matches.value.length, 3);
+  assert.equal(search.busy.value, true);
+
+  search.cancel();
+  assert.equal(search.busy.value, false);
+  assert.equal(search.cancelled.value, true);
+  assert.equal(search.more.value, true);
+  assert.equal(search.matches.value.length, 3);
+  assert.match(search.status.value, /Cancelled/);
+
+  holdSecondBatch = false;
+  releaseBatch();
+  await firstRun;
+  // Cancelled in-flight batch must not append matches or advance scanned count.
+  assert.equal(search.scanned.value, 3);
+  assert.equal(search.matches.value.length, 3);
+
+  // Resuming continues from index 3 and completes all 15 sessions.
+  await search.search();
+  assert.equal(search.scanned.value, 15);
+  assert.equal(search.matches.value.length, 15);
+  assert.equal(search.more.value, false);
+  assert.equal(search.cancelled.value, false);
+  scope.stop();
+});
+
+test("archived message search lists archived agents on capable hosts and scans their timelines", async () => {
+  const scope = effectScope(), q = ref("legacy"), mode = ref<MessageSearchScope>("archived");
+  const urls: string[] = [];
+  const archivedItems: ArchivedWorkspaceSummary[] = [
+    { hostId: "a", workspaceId: "w1", id: "arch-1", name: "Old task", project: "repo", branch: null, archivedAt: "2026-12-01T00:00:00Z", provider: "codex", resumable: true },
+    { hostId: "a", workspaceId: "w2", id: "arch-2", name: "Older task", project: "repo", branch: null, archivedAt: "2026-11-01T00:00:00Z", provider: "claude", resumable: false },
+  ];
+  const search = scope.run(() => useMessageSearch(() => q.value, () => mode.value, agents, online, async url => {
+    urls.push(url);
+    if (url === "/hosts/a/archived-agents") return archivedItems;
+    if (url === "/hosts/a/agents/arch-1/search?q=legacy") return { epoch: "e1", locations: [{ seq: 12, role: "user" }] };
+    if (url === "/hosts/a/agents/arch-2/search?q=legacy") return { epoch: "e2", locations: [] };
+    throw new Error("unexpected url: " + url);
+  }))!;
+  assert.equal(search.archivedHostsCount.value, 1);
+  await search.search();
+  assert.deepEqual(urls, [
+    "/hosts/a/archived-agents",
+    "/hosts/a/agents/arch-1/search?q=legacy",
+    "/hosts/a/agents/arch-2/search?q=legacy",
+  ]);
+  assert.equal(search.scanned.value, 2);
+  assert.equal(search.total.value, 2);
+  assert.equal(search.matches.value.length, 1);
+  assert.equal(search.matches.value[0]?.kind, "archived");
+  assert.equal(search.matches.value[0]?.kind === "archived" && search.matches.value[0].archived.id, "arch-1");
+
+  // Switching scope resets matches without needing a query change.
+  mode.value = "active";
+  assert.equal(search.matches.value.length, 0);
+  assert.equal(search.scanned.value, 0);
+  scope.stop();
+});
+
 test("a dismissed or superseded search discards late answers and starts no further probes", async () => {
-  const q = ref("a"), scope = effectScope();
+  const q = ref("a"), mode = ref<MessageSearchScope>("active"), scope = effectScope();
   let calls = 0, release!: () => void;
   const wait = new Promise<void>(resolve => { release = resolve; });
-  const search = scope.run(() => useMessageSearch(() => q.value, agents, online, async () => {
+  const search = scope.run(() => useMessageSearch(() => q.value, () => mode.value, agents, online, async () => {
     calls++; await wait; return { epoch: "e", locations: [{ seq: 1, role: "user" }] };
   }))!;
   const pending = search.search();

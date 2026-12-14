@@ -5,7 +5,7 @@ import Icon from "./Icon.vue";
 import ModelPicker from "./ModelPicker.vue";
 import { agentPath, type Api } from "./use-api.ts";
 import { useDialog } from "./use-dialog.ts";
-import { useMessageSearch } from "./use-message-search.ts";
+import { useMessageSearch, type MessageSearchScope } from "./use-message-search.ts";
 
 export interface CommandAction {
   id: string;
@@ -50,6 +50,7 @@ const emit = defineEmits<{
 type Mode = "prompts" | "workspaces" | "sessions" | "messages" | "files" | "actions";
 const sheet = ref<HTMLElement | null>(null), input = ref<HTMLInputElement | null>(null), list = ref<HTMLElement | null>(null);
 const mode = ref<Mode>(props.startRecent ? "sessions" : "workspaces");
+const messageScope = ref<MessageSearchScope>("active");
 const query = ref(""), index = ref(0);
 const parent = ref<{ id: string; title: string; query: string; index: number; top: number }>();
 const submenu = computed(() => props.actions.find(a => a.id === parent.value?.id));
@@ -86,7 +87,7 @@ function enter(action: CommandAction) {
   if (!models.value) input.value?.focus();
 }
 function resetIndex() { index.value = 0; if (list.value) list.value.scrollTop = 0; }
-watch([mode, query], resetIndex, { flush: "sync" });
+watch([mode, messageScope, query], resetIndex, { flush: "sync" });
 function tab(id: Mode) {
   // Messages are opt-in; never reuse their text in live archive or file queries.
   if (id !== mode.value && (mode.value === "messages" || id === "messages")) query.value = "";
@@ -138,7 +139,13 @@ watch([mode, query, () => props.activeAgent?.key], ([page, raw], _, cleanup) => 
   }, page === "files" ? 120 : 250);
   cleanup(() => { live = false; clearTimeout(timer); });
 });
-const messages = useMessageSearch(() => mode.value === "messages" ? query.value.trim() : "", () => props.agents, () => connected.value, props.api);
+const messages = useMessageSearch(
+  () => (mode.value === "messages" ? query.value.trim() : ""),
+  () => messageScope.value,
+  () => props.agents,
+  () => connected.value,
+  props.api,
+);
 interface Row { key: string; icon: string; title: string; sub: string; badge?: string; shortcut?: string; run: () => void }
 const context = (a: AgentSummary) => {
   const w = workspaces.value.get(`${a.hostId}:${a.workspaceId}`);
@@ -156,14 +163,46 @@ const results = computed<Row[]>(() => {
     }));
   }
   if (mode.value === "messages") {
-    const rows: Row[] = messages.matches.value.map(({ agent: a, seq, epoch, role }) => ({
-      key: `hit:${a.key}:${seq}`, title: a.title || a.project, sub: context(a), icon: "chat",
-      badge: `${role === "assistant" ? "reply" : "you"} #${seq}`, run: () => finish(() => emit("jump", a.key, seq, epoch)),
-    }));
-    if (tokens.length && !messages.busy.value && messages.more.value) rows.push({
-      key: "search", icon: "search", title: messages.scanned.value ? "Search next sessions" : "Search connected hosts",
-      sub: "Up to 12 sessions per batch · first match in each", run: () => void messages.search(),
+    const rows: Row[] = messages.matches.value.map(hit => {
+      const roleLabel = hit.role === "assistant" ? "reply" : "you";
+      if (hit.kind === "active") {
+        const a = hit.agent;
+        return {
+          key: `hit:${a.key}:${hit.seq}`, title: a.title || a.project, sub: context(a), icon: "chat",
+          badge: `${roleLabel} #${hit.seq}`, run: () => finish(() => emit("jump", a.key, hit.seq, hit.epoch)),
+        };
+      }
+      const a = hit.archived;
+      const workspaceId = a.workspaceId;
+      const reopen = !!workspaceId && workspaces.value.has(`${a.hostId}:${workspaceId}`);
+      const canReopen = reopen && !!a.resumable;
+      const canRestore = !reopen && !!workspaceId;
+      const actionLabel = canReopen ? "reopen" : canRestore ? "restore workspace" : "archived";
+      return {
+        key: `arch-hit:${a.hostId}:${a.id}:${hit.seq}`, title: a.name, icon: "archive",
+        sub: [host(a.hostId), a.project, a.provider, "archived"].filter(Boolean).join(" · "),
+        badge: `${roleLabel} #${hit.seq} · ${actionLabel}`,
+        run: () => {
+          if (canReopen) finish(() => emit("reopen", a));
+          else if (canRestore) finish(() => emit("restoreArchived", a.hostId, workspaceId!));
+        },
+      };
     });
+    const canStart = messageScope.value === "active"
+      ? messages.activeCount.value > 0
+      : messages.archivedHostsCount.value > 0;
+    if (tokens.length && !messages.busy.value && messages.more.value && canStart) {
+      const remaining = messages.total.value - messages.scanned.value;
+      const title = messages.cancelled.value && messages.scanned.value > 0
+        ? `Resume search (${remaining} remaining)`
+        : messageScope.value === "active"
+          ? `Search all ${messages.activeCount.value} active ${messages.activeCount.value === 1 ? "session" : "sessions"}`
+          : "Search archived sessions";
+      const sub = messageScope.value === "archived"
+        ? "Expensive scan (up to 100 archived sessions per host) · 3 at a time · cancel anytime"
+        : "Expensive scan across connected hosts · 3 at a time · cancel anytime";
+      rows.push({ key: "search", icon: "search", title, sub, run: () => void messages.search() });
+    }
     return rows;
   }
   if (mode.value === "files") return files.value.map(f => ({
@@ -241,7 +280,18 @@ function onKey(event: KeyboardEvent) {
           <button v-for="t in tabs" :key="t.id" type="button" role="tab" class="cc-tab" :class="{ chosen: mode === t.id }"
             :aria-selected="mode === t.id" :disabled="t.id === 'files' && !activeAgent" @click="tab(t.id)">{{ t.label }}</button>
         </div>
-        <small v-if="mode === 'messages'" class="cc-status" role="status">{{ messages.status.value }}</small>
+        <div v-if="mode === 'messages'" class="cc-msg-bar">
+          <div class="segmented segmented-sm" role="radiogroup" aria-label="Message search scope">
+            <button type="button" role="radio" :aria-checked="messageScope === 'active'" :class="{ chosen: messageScope === 'active' }"
+              @click="messageScope = 'active'; input?.focus()">Active</button>
+            <button type="button" role="radio" :aria-checked="messageScope === 'archived'" :class="{ chosen: messageScope === 'archived' }"
+              :disabled="!messages.archivedHostsCount.value"
+              :title="messages.archivedHostsCount.value ? 'Search archived sessions' : 'No connected host supports archived session search'"
+              @click="messageScope = 'archived'; input?.focus()">Archived</button>
+          </div>
+          <small class="cc-msg-status" role="status">{{ messages.status.value }}</small>
+          <button v-if="messages.busy.value" type="button" class="btn btn-sm cc-stop" @click="messages.cancel()">Stop</button>
+        </div>
         <small v-if="failures" class="cc-status" role="status">Some results could not be loaded.</small>
         <div ref="list" class="cc-list" role="listbox">
           <p v-if="!results.length && mode !== 'messages'" class="cc-empty">{{ loading || (mode === 'prompts' && !promptIndex && !failures) ? 'Searching…' : 'No matches.' }}</p>
@@ -259,4 +309,18 @@ function onKey(event: KeyboardEvent) {
 <style scoped>
 .cc-tabs { overflow-x: auto; flex-shrink: 0; }
 .cc-status { padding: 8px 14px; color: var(--fg-muted); }
+.cc-msg-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.cc-msg-status {
+  flex: 1;
+  min-width: 140px;
+  color: var(--fg-muted);
+}
+.cc-stop { flex-shrink: 0; }
 </style>

@@ -864,6 +864,17 @@ try {
   await commandInput.fill("research");
   await expect(center.getByRole("option", { name: /Archived research/ })).toContainText("reopen");
   assert.deepEqual(leaked, []);
+  await page.route("**/api/hosts/alpha/archived-agents", route => route.fulfill({ json: [{
+    hostId: "alpha", workspaceId: "w-alpha", id: "archived", name: "Archived research", project: "litepaseo", provider: "codex", archivedAt: "2026-12-01T00:00:00Z", resumable: true,
+  }] }));
+  await page.route("**/api/hosts/alpha/agents/archived/search?*", route => route.fulfill({ json: {
+    epoch: "arch-e", locations: [{ seq: 9, role: "assistant" }], nextCursor: null,
+  } }));
+  await center.getByRole("tab", { name: "Messages" }).click();
+  await center.getByRole("radio", { name: "Archived" }).click();
+  await commandInput.fill("archivedMatch");
+  await center.getByRole("option", { name: "Search archived sessions" }).click();
+  await expect(center.getByRole("option", { name: /Archived research/ })).toContainText("reply #9 · reopen");
   await center.getByRole("tab", { name: "Actions" }).click();
   await commandInput.fill("theme");
   await commandInput.press("Enter");

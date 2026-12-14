@@ -1317,7 +1317,7 @@ try {
   const cc = page.getByRole("dialog", { name: "Command center" });
   await cc.getByRole("tab", { name: "Messages" }).click();
   await cc.getByLabel("Command center search").fill("question");
-  await cc.getByRole("option", { name: /Search connected hosts/ }).click();
+  await cc.getByRole("option", { name: /Search all \d+ active session/ }).click();
   await cc.getByRole("option", { name: /Long conversation.*#301/ }).first().click();
   await page.locator('.timeline [data-seq-start="301"]').waitFor();
   // A file link opened in a new tab loads the app, selects the session and opens the file.

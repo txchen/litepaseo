@@ -12,10 +12,13 @@ type Target =
   | { kind: "active"; agent: AgentSummary }
   | { kind: "archived"; archived: ArchivedWorkspaceSummary };
 
+type HostPage = { hostId: string; cursor: string | null; done: boolean };
+
 /**
  * The daemon has no cross-session search. Only scan after explicit user confirmation, three
  * sessions at a time, with cancellation at any point. Active and archived sessions are searched
- * separately so an active search never pays for archived history.
+ * separately so an active search never pays for archived history; archived search pages through
+ * all history newest-first on demand.
  */
 export function useMessageSearch(
   query: () => string,
@@ -28,6 +31,8 @@ export function useMessageSearch(
   // Changing the query or cancelling invalidates results and stops new probes, but does not abort in-flight RPCs.
   let draining: Promise<unknown> | undefined;
   let targets: Target[] = [];
+  let hostPages: HostPage[] = [];
+  let seenArchived = new Set<string>();
   let targetsLoaded = false;
 
   const matches = shallowRef<MessageHit[]>([]);
@@ -36,6 +41,7 @@ export function useMessageSearch(
   const failures = ref(0);
   const busy = ref(false);
   const loadingTargets = ref(false);
+  const hasMorePages = ref(false);
   const cancelled = ref(false);
   const more = ref(true);
 
@@ -48,10 +54,12 @@ export function useMessageSearch(
   function reset() {
     generation++;
     targets = [];
+    hostPages = [];
+    seenArchived = new Set();
     targetsLoaded = false;
     matches.value = [];
     scanned.value = total.value = failures.value = 0;
-    busy.value = loadingTargets.value = cancelled.value = false;
+    busy.value = loadingTargets.value = hasMorePages.value = cancelled.value = false;
     more.value = true;
   }
 
@@ -59,23 +67,27 @@ export function useMessageSearch(
   onScopeDispose(() => generation++);
 
   const status = computed(() => {
-    if (loadingTargets.value) return "Loading archived sessions from connected hosts…";
+    if (loadingTargets.value && !scanned.value) return "Loading archived sessions from connected hosts…";
     if (!busy.value && !scanned.value && !cancelled.value && more.value) {
       if (scope() === "archived") {
         return archivedHostsCount.value
-          ? "Search archived sessions on connected hosts (up to 100 per host). Confirm to start."
+          ? "Search all archived sessions on connected hosts (newest first). Confirm to start."
           : "No connected host supports archived session search.";
       }
       return activeCount.value
         ? `Search ${activeCount.value} active session${activeCount.value === 1 ? "" : "s"} on connected hosts. Confirm to start.`
         : "No active sessions on connected hosts.";
     }
-    const progress = `${scanned.value} / ${total.value} sessions · ${matches.value.length} ${matches.value.length === 1 ? "match" : "matches"}`;
-    return (
-      progress +
-      (failures.value ? ` · ${failures.value} failed` : "") +
-      (busy.value ? " · Searching…" : cancelled.value && more.value ? " · Cancelled" : "")
-    );
+    const totalLabel = `${total.value}${hasMorePages.value ? "+" : ""}`;
+    const progress = `${scanned.value} / ${totalLabel} sessions · ${matches.value.length} ${matches.value.length === 1 ? "match" : "matches"}`;
+    const state = loadingTargets.value
+      ? " · Loading older archived sessions…"
+      : busy.value
+        ? " · Searching…"
+        : cancelled.value && more.value
+          ? " · Cancelled"
+          : "";
+    return progress + (failures.value ? ` · ${failures.value} failed` : "") + state;
   });
 
   function cancel() {
@@ -104,63 +116,96 @@ export function useMessageSearch(
           .filter(a => online.has(a.hostId))
           .map(agent => ({ kind: "active" as const, agent }));
         total.value = targets.length;
-        targetsLoaded = true;
+        hasMorePages.value = false;
       } else {
-        loadingTargets.value = true;
-        const archHosts = hosts().filter(h => h.archivedAgentsFilter);
+        hostPages = hosts()
+          .filter(h => h.archivedAgentsFilter)
+          .map(h => ({ hostId: h.id, cursor: null, done: false }));
+        hasMorePages.value = hostPages.length > 0;
+      }
+      targetsLoaded = true;
+    }
+
+    while (true) {
+      while (scanned.value < targets.length) {
+        const batch = targets.slice(scanned.value, scanned.value + 3);
         const pending = Promise.allSettled(
-          archHosts.map(h => api(`/hosts/${encodeURIComponent(h.id)}/archived-agents`)),
+          batch.map(async (target): Promise<MessageHit | null> => {
+            const ref = target.kind === "active" ? target.agent : target.archived;
+            const data = await api(`${agentPath(ref)}/search?q=${encodeURIComponent(term)}`);
+            const first = data.locations[0];
+            if (!first) return null;
+            return target.kind === "active"
+              ? { kind: "active", agent: target.agent, epoch: data.epoch, seq: first.seq, role: first.role }
+              : { kind: "archived", archived: target.archived, epoch: data.epoch, seq: first.seq, role: first.role };
+          }),
         );
         draining = pending;
         const replies = await pending;
         draining = undefined;
         if (token !== generation) return;
-        const items: ArchivedWorkspaceSummary[] = [];
-        const seen = new Set<string>();
         for (const reply of replies) {
-          if (reply.status === "rejected" || !Array.isArray(reply.value)) {
-            failures.value++;
-            continue;
-          }
-          for (const item of reply.value as ArchivedWorkspaceSummary[]) {
-            const key = `${item.hostId}:${item.id}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            items.push(item);
-          }
+          if (reply.status === "rejected") failures.value++;
+          else if (reply.value) matches.value = [...matches.value, reply.value];
         }
-        items.sort((a, b) => Date.parse(b.archivedAt) - Date.parse(a.archivedAt));
-        targets = items.map(archived => ({ kind: "archived" as const, archived }));
-        total.value = targets.length;
-        targetsLoaded = true;
-        loadingTargets.value = false;
+        scanned.value += batch.length;
       }
-    }
 
-    while (scanned.value < targets.length) {
-      const batch = targets.slice(scanned.value, scanned.value + 3);
+      const pendingHosts = hostPages.filter(h => !h.done);
+      if (!pendingHosts.length) break;
+
+      loadingTargets.value = true;
       const pending = Promise.allSettled(
-        batch.map(async (target): Promise<MessageHit | null> => {
-          const ref = target.kind === "active" ? target.agent : target.archived;
-          const data = await api(`${agentPath(ref)}/search?q=${encodeURIComponent(term)}`);
-          const first = data.locations[0];
-          if (!first) return null;
-          return target.kind === "active"
-            ? { kind: "active", agent: target.agent, epoch: data.epoch, seq: first.seq, role: first.role }
-            : { kind: "archived", archived: target.archived, epoch: data.epoch, seq: first.seq, role: first.role };
+        pendingHosts.map(h => {
+          const params = new URLSearchParams({ paged: "1" });
+          if (h.cursor) params.set("cursor", h.cursor);
+          return api(`/hosts/${encodeURIComponent(h.hostId)}/archived-agents?${params}`);
         }),
       );
       draining = pending;
       const replies = await pending;
       draining = undefined;
       if (token !== generation) return;
-      for (const reply of replies) {
-        if (reply.status === "rejected") failures.value++;
-        else if (reply.value) matches.value = [...matches.value, reply.value];
+      loadingTargets.value = false;
+
+      const pageItems: ArchivedWorkspaceSummary[] = [];
+      for (let i = 0; i < replies.length; i++) {
+        const host = pendingHosts[i]!;
+        const reply = replies[i]!;
+        if (reply.status === "rejected" || !reply.value) {
+          failures.value++;
+          host.done = true;
+          continue;
+        }
+        const raw = reply.value;
+        const items: ArchivedWorkspaceSummary[] = Array.isArray(raw)
+          ? raw
+          : Array.isArray(raw.items)
+            ? raw.items
+            : [];
+        const nextCursor: string | null = Array.isArray(raw)
+          ? null
+          : typeof raw.nextCursor === "string" && raw.nextCursor && raw.nextCursor !== host.cursor
+            ? raw.nextCursor
+            : null;
+        host.cursor = nextCursor;
+        host.done = !nextCursor;
+        for (const item of items) {
+          const key = `${item.hostId}:${item.id}`;
+          if (seenArchived.has(key)) continue;
+          seenArchived.add(key);
+          pageItems.push(item);
+        }
       }
-      scanned.value += batch.length;
+      hasMorePages.value = hostPages.some(h => !h.done);
+      if (pageItems.length) {
+        pageItems.sort((a, b) => Date.parse(b.archivedAt) - Date.parse(a.archivedAt));
+        for (const archived of pageItems) targets.push({ kind: "archived", archived });
+        total.value = targets.length;
+      }
     }
 
+    hasMorePages.value = false;
     more.value = false;
     busy.value = false;
   }
@@ -171,6 +216,7 @@ export function useMessageSearch(
     total,
     busy,
     loadingTargets,
+    hasMorePages,
     cancelled,
     more,
     activeCount,

@@ -98,32 +98,42 @@ test("message search can be cancelled midway, preserving found matches, and resu
   scope.stop();
 });
 
-test("archived message search lists archived agents on capable hosts and scans their timelines", async () => {
+test("archived message search paginates through all archived agents on capable hosts", async () => {
   const scope = effectScope(), q = ref("legacy"), mode = ref<MessageSearchScope>("archived");
   const urls: string[] = [];
-  const archivedItems: ArchivedWorkspaceSummary[] = [
+  const page1: ArchivedWorkspaceSummary[] = [
     { hostId: "a", workspaceId: "w1", id: "arch-1", name: "Old task", project: "repo", branch: null, archivedAt: "2026-12-01T00:00:00Z", provider: "codex", resumable: true },
     { hostId: "a", workspaceId: "w2", id: "arch-2", name: "Older task", project: "repo", branch: null, archivedAt: "2026-11-01T00:00:00Z", provider: "claude", resumable: false },
   ];
+  const page2: ArchivedWorkspaceSummary[] = [
+    // Duplicate arch-2 should be deduplicated; arch-3 is scanned on page 2.
+    page1[1]!,
+    { hostId: "a", workspaceId: "w3", id: "arch-3", name: "Oldest task", project: "repo", branch: null, archivedAt: "2026-10-01T00:00:00Z", provider: "codex", resumable: true },
+  ];
   const search = scope.run(() => useMessageSearch(() => q.value, () => mode.value, agents, online, async url => {
     urls.push(url);
-    if (url === "/hosts/a/archived-agents") return archivedItems;
+    if (url === "/hosts/a/archived-agents?paged=1") return { items: page1, nextCursor: "p2" };
+    if (url === "/hosts/a/archived-agents?paged=1&cursor=p2") return { items: page2, nextCursor: null };
     if (url === "/hosts/a/agents/arch-1/search?q=legacy") return { epoch: "e1", locations: [{ seq: 12, role: "user" }] };
     if (url === "/hosts/a/agents/arch-2/search?q=legacy") return { epoch: "e2", locations: [] };
+    if (url === "/hosts/a/agents/arch-3/search?q=legacy") return { epoch: "e3", locations: [{ seq: 4, role: "assistant" }] };
     throw new Error("unexpected url: " + url);
   }))!;
   assert.equal(search.archivedHostsCount.value, 1);
   await search.search();
   assert.deepEqual(urls, [
-    "/hosts/a/archived-agents",
+    "/hosts/a/archived-agents?paged=1",
     "/hosts/a/agents/arch-1/search?q=legacy",
     "/hosts/a/agents/arch-2/search?q=legacy",
+    "/hosts/a/archived-agents?paged=1&cursor=p2",
+    "/hosts/a/agents/arch-3/search?q=legacy",
   ]);
-  assert.equal(search.scanned.value, 2);
-  assert.equal(search.total.value, 2);
-  assert.equal(search.matches.value.length, 1);
-  assert.equal(search.matches.value[0]?.kind, "archived");
+  assert.equal(search.scanned.value, 3);
+  assert.equal(search.total.value, 3);
+  assert.equal(search.hasMorePages.value, false);
+  assert.equal(search.matches.value.length, 2);
   assert.equal(search.matches.value[0]?.kind === "archived" && search.matches.value[0].archived.id, "arch-1");
+  assert.equal(search.matches.value[1]?.kind === "archived" && search.matches.value[1].archived.id, "arch-3");
 
   // Switching scope resets matches without needing a query change.
   mode.value = "active";

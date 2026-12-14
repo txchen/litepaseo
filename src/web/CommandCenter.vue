@@ -193,13 +193,14 @@ const results = computed<Row[]>(() => {
       : messages.archivedHostsCount.value > 0;
     if (tokens.length && !messages.busy.value && messages.more.value && canStart) {
       const remaining = messages.total.value - messages.scanned.value;
+      const remainingLabel = `${remaining}${messages.hasMorePages.value ? "+" : ""}`;
       const title = messages.cancelled.value && messages.scanned.value > 0
-        ? `Resume search (${remaining} remaining)`
+        ? `Resume search (${remainingLabel} remaining)`
         : messageScope.value === "active"
           ? `Search all ${messages.activeCount.value} active ${messages.activeCount.value === 1 ? "session" : "sessions"}`
-          : "Search archived sessions";
+          : "Search all archived sessions";
       const sub = messageScope.value === "archived"
-        ? "Expensive scan (up to 100 archived sessions per host) · 3 at a time · cancel anytime"
+        ? "Expensive scan across all archived history (newest first) · 3 at a time · cancel anytime"
         : "Expensive scan across connected hosts · 3 at a time · cancel anytime";
       rows.push({ key: "search", icon: "search", title, sub, run: () => void messages.search() });
     }

@@ -76,9 +76,10 @@ test("native archive/search, server-owned resume handles and tool policies are c
       assert.equal(query, "feature");
       return { workspaces: [{ workspaceId: "ws", name: "Empty", projectName: "P", branch: "feature", agents: [], archivedAt: "2026-01-01" }] };
     },
-    fetchAgentHistory: async ({ filter }: { filter: unknown }) => {
+    fetchAgentHistory: async ({ filter, page }: { filter: unknown; page?: { cursor?: string } }) => {
       assert.deepEqual(filter, { workspaceId: "w", archivedOnly: true, excludeSubagents: true });
-      return { entries: [{ agent: archived }, { agent: { ...archived, workspaceId: "other" } }] };
+      if (page?.cursor === "c2") return { entries: [{ agent: { ...archived, id: "a2" } }], pageInfo: { hasMore: false, nextCursor: null } };
+      return { entries: [{ agent: archived }, { agent: { ...archived, workspaceId: "other" } }], pageInfo: { hasMore: true, nextCursor: "c2" } };
     },
     fetchAgent: async () => ({ agent: archived }),
     resumeAgent: async (handle: unknown) => { assert.deepEqual(handle, persistence); resumed++; return { id: "a" }; },
@@ -101,6 +102,12 @@ test("native archive/search, server-owned resume handles and tool policies are c
     const agents = await (await request("/workspaces/w/archived-agents")).json();
     assert.equal(agents.length, 1);
     assert.equal(JSON.stringify(agents).includes(persistence.sessionId), false);
+    const paged1 = await (await request("/workspaces/w/archived-agents?paged=1")).json();
+    assert.equal(paged1.items.length, 1);
+    assert.equal(paged1.nextCursor, "c2");
+    const paged2 = await (await request("/workspaces/w/archived-agents?paged=1&cursor=c2")).json();
+    assert.equal(paged2.items[0].id, "a2");
+    assert.equal(paged2.nextCursor, null);
     assert.equal((await request("/workspaces/other/archived-agents/a/restore", {})).status, 409);
     assert.equal((await request("/workspaces/w/archived-agents/a/restore", { handle: "fake" })).status, 200);
     assert.equal(resumed, 1);

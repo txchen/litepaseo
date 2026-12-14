@@ -314,16 +314,24 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     if (!driver.getLastServerInfoMessage?.()?.features?.archivedAgentsFilter)
       return c.json({ error: "This host does not support archived agent search." }, 409);
     const search = z.string().trim().max(200).optional().parse(c.req.query("q"));
+    const paged = c.req.query("paged") === "1";
+    const cursor = paged ? z.string().min(1).max(500).optional().parse(c.req.query("cursor") || undefined) : undefined;
     try {
-      const { entries } = await driver.fetchAgentHistory({
+      const res = await driver.fetchAgentHistory({
         filter: { workspaceId, archivedOnly: true, excludeSubagents: true },
-        search: search || undefined, sort: [{ key: "archived_at", direction: "desc" }], page: { limit: 100 },
+        search: search || undefined,
+        sort: [{ key: "archived_at", direction: "desc" }],
+        page: { limit: 100, ...(cursor ? { cursor } : {}) },
       });
-      return c.json(entries.flatMap(({ agent, project }) => agent.archivedAt && agent.workspaceId && (!workspaceId || agent.workspaceId === workspaceId) ? [{
+      const items = res.entries.flatMap(({ agent, project }) => agent.archivedAt && agent.workspaceId && (!workspaceId || agent.workspaceId === workspaceId) ? [{
         hostId, workspaceId: agent.workspaceId, id: agent.id, name: agent.title || agent.provider,
         provider: agent.provider, project: project?.projectName || agent.provider, branch: null, archivedAt: agent.archivedAt,
         resumable: !!agent.persistence?.sessionId,
-      } satisfies ArchivedWorkspaceSummary] : []));
+      } satisfies ArchivedWorkspaceSummary] : []);
+      if (!paged) return c.json(items);
+      const pageInfo = (res as { pageInfo?: { hasMore?: boolean; nextCursor?: string | null } }).pageInfo;
+      const nextCursor = pageInfo?.hasMore && pageInfo.nextCursor && pageInfo.nextCursor !== cursor ? pageInfo.nextCursor : null;
+      return c.json({ items, nextCursor });
     } catch (error) {
       return c.json({ error: errorMessage(error, "Could not load archived agents.") }, 502);
     }

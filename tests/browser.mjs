@@ -567,6 +567,38 @@ try {
     return el.querySelector('pre')?.textContent?.includes('const line = 1;')
       && el.scrollHeight > el.clientHeight + 200 && el.scrollHeight - el.scrollTop - el.clientHeight < 5;
   });
+  // Even a small upward mouse-wheel tick (< 120px from the bottom) must unfollow the live tail
+  // so tail updates/resizes (such as next-message suggestion loading/ready) do not yank it back.
+  const timelineBox = await page.locator('.timeline').boundingBox();
+  await page.mouse.move(timelineBox.x + timelineBox.width / 2, timelineBox.y + timelineBox.height / 2);
+  await page.mouse.wheel(0, -60);
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.timeline');
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    return dist >= 40 && dist < 120;
+  });
+  const topAfterSmallWheelUp = await page.locator('.timeline').evaluate(el => el.scrollTop);
+  markdownOverride += '\n\nTail growth while scrolled slightly up\n\nSecond tail line';
+  await resync();
+  await page.getByText('Second tail line', { exact: true }).waitFor();
+  await page.waitForTimeout(100);
+  assert.ok(
+    Math.abs(await page.locator('.timeline').evaluate(el => el.scrollTop) - topAfterSmallWheelUp) < 2,
+    'Small upward wheel scroll near the bottom must not be pulled back to the tail',
+  );
+  // Scrolling back down to the bottom edge re-attaches live tail following.
+  await page.mouse.wheel(0, 600);
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.timeline');
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 5;
+  });
+  markdownOverride += '\n\nReattached tail line';
+  await resync();
+  await page.getByText('Reattached tail line', { exact: true }).waitFor();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.timeline');
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 5;
+  });
   await page.locator('.timeline').evaluate(el => { el.scrollTop = 0; });
   await page.waitForTimeout(100);
   markdownOverride += '\n\nMore output';

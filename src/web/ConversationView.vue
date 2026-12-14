@@ -526,11 +526,11 @@ function receive(data: unknown) {
   // which would close the stream and reconnect into the same message over and over.
   if (!Array.isArray(ops)) return;
   opening.message(message);
-  const stick = !historyRows.value && (nearBottom() || !s.ready);
   const failure = ops.find((op) => op.type === "error");
   timelineNotice.value = failure?.type === "error" ? failure.message : "";
   const epoch = s.epoch;
   const wasReady = s.ready;
+  const stick = !historyRows.value && (followLatest || !wasReady);
   s.apply(ops);
   if (props.optimistic) {
     if (epoch && epoch !== s.epoch) props.optimistic.clearAgent(props.agent.key, true);
@@ -545,48 +545,61 @@ function receive(data: unknown) {
     historyRows.value = null;
     historyNewer.value = [];
     scrollToBottom();
+  } else if (stick) {
+    if (!wasReady) scrollToBottom();
+    else followTail();
   }
-  if (stick) scrollToBottom();
 }
 
 // ---- Scrolling --------------------------------------------------------------------------------
-// Async Markdown nodes can acquire height after the SSE update's nextTick.
-// Follow that layout only while the reader remains at the live tail.
+// Async Markdown nodes and tail rows (turn footers, next-message suggestions) can acquire height
+// after an update's nextTick. Follow that layout only while the reader remains at the live tail:
+// any upward scroll—even a small wheel tick near the bottom—detaches immediately, and only
+// scrolling back down to the bottom edge re-attaches.
+const REATTACH_BOTTOM_PX = 24;
 let followLatest = true;
 /** Where the reader was, restored when a cached conversation comes back into view. */
 let savedTop = 0;
+let lastTop = 0;
 watch(timelineElement, (element, _previous, cleanup) => {
   const inner = element?.querySelector(".timeline-inner");
   if (!element || !inner) return;
-  // Only the reader scrolling up leaves the tail. A programmatic scroll can land short of the
-  // bottom when content grows before its scroll event is dispatched; that must not unfollow.
-  let lastTop = element.scrollTop;
+  lastTop = element.scrollTop;
   const onScroll = () => {
     if (!inView) return;
     const top = element.scrollTop;
     savedTop = top;
-    if (nearBottom()) followLatest = true;
-    else if (top < lastTop - 1) followLatest = false;
     // Pages load ahead of the reader in the direction they scroll; our own anchor
     // corrections after a page swap are not reader intent.
     scheduleActivePrompt();
     // The scroll event of our own correction lands where we put it: not reader intent.
     const ours = programmaticTop !== null && Math.abs(top - programmaticTop) < 2;
-    if (ours) programmaticTop = null;
-    if (!ours && performance.now() >= pagingQuietUntil) {
-      if (top < lastTop - 1) pagingIntent = "up";
-      else if (top > lastTop + 1) pagingIntent = "down";
-      autoPage();
+    programmaticTop = null;
+    if (!ours) {
+      const distance = distanceFromBottom(element);
+      // Content shrinking at the bottom (e.g. working indicator unmounting) clamps scrollTop down
+      // while distance stays ~0; only moving away from the bottom unfollows.
+      if (top < lastTop - 1 && distance > 2) followLatest = false;
+      else if (top > lastTop + 1 && distance <= REATTACH_BOTTOM_PX) followLatest = true;
+      if (performance.now() >= pagingQuietUntil) {
+        if (top < lastTop - 1) pagingIntent = "up";
+        else if (top > lastTop + 1) pagingIntent = "down";
+        autoPage();
+      }
     }
     lastTop = top;
   };
   const observer = new ResizeObserver(() => {
-    if (inView && !historyRows.value && followLatest) scrollToBottom();
+    if (inView && !historyRows.value && followLatest) followTail();
   });
   // At either end of a window there is nothing left to scroll, so no scroll event: the wheel
-  // still says which way the reader wants to go.
+  // still says which way the reader wants to go. An upward wheel also unfollows immediately,
+  // before any queued layout/SSE tail-follow can pull the viewport back down.
   const onWheel = (event: WheelEvent) => {
-    if (performance.now() < pagingQuietUntil || !event.deltaY) return;
+    if (!event.deltaY) return;
+    if (event.deltaY < 0 && element.scrollTop > 0) followLatest = false;
+    else if (event.deltaY > 0 && distanceFromBottom(element) <= REATTACH_BOTTOM_PX) followLatest = true;
+    if (performance.now() < pagingQuietUntil) return;
     pagingIntent = event.deltaY < 0 ? "up" : "down";
     autoPage();
   };
@@ -599,7 +612,7 @@ watch(timelineElement, (element, _previous, cleanup) => {
     const y = event.touches[0].clientY;
     if (touchY !== null && Math.abs(y - touchY) > 2) {
       pagingIntent = y > touchY ? "up" : "down";
-      if (pagingIntent === "up") followLatest = false;
+      if (pagingIntent === "up" && element.scrollTop > 0) followLatest = false;
       if (performance.now() >= pagingQuietUntil) autoPage();
       else { clearTimeout(touchRetry); touchRetry = setTimeout(autoPage, 50); }
     }
@@ -637,10 +650,17 @@ let pagingIntent: "up" | "down" | null = null,
   pagingQuietUntil = 0,
   /** Where our last own scroll correction put the timeline; its scroll event is skipped. */
   programmaticTop: number | null = null;
+function applyScrollTop(el: HTMLElement, top: number) {
+  const before = el.scrollTop;
+  el.scrollTop = top;
+  const after = el.scrollTop;
+  savedTop = after;
+  lastTop = after;
+  if (Math.abs(after - before) >= 0.5) programmaticTop = after;
+}
 /** Moves the timeline ourselves. A brief quiet window covers browsers that settle a pixel off. */
 function setScrollTop(el: HTMLElement, top: number) {
-  el.scrollTop = top;
-  programmaticTop = el.scrollTop;
+  applyScrollTop(el, top);
   pagingQuietUntil = performance.now() + 40;
 }
 function autoPage() {
@@ -679,17 +699,23 @@ async function returnToLive() {
   historyNewer.value = [];
   await nextTick();
   if (!restoreAnchor(anchor)) scrollToBottom();
-  else if (nearBottom()) followLatest = true;
+  else if (distanceFromBottom(timelineElement.value) <= REATTACH_BOTTOM_PX) followLatest = true;
 }
-function nearBottom() {
-  const el = timelineElement.value;
-  return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+function distanceFromBottom(el: HTMLElement | null) {
+  return el ? Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight) : 0;
+}
+function followTail() {
+  if (!followLatest || historyRows.value) return;
+  void nextTick(() => {
+    const el = timelineElement.value;
+    if (el && inView && followLatest && !historyRows.value) applyScrollTop(el, el.scrollHeight);
+  });
 }
 function scrollToBottom() {
   followLatest = true;
   void nextTick(() => {
     const el = timelineElement.value;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && followLatest) applyScrollTop(el, el.scrollHeight);
   });
 }
 function showLatest() {

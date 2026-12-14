@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.2
+
+- Archived `Messages` search now paginates through all archived sessions on connected hosts (newest first, on demand) instead of stopping at the first 100 per host, while keeping Stop/Resume support.
+
 ## 0.19.1
 
 - Command Center `Messages` search now scans all target sessions in one confirmed run (3 concurrent) with a **Stop** button to cancel midway and resume later, replacing manual 12-session batches.

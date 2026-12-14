@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.19.1
+
+- Command Center `Messages` search now scans all target sessions in one confirmed run (3 concurrent) with a **Stop** button to cancel midway and resume later, replacing manual 12-session batches.
+- Added an **Active / Archived** scope toggle in `Messages` search so you can search archived sessions separately on hosts supporting `archivedAgentsFilter` (up to 100 per host), with one-click reopen or workspace restore on matching hits.
+
 ## 0.19.0
 
 - Command Center gains nested model, thinking, profile, file, prompt, host filter and theme choices. Search live and archived sessions across hosts, or explicitly search message text in batches without a background index.

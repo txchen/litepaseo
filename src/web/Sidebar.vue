@@ -20,6 +20,7 @@ const props = defineProps<{
   hosts: HostState[];
   store: DirectoryStore<WorkspaceSummary>;
   previewAgent: (workspace: string) => import("../shared/wire.ts").AgentSummary | undefined;
+  counts: Record<"needs_input" | "running" | "review", number>;
   hostLabels: Map<string, string>;
   hostStates: Map<string, string>;
   queues: Record<string, { count: number; paused: boolean }>;
@@ -93,6 +94,11 @@ const liveLabel = computed(() =>
       : "Reconnecting",
 );
 
+const countSummary = computed(() => {
+  const { needs_input, running, review } = props.counts;
+  return needs_input || running || review ? `Needs you ${needs_input}, running ${running}, to review ${review}` : "";
+});
+
 defineExpose({
   /** The search shortcut (/ or ⌘K / Ctrl K). */
   focusSearch() {
@@ -124,8 +130,14 @@ defineExpose({
         />
         <button type="button" class="kbd-btn hide-sm" title="Open Command Center" @click.stop.prevent="emit('openCommandCenter')"><kbd>{{ isMac ? "⌘K" : "Ctrl K" }}</kbd></button>
       </label>
-      <button class="side-row" :class="{ chosen: tab === 'board' }" @click="emit('openTab', 'board')">
+      <button class="side-row" aria-label="Kanban" :aria-describedby="countSummary ? 'board-count-summary' : undefined" :title="countSummary" :class="{ chosen: tab === 'board' }" @click="emit('openTab', 'board')">
         <Icon name="board" :size="15" />Kanban
+        <span v-if="countSummary" id="board-count-summary" hidden>{{ countSummary }}</span>
+        <span v-if="countSummary" class="board-counts" aria-hidden="true">
+          <template v-for="(count, lane) in counts" :key="lane">
+            <span v-if="count" class="count" :class="lane">{{ count }}</span>
+          </template>
+        </span>
       </button>
     </nav>
     <div class="side-section">

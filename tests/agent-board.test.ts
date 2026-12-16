@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentSummary, AgentState, TimelineSnapshot, WorkspaceSummary } from "../src/shared/wire.ts";
-import { boardCard, boardOptions, contextUsage, conversationSnippet, defaultBoardFilters, deriveBoard, groupSubagents, type BoardFilters, type BoardSort } from "../src/web/agent-board.ts";
+import { boardCounts } from "../src/web/board-counts.ts";
+import { archivedAgent, navigable, boardCard, boardOptions, contextUsage, conversationSnippet, defaultBoardFilters, deriveBoard, groupSubagents, type BoardFilters, type BoardSort } from "../src/web/agent-board.ts";
 
 const DAY = 86_400_000, NOW = 1_770_000_000_000;
 function agent(id: string, state: AgentState = "done", patch: Partial<AgentSummary> = {}): AgentSummary {
@@ -97,9 +98,51 @@ test("context tone thresholds, ratio and missing values", () => {
   }
 });
 
-test("a latest snapshot retains only the first prompt and last nonempty assistant text for a preview", () => {
+test("conversation pages merge by sequence, keeping the latest text and distinct last prompt", () => {
   const rows = [["assistant_message", "Earlier"], ["user_message", "First"], ["user_message", "Second"], ["assistant_message", "Latest"],
     ["assistant_message", "  "], ["tool_call", "Do not show"]].map(([type, text], i) => ({ seqStart: i, seqEnd: i, timestamp: "", provider: "codex", item: { type, text } }));
   const snapshot: TimelineSnapshot = { type: "reset", epoch: "e", rows, hasOlder: true, startCursor: null };
-  assert.deepEqual(conversationSnippet(snapshot), { prompt: "First", reply: "Latest", hasOlder: true });
+  const latest = conversationSnippet(snapshot);
+  assert.deepEqual([latest.prompt, latest.last, latest.reply, latest.hasOlder], ["First", "Second", "Latest", true]);
+  assert.deepEqual(latest.messages.map(m => m.seq), [0, 1, 2, 3]);
+  const combined = conversationSnippet({ ...snapshot, hasOlder: false, rows: [
+    { ...rows[1], seqStart: -1, item: { type: "user_message", text: "Second" } }, rows[0],
+  ] }, latest);
+  assert.deepEqual(combined.messages.map(m => m.seq), [-1, 0, 1, 2, 3]);
+  assert.equal(combined.last, undefined);
+  assert.equal(combined.hasOlder, false);
+});
+
+test("archives use board filters independently of the done window", () => {
+  const archived = { id: "old", workspaceId: "w", hostId: "h", project: "Project", provider: "codex",
+    name: "History", branch: null, archivedAt: "2020-01-01" };
+  const card = { ...boardCard(archivedAgent(archived)), archived };
+  const match = (filters: Partial<BoardFilters>) => deriveBoard([card], { ...defaultBoardFilters(), doneWindow: "24h", ...filters },
+    "recent", false, NOW, new Map(), true).lanes.at(-1)!.cards.length;
+  assert.equal(match({ query: "hist", hostId: "h", project: "Project", provider: "codex" }), 1);
+  for (const key of ["hostId", "project", "provider", "query"]) assert.equal(match({ [key]: "missing" }), 0);
+});
+
+test("sidebar counts active children and horizontal navigation skips empty and collapsed lanes", () => {
+  const agents = [agent("a", "needs_input"), agent("b", "waiting"), agent("c", "failed"), agent("d", "unread"),
+    agent("e", "running", { parentAgentId: "b" })];
+  assert.deepEqual(boardCounts(agents), { needs_input: 1, running: 2, review: 2 });
+  assert.deepEqual(navigable(board(agents.map(a => boardCard(a))).lanes, new Set(["running"])).map(l => l.lane), ["needs_input", "review"]);
+});
+
+test("urgent and orphan subagents count, settled children with local or remote parents do not", () => {
+  const child = (state: AgentState, parentAgentId = "parent") => agent(state, state, { parentAgentId });
+  const agents = [agent("parent"), child("needs_input"), child("waiting"), child("failed"), child("running"),
+    child("unread"), agent("orphan", "unread", { parentAgentId: "missing" }),
+    agent("remote", "unread", { hostId: "beta", parentServerId: "server", parentAgentId: "parent" })];
+  const directory = new Map(agents.map(a => [a.key, a]));
+  assert.deepEqual(boardCounts(agents, new Map([["server", "alpha"]]), key => directory.get(key)),
+    { needs_input: 1, running: 2, review: 2 });
+  assert.equal(boardCounts(agents).review, 3);
+});
+
+test("invalid archive dates have a finite sort key", () => {
+  const a = archivedAgent({ id: "old", workspaceId: "w", hostId: "h", project: "P", provider: "codex",
+    name: "History", branch: null, archivedAt: "invalid" });
+  assert.equal(a.activityAt, 0);
 });

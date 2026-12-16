@@ -506,7 +506,7 @@
 .board-detail-wrap.is-sheet {
   position: fixed;
   inset: 0;
-  z-index: var(--z-overlay);
+  z-index: calc(var(--z-overlay) - 1);
   display: grid;
   align-items: end;
   justify-items: center;
@@ -546,7 +546,6 @@
 .board-properties dd { margin: 0; }
 .board-usage { display: grid; gap: 4px; font-size: 12px; color: var(--accent); }
 .board-usage progress { width: 100%; accent-color: currentColor; }
-.board-copy-status:empty { margin: 0; }
 @media (max-width: 760px), (pointer: coarse) {
   .board-view .btn, .board-view summary.board-pill, .board-detail .btn, .board-detail-head .icon-btn { min-height: 44px; }
   .board-toolbar .board-nest { min-height: 44px; }
@@ -797,3 +796,7 @@
   gap: 2px;
   padding: 6px 16px;
 }
+.board-counts { margin-left: auto; display: flex; gap: 4px; }
+.board-counts .needs_input { color: var(--warn); }
+.board-counts .running { color: var(--running); }
+.board-counts .review { color: var(--unread); }

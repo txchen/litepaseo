@@ -1,4 +1,4 @@
-import { LANES, laneOf, type AgentSummary, type Lane, type TimelineSnapshot, type WorkspaceSummary } from "../shared/wire.ts";
+import { LANES, laneOf, type AgentSummary, type Lane, type ArchivedWorkspaceSummary, type TimelinePage, type WorkspaceSummary } from "../shared/wire.ts";
 
 export const DONE_WINDOWS = ["all", "24h", "7d"] as const;
 export const BOARD_SORTS = ["recent", "oldest", "project", "title", "context"] as const;
@@ -13,7 +13,9 @@ export interface BoardFilters {
   doneWindow: DoneWindow;
 }
 export const defaultBoardFilters = (): BoardFilters => ({ query: "", hostId: "", project: "", label: "", provider: "", doneWindow: "all" });
+export type BoardLane = Lane | "archived";
 export type BoardCard = {
+  archived?: ArchivedWorkspaceSummary;
   agent: AgentSummary;
   workspace?: WorkspaceSummary;
   project: string;
@@ -104,13 +106,15 @@ function nestedKeys(matched: readonly BoardCard[], parents: ReadonlyMap<string, 
 
 export function deriveBoard(
   cards: readonly BoardCard[], filters: BoardFilters, sort: BoardSort, hideSettled: boolean, now: number,
-  parents: ReadonlyMap<string, string> = groupSubagents(cards).parents,
+  parents: ReadonlyMap<string, string> = groupSubagents(cards).parents, showArchived = false,
 ) {
   const needle = filters.query.trim().toLowerCase();
   const cutoff = now - (filters.doneWindow === "7d" ? 7 : 1) * 86_400_000;
   const hasActiveFilters = !!(needle || filters.hostId || filters.project || filters.label || filters.provider || filters.doneWindow !== "all");
-  const lanes = LANES.map((lane) => ({ lane, cards: [] as BoardCard[], hidden: 0 }));
-  const byLane = Object.fromEntries(lanes.map((column) => [column.lane, column])) as Record<Lane, (typeof lanes)[number]>;
+  const ids: BoardLane[] = [...LANES];
+  if (showArchived) ids.push("archived");
+  const lanes = ids.map((lane) => ({ lane, cards: [] as BoardCard[], hidden: 0 }));
+  const byLane = Object.fromEntries(lanes.map((column) => [column.lane, column])) as Record<BoardLane, (typeof lanes)[number]>;
   const matched: BoardCard[] = [];
   for (const card of cards) {
     const { agent: a, workspace: w, project } = card;
@@ -118,26 +122,60 @@ export function deriveBoard(
         (filters.project && project !== filters.project) ||
         (filters.label && !w?.labels?.includes(filters.label)) ||
         (filters.provider && a.provider !== filters.provider) ||
-        (a.state === "done" && filters.doneWindow !== "all" && !(a.activityAt > 0 && a.activityAt >= cutoff)) ||
+        (!card.archived && a.state === "done" && filters.doneWindow !== "all" && !(a.activityAt > 0 && a.activityAt >= cutoff)) ||
         (needle && ![a.title, project, w?.name, w?.branch, a.provider, a.model, a.cwd, card.hostLabel, ...(w?.labels ?? [])]
           .some((value) => value?.toLowerCase().includes(needle)))) {
-      byLane[laneOf(a.state)].hidden++;
+      byLane[card.archived ? "archived" : laneOf(a.state)].hidden++;
     } else matched.push(card);
   }
   const nested = hideSettled ? nestedKeys(matched, parents) : new Set<string>();
-  for (const card of matched) if (!nested.has(card.agent.key)) byLane[laneOf(card.agent.state)].cards.push(card);
+  for (const card of matched) if (!nested.has(card.agent.key)) byLane[card.archived ? "archived" : laneOf(card.agent.state)].cards.push(card);
   const compare = compareCards(sort);
   for (const lane of lanes) lane.cards.sort(compare);
   return { lanes, matching: matched.length, hidden: cards.length - matched.length, hasActiveFilters };
 }
 
-export function conversationSnippet(snapshot: TimelineSnapshot) {
-  let prompt = "", reply = "";
-  for (const { item } of snapshot.rows) {
-    if (typeof item.text !== "string" || !item.text.trim()) continue;
-    if (item.type === "user_message" && !prompt) prompt = item.text;
-    if (item.type === "assistant_message") reply = item.text;
-  }
-  return { prompt, reply, hasOlder: snapshot.hasOlder };
+export function archivedAgent(item: ArchivedWorkspaceSummary): AgentSummary {
+  return {
+    key: item.hostId + ":" + item.id, id: item.id, hostId: item.hostId, workspaceId: item.workspaceId,
+    title: item.name, activityAt: Date.parse(item.archivedAt) || 0, project: item.project, provider: item.provider,
+    status: "archived", state: "done", cwd: item.cwd ?? "", projectKey: null, lastError: null,
+    unread: false, attention: false, pendingPermissions: [],
+  };
 }
-export type ConversationSnippet = ReturnType<typeof conversationSnippet>;
+
+export function navigable(lanes: ReturnType<typeof deriveBoard>["lanes"], collapsed?: Set<string>) {
+  return lanes.filter(({ cards, lane }) => cards.length && !collapsed?.has(lane));
+}
+
+type Message = { seq: number; user: boolean; text: string; timestamp: string };
+export function conversationSnippet(page: TimelinePage, current?: ConversationSnippet): ConversationSnippet {
+  if (current && current.epoch !== page.epoch) throw new Error("History changed");
+  const messages: Message[] = [];
+  const seen = new Set(current?.messages.map(m => m.seq));
+  for (const { item, seqStart, timestamp } of page.rows) {
+    const user = item.type === "user_message";
+    if (!user && item.type !== "assistant_message") continue;
+    if (seqStart != null && seen.has(seqStart)) continue;
+    let text = typeof item.text === "string" ? item.text : "";
+    if (item.images?.length || item.imageUrls?.length) text += "\n\n[Image — open session to view]";
+    if (!text.trim()) continue;
+    seen.add(seqStart);
+    messages.push({ seq: seqStart, user, text, timestamp });
+  }
+  if (current) messages.push(...current.messages);
+  const prompt = messages.find(m => m.user)?.text;
+  const last = messages.findLast(m => m.user)?.text;
+  const cursor = page.startCursor ?? { epoch: page.epoch, seq: page.rows[0]?.seqStart };
+  return { messages, prompt, last: last !== prompt ? last : undefined, reply: messages.findLast(m => !m.user)?.text,
+    epoch: page.epoch, cursor, hasOlder: page.hasOlder && cursor.seq != null && cursor.seq !== current?.cursor.seq };
+}
+export interface ConversationSnippet {
+  messages: Message[];
+  prompt?: string;
+  last?: string;
+  reply?: string;
+  epoch: string;
+  cursor: NonNullable<TimelinePage["startCursor"]>;
+  hasOlder: boolean;
+}

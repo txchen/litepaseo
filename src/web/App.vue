@@ -14,6 +14,7 @@ import { useWorkspaceTabs } from "./use-workspace-tabs.ts";
 import ThreadMenu from "./ThreadMenu.vue";
 import AgentTabMenu from "./AgentTabMenu.vue";
 import RenameThread from "./RenameThread.vue";
+import { boardCounts } from "./board-counts.ts";
 import RenameAgent from "./RenameAgent.vue";
 import ProjectMenu from "./ProjectMenu.vue";
 import ProjectSettings from "./ProjectSettings.vue";
@@ -194,6 +195,11 @@ watch(() => active.value?.key ?? null, () => {
 const footerModel = ref("");
 
 const hostByServer = computed(() => new Map(hosts.value.flatMap(h => h.serverId ? [[h.serverId, h.id] as const] : [])));
+const counts = computed<ReturnType<typeof boardCounts>>((prev) => {
+  agentDirectory.version.value;
+  const next = boardCounts(agentDirectory.items(), hostByServer.value, key => agentDirectory.get(key));
+  return prev && prev.needs_input === next.needs_input && prev.running === next.running && prev.review === next.review ? prev : next;
+});
 const hostLabels = computed(() => new Map(hosts.value.map((h) => [h.id, h.label])));
 const hostStates = computed(() => new Map(hosts.value.map((h) => [h.id, h.state])));
 const settingsHost = ref<HostState | null>(null);
@@ -1127,6 +1133,7 @@ onUnmounted(() => {
       :instance-name="instanceName"
       :hosts="hosts"
       :store="directory"
+      :counts="counts"
       :host-labels="hostLabels"
       :host-states="hostStates"
       :queues="queueSummary"
@@ -1206,6 +1213,9 @@ onUnmounted(() => {
       <KanbanPage
         v-else-if="tab === 'board'"
         v-model:board="board"
+        :hosts="hosts"
+        @rename="renamingAgent = $event"
+        @file="pendingLink = $event; select($event.session)"
         :store="agentDirectory"
         :workspace-store="directory"
         :host-by-server="hostByServer"

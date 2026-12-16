@@ -1010,6 +1010,8 @@ try {
   await page.getByRole("button", { name: "Close" }).last().click();
 
   // Kanban: live agent lanes by default. Opening the board doesn't load any histories.
+  const archiveGets = [];
+  page.on("request", req => { if (req.url().includes("/archived-agents?")) archiveGets.push(req.url()); });
   const streamCountBeforeBoard = timelineOpens.length, latestCountBeforeBoard = latestOpens.length;
   const kanban = page.getByRole("button", { name: "Kanban", exact: true });
   await kanban.click();
@@ -1017,6 +1019,14 @@ try {
   assert.equal(await page.locator(".lane-needs_input .task-card").count(), 0);
   assert.equal(latestOpens.length, latestCountBeforeBoard);
   assert.equal(timelineOpens.length, streamCountBeforeBoard);
+
+  await expect(kanban.locator(".board-counts .review")).toBeVisible();
+  await page.keyboard.press("e");
+  await expect(page.locator(".lane-needs_input")).toHaveClass(/folded/);
+  await page.keyboard.press("e");
+  await page.getByLabel("Collapse Running").click();
+  await expect(page.locator(".lane-running .task-card")).toHaveCount(0);
+  await page.getByLabel("Expand Running").click();
 
   // Track the board's 1-second clock independently of the app's longer periodic work.
   await page.evaluate(() => {
@@ -1054,10 +1064,10 @@ try {
     assert.equal(route.request().method(), "GET");
     if (id === "board-settled" && holdPreview) await new Promise(resolve => { releasePreview = resolve; });
     await route.fulfill({ json: {
-      type: "reset", epoch: id, hasOlder: false, startCursor: null,
-      rows: [{ item: { type: "user_message", text: "Please check the board" } },
-        { item: { type: "assistant_message", text: "Earlier answer" } },
-        { item: { type: "assistant_message", text: "**Preview ready**\n\n" + "Long reply. ".repeat(60) } }],
+      type: "reset", epoch: id, hasOlder: id === "board-run", startCursor: { epoch: id, seq: 4 },
+      rows: [{ seqStart: 4, timestamp: "invalid", item: { type: "user_message", text: "Please check the board" } },
+        { seqStart: 5, timestamp: "2026-12-01T10:01:00Z", item: { type: "assistant_message", text: "Earlier answer", imageUrls: ["/api/board-attachment"] } },
+        { seqStart: 6, item: { type: "assistant_message", text: "**Preview ready**\n\n" + "Long reply. ".repeat(60) } }],
     } }).catch(error => { if (id !== "board-settled") throw error; });
   });
   await resync();
@@ -1065,11 +1075,63 @@ try {
   const boardCard = (title) => boardUI.getByRole("article", { name: title, exact: true });
   const runner = boardCard("Board runner"), alphaBoardCard = boardCard("alpha conversation");
   await runner.waitFor();
+  await expect(kanban.locator(".needs_input")).toHaveText("3");
+  await expect(kanban).toHaveAccessibleDescription(/Needs you 3, running 2/);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const copied = () => page.evaluate(() => navigator.clipboard.readText());
+  await runner.locator(".board-model").click();
+  await expect.poll(copied).toBe("gpt-5");
+  await runner.focus();
+  await page.keyboard.press("c");
+  await expect.poll(copied).toBe("Board runner");
+  await page.keyboard.press("i");
+  await expect.poll(copied).toBe("board-run");
+  for (const mod of ["Control", "Meta"]) {
+    await page.keyboard.press(mod + "+]");
+    await expect(page.locator(".board-detail")).toHaveCount(0);
+  }
+  await runner.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Only this project" }).click();
+  await expect(boardCard("Board deny")).toHaveCount(0);
+  await boardUI.getByText("Clear filters").click();
+  const trigger = runner.getByRole("button", { name: "Actions for Board runner" });
+  const boardMenu = page.getByRole("menu", { name: "Agent actions" });
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("/");
+  await page.keyboard.press("n");
+  await expect(boardMenu.getByRole("menuitem").first()).toBeFocused();
+  await trigger.click();
+  await expect(boardMenu).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await boardMenu.getByRole("menuitem", { name: "Copy title", exact: true }).click();
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await boardUI.evaluate(el => el.dispatchEvent(new Event("scroll")));
+  await expect(boardMenu).toHaveCount(0);
+  await trigger.click();
+  await page.getByRole("menuitem", { name: /Rename/ }).click();
+  const boardRename = page.getByRole("dialog", { name: "Rename session" });
+  await boardRename.getByLabel("Name", { exact: true }).fill("New board title");
+  await boardRename.getByText("Save").focus();
+  await page.keyboard.press("e");
+  await expect(boardUI.locator(".folded")).toHaveCount(0);
+  await boardRename.getByText("Save").click();
+  await expect.poll(() => renamedAgents.at(-1)?.title).toBe("New board title");
+  await boardRename.waitFor({ state: "hidden" });
+  await alphaBoardCard.focus();
+  await page.keyboard.press("a");
+  await page.getByRole("alertdialog").getByText("Cancel").click();
   await expect(boardCard("Waiting on build").getByText("Waiting · 2")).toBeVisible();
   await expect(boardCard("Waiting on build").getByRole("button", { name: "Stop" })).toHaveCount(0);
   await expect(runner.getByRole("img", { name: "Context: 950000 / 1000000 (95%)" })).toHaveClass(/is-danger/);
   await expect(runner.getByText("Board Ready", { exact: true })).toBeVisible();
   await expect(runner.locator(".board-diff")).toHaveText("+12−3");
+  await expect.poll(activeClocks).toBe(1);
+  await boardUI.getByLabel("Collapse Running").click();
+  await expect.poll(activeClocks).toBe(0);
+  await boardUI.getByLabel("Expand Running").click();
   await expect.poll(activeClocks).toBe(1);
   const elapsed = await runner.locator(".board-elapsed").textContent();
   await expect(runner.locator(".board-elapsed")).not.toHaveText(elapsed);
@@ -1098,6 +1160,9 @@ try {
   await page.keyboard.press("/");
   const boardSearch = boardUI.getByRole("searchbox", { name: "Search agents" });
   await expect(boardSearch).toBeFocused();
+  await page.keyboard.press("]");
+  await expect(boardSearch).toHaveValue("]");
+  await expect(page.locator(".board-detail")).toHaveCount(0);
   await boardSearch.fill("BOARD-FEATURE");
   await expect(runner).toBeVisible();
   await expect(boardCard("Board deny")).toHaveCount(0);
@@ -1167,7 +1232,19 @@ try {
   await page.keyboard.press("k");
   await expect(drawer.getByRole("heading", { name: "Board runner" })).toBeVisible();
   assert.equal(previewRequests.filter(id => id === "board-run").length, 1, "reselecting a card in the same drawer uses the preview cache");
+  // Older pages must also cancel after a cache hit.
+  let releaseOlder;
+  await page.route("**/board-run/timeline?*", async route => {
+    await new Promise(resolve => { releaseOlder = resolve; });
+    await route.abort().catch(() => {});
+  }, { times: 1 });
+  await drawer.getByRole("tab", { name: "Messages" }).click();
+  await drawer.getByText("Load older messages").click();
+  await expect.poll(() => !!releaseOlder).toBe(true);
+  const olderCancelled = page.waitForEvent("requestfailed", { predicate: req => req.url().includes("/board-run/timeline?") });
   await page.keyboard.press("Escape");
+  await olderCancelled;
+  releaseOlder();
   await expect(drawer).toHaveCount(0);
   await runner.getByRole("button", { name: "Stop", exact: true }).click();
   const confirmStop = page.getByRole("alertdialog", { name: /Stop.*Board runner/ });
@@ -1184,6 +1261,18 @@ try {
   await expect(mobileDrawer).toBeVisible();
   assert.equal(await mobileDrawer.evaluate(el => el.scrollWidth > el.clientWidth + 1), false);
   assert.equal(await activeClocks(), 0, "a modal sheet covers the running card");
+  await mobileDrawer.getByText("Next", { exact: true }).click();
+  await expect(drawer.getByRole("heading", { name: "Waiting on build" })).toBeVisible();
+  await expect(drawer.getByText("Last activity")).toHaveCount(0);
+  await expect(drawer).toBeFocused();
+  await drawer.getByText("Prev", { exact: true }).click();
+  await expect(drawer).toBeFocused();
+  await page.keyboard.press("i");
+  await expect.poll(copied).toBe("board-run");
+  await page.keyboard.press("]");
+  await expect(mobileDrawer).toHaveCount(0);
+  await page.keyboard.press("]");
+  await expect(mobileDrawer).toBeVisible();
   await page.mouse.click(5, 5);
   await expect(mobileDrawer).toHaveCount(0);
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -1195,6 +1284,109 @@ try {
   await expect(page.locator(".timeline").getByText("Hello from alpha", { exact: true })).toBeVisible();
   assert.equal(await activeClocks(), 0, "unmounting the board clears its elapsed clock");
   await kanban.click();
+  await page.route("**/board-run/timeline?*", route => {
+    assert.deepEqual(JSON.parse(new URL(route.request().url()).searchParams.get("cursor")), { epoch: "board-run", seq: 4 });
+    return route.fulfill({ json: { epoch: "board-run", hasOlder: false, rows: [
+      { seqStart: 2, item: { type: "user_message", text: "[Board source](/code/alpha/board.ts:2) [Outside](/tmp/elsewhere.ts)" } },
+      { seqStart: 4, item: { type: "user_message", text: "Please check the board" } },
+    ] } });
+  });
+  await page.route("**/fs/read?*", route => route.fulfill({ json: { size: 9, text: "one\ntwo" } }));
+  await runner.focus();
+  await page.keyboard.press("]");
+  await expect(drawer.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  await drawer.getByRole("button", { name: "Rename" }).click();
+  await boardRename.getByText("Cancel").focus();
+  await page.keyboard.press("]");
+  await expect(drawer).toBeVisible();
+  await boardRename.getByText("Cancel").click();
+  await boardSearch.focus();
+  await page.keyboard.press("]");
+  await expect(drawer).toBeVisible();
+  await boardSearch.clear();
+  await drawer.focus();
+  await page.keyboard.press("]");
+  await expect(drawer).toHaveCount(0);
+  await page.keyboard.press("]");
+  await drawer.getByRole("tab", { name: "Messages" }).click();
+  const latestBeforeReset = previewRequests.length;
+  await page.route("**/board-run/timeline?*", route => route.fulfill({ json: {
+    epoch: "changed", hasOlder: false, rows: [],
+  } }), { times: 1 });
+  await drawer.getByText("Load older messages").click();
+  await expect.poll(() => previewRequests.length).toBe(latestBeforeReset + 1);
+  await drawer.getByText("Load older messages").click();
+  await expect(drawer.locator("article")).toHaveCount(4);
+  await expect(drawer.locator("article time")).toHaveCount(1);
+  await expect(drawer.locator("article time")).toHaveAttribute("datetime", "2026-12-01T10:01:00Z");
+  await expect(drawer.getByText(/Image — open session to view/)).toBeVisible();
+  await expect(drawer.locator("article img")).toHaveCount(0);
+  await drawer.getByRole("link", { name: "Outside" }).click();
+  await expect.poll(copied).toBe("/tmp/elsewhere.ts");
+  await drawer.getByRole("tab", { name: "Overview" }).click();
+  await expect(drawer.getByText("Last sent message")).toBeVisible();
+  const sourceLink = drawer.getByRole("link", { name: "Board source" });
+  // Observe whether the board consumed the click, then suppress the browser's new tab in this test.
+  assert.equal(await sourceLink.evaluate(link => {
+    let handled;
+    document.addEventListener("click", event => {
+      handled = event.defaultPrevented;
+      event.preventDefault();
+    }, { once: true });
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
+    return handled;
+  }), false);
+  await sourceLink.click();
+  await expect(page.locator(".file-tab", { hasText: "board.ts" })).toBeVisible();
+  await expect(page.locator(".line-mark")).toBeVisible();
+  await kanban.click();
+  assert.deepEqual(archiveGets, []);
+  const archiveToggle = boardUI.getByLabel("Show archived");
+  const archivePattern = "**/api/hosts/alpha/archived-agents?paged=1";
+  await page.route(archivePattern, route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await archiveToggle.check();
+  await expect(boardUI.getByRole("alert")).toContainText("Could not load");
+  await boardUI.getByLabel("Collapse Archived").click();
+  await archiveToggle.uncheck();
+  await expect(boardUI.locator(".agent-board")).toHaveCSS("display", "grid");
+  let releaseArchive;
+  await page.route(archivePattern, async route => {
+    await new Promise(resolve => { releaseArchive = resolve; });
+    await route.abort().catch(() => {});
+  }, { times: 1 });
+  await archiveToggle.check();
+  await boardUI.getByLabel("Expand Archived").click();
+  await expect.poll(() => !!releaseArchive).toBe(true);
+  const archiveAborted = page.waitForEvent("requestfailed", { predicate: req => req.url().includes("/archived-agents?") });
+  await archiveToggle.uncheck();
+  await archiveAborted;
+  releaseArchive();
+  assert.equal(archiveGets.length, 2);
+  assert.ok(archiveGets.every(url => url.includes("/alpha/")), "unsupported beta never receives an archive request");
+  archiveGets.length = 0;
+  // This host has another page. Neither cursor navigation nor retries run in the background.
+  await page.route("**/api/hosts/alpha/archived-agents?paged=1", route =>
+    route.fulfill({ json: { items: [], nextCursor: "more" } }), { times: 1 });
+  await boardUI.getByLabel("Show archived").check();
+  await boardUI.getByRole("button", { name: "Load more", exact: true }).click();
+  const oldCard = boardCard("Archived research");
+  await expect(oldCard).toBeVisible();
+  assert.equal(new URL(archiveGets.at(-1)).searchParams.get("cursor"), "more");
+  assert.equal(archiveGets.length, 2);
+  await page.route("**/workspaces/w-alpha/archived-agents/archived/restore", route =>
+    route.fulfill({ json: { key: "alpha:shared-id" } }));
+  await page.setViewportSize({ width: 320, height: 844 });
+  const laneTabs = boardUI.getByRole("tablist", { name: "Agent lanes" });
+  await expect(laneTabs.getByRole("tab")).toHaveCount(5);
+  await laneTabs.getByRole("tab", { name: "Archived (1)" }).click();
+  await expect(oldCard).toBeVisible();
+  assert.ok(await laneTabs.evaluate(el => el.scrollWidth > el.clientWidth));
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await oldCard.getByText("Reopen").click();
+  await expect(boardUI).toHaveCount(0);
+  await kanban.click();
+  await expect(boardUI.getByLabel("Show archived")).not.toBeChecked();
+  assert.equal(archiveGets.length, 2);
   await page.getByRole("radio", { name: "Plan", exact: true }).click();
   await page.getByPlaceholder("New task").fill("Validate two hosts");
   await page.getByRole("button", { name: "Add task", exact: true }).click();

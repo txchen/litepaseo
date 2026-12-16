@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import type { AgentSummary, Permission, WorkspaceSummary } from "../shared/wire.ts";
+import type { FileLink } from "./timeline-display.ts";
 import type { PermissionResponse } from "./agent-board.ts";
 import AgentBoard from "./AgentBoard.vue";
 import { confirmAction } from "./confirm.ts";
@@ -12,6 +13,7 @@ import { agentPath as path, type Api } from "./use-api.ts";
 
 /** Kanban: live agent lanes (default) or the hand-made plan. */
 const props = defineProps<{
+  hosts: { id: string; state: string; archivedAgentsFilter?: boolean }[];
   store: DirectoryStore<AgentSummary>;
   workspaceStore: DirectoryStore<WorkspaceSummary>;
   /** The open agent, offered first when linking a task. */
@@ -26,7 +28,7 @@ const props = defineProps<{
   busy: boolean;
 }>();
 const board = defineModel<Board>("board", { required: true });
-const emit = defineEmits<{ back: []; open: [key: string] }>();
+const emit = defineEmits<{ back: []; rename: [agent: AgentSummary]; file: [file: Exclude<FileLink, { kind: "copy" }>]; open: [key: string] }>();
 
 const mode = ref<"agents" | "plan">(safeGetItem("litepaseo-board-mode") === "plan" ? "plan" : "agents");
 watch(mode, (next) => safeSetItem("litepaseo-board-mode", next));
@@ -43,6 +45,15 @@ async function markRead(a: AgentSummary) {
 async function archiveAgent(a: AgentSummary) {
   if (!(await confirmAction({ title: `Archive “${a.title || "this session"}”?`, message: "It leaves the board and sidebar; the host keeps its history.", confirmLabel: "Archive" }))) return;
   await props.action(async () => void (await props.api(path(a) + "/archive", "POST", {})));
+}
+async function reopen(agent: AgentSummary) {
+  const { workspaceId } = agent;
+  if (!workspaceId) return;
+  await props.action(async () => {
+    const base = `/hosts/${encodeURIComponent(agent.hostId)}/workspaces/${encodeURIComponent(workspaceId)}`;
+    const { key } = await props.api(`${base}/archived-agents/${encodeURIComponent(agent.id)}/restore`, "POST", {}, 120_000);
+    emit("open", key);
+  });
 }
 </script>
 
@@ -77,6 +88,10 @@ async function archiveAgent(a: AgentSummary) {
         :host-filter="hostFilter"
         :query="query"
         :busy="busy"
+        :archive-hosts="hosts.filter(h => h.state === 'connected' && h.archivedAgentsFilter).map(h => h.id)"
+        @reopen="reopen"
+        @rename="emit('rename', $event)"
+        @file="emit('file', $event)"
         :respond-permission="respondPermission"
         @open="(key) => emit('open', key)"
         @stop="stopAgent"

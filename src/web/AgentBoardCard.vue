@@ -11,16 +11,19 @@ const props = defineProps<{
   card: BoardCard;
   hostLabel?: string;
   children?: BoardCard[];
+  menuOpen: boolean;
   selected: boolean;
   busy: boolean;
   clock: Ref<number>;
 }>();
 const emit = defineEmits<{
+  menu: [event: MouseEvent]; copy: [text: string]; reopen: [];
   select: [key: string]; open: []; stop: []; read: []; archive: [];
   respond: [permission: Permission, behavior: "allow" | "deny"];
 }>();
 const agent = computed(() => props.card.agent);
 const workspace = computed(() => props.card.workspace);
+const directory = computed(() => workspace.value?.directory || agent.value.cwd);
 const title = computed(() => agent.value.title || "Untitled session");
 const permission = computed(() => agent.value.state === "needs_input" ? agent.value.pendingPermissions[0] : undefined);
 const usage = computed(() => contextUsage(agent.value));
@@ -49,6 +52,7 @@ const detail = computed(() => {
     :aria-label="title"
     :aria-current="selected ? 'true' : undefined"
     tabindex="0"
+    @contextmenu.prevent="emit('menu', $event)"
     @click="emit('select', agent.key)"
     @keydown.space.self.prevent="emit('select', agent.key)"
   >
@@ -56,17 +60,20 @@ const detail = computed(() => {
       <ProjectIcon v-if="workspace" :name="card.project" :source="workspace" :size="18" />
       <span class="board-ellipsize">{{ card.project }}<template v-if="workspace?.name && workspace.name !== card.project"> / {{ workspace.name }}</template></span>
       <span v-if="hostLabel" class="board-host board-ellipsize">{{ hostLabel }}</span>
+      <button class="icon-btn" style="margin-left:auto" :aria-label="'Actions for ' + title" aria-haspopup="menu"
+        :aria-expanded="menuOpen" @pointerdown="menuOpen && $event.stopPropagation()" @click.stop="emit('menu', $event)">⋯</button>
     </div>
     <div class="task-top">
       <span class="status-dot" :class="'is-' + (agent.state === 'needs_input' ? 'attention' : agent.state === 'failed' ? 'error' : agent.state)" :title="agent.state.replace('_', ' ')"></span>
       <span class="task-title" :title="title">{{ title }}</span>
     </div>
     <div class="board-pills">
-      <span class="board-pill board-model" :title="[agent.provider, agent.model, agent.thinking].filter(Boolean).join(' · ')">
+      <button @click.stop="emit('copy', agent.model || agent.provider)" class="board-pill board-model" :title="'Copy model · ' + [agent.provider, agent.model, agent.thinking].filter(Boolean).join(' · ')">
         <ProviderIcon :provider="agent.provider" />
         <span class="board-ellipsize">{{ agent.model || agent.provider }}<template v-if="agent.thinking"> · {{ agent.thinking }}</template></span>
-      </span>
-      <span v-if="workspace?.branch" class="board-pill" :title="workspace.branch"><Icon name="branch" :size="12" /><span class="board-ellipsize">{{ workspace.branch }}</span></span>
+      </button>
+      <button v-if="workspace?.branch" @click.stop="emit('copy', workspace.branch)" class="board-pill" :title="'Copy branch · ' + workspace.branch"><Icon name="branch" :size="12" /><span class="board-ellipsize">{{ workspace.branch }}</span></button>
+      <button v-if="directory" class="board-pill" :title="'Copy directory · ' + directory" @click.stop="emit('copy', directory)"><span class="board-ellipsize">{{ directory }}</span></button>
       <span v-if="workspace?.diffStat" class="board-pill board-diff" title="Changed lines">
         <span>+{{ workspace.diffStat.additions }}</span><span>−{{ workspace.diffStat.deletions }}</span>
       </span>
@@ -86,15 +93,18 @@ const detail = computed(() => {
       </li></ul>
     </details>
     <div class="task-actions" @click.stop>
-      <template v-if="permission && permission.kind !== 'question'" :key="permission.id">
-        <button class="btn btn-primary btn-sm" :disabled="busy" @click="emit('respond', permission, 'allow')">Allow</button>
-        <button class="btn btn-outline btn-sm" :disabled="busy" @click="emit('respond', permission, 'deny')">Deny</button>
+      <button v-if="card.archived" class="btn btn-primary btn-sm" :disabled="busy || !card.archived.resumable" @click="emit('reopen')">Reopen</button>
+      <template v-else>
+        <template v-if="permission && permission.kind !== 'question'" :key="permission.id">
+          <button class="btn btn-primary btn-sm" :disabled="busy" @click="emit('respond', permission, 'allow')">Allow</button>
+          <button class="btn btn-outline btn-sm" :disabled="busy" @click="emit('respond', permission, 'deny')">Deny</button>
+        </template>
+        <button v-else-if="agent.state === 'needs_input'" class="btn btn-primary btn-sm" @click="emit('select', agent.key)">{{ permission ? 'Answer' : 'Details' }}</button>
+        <button class="btn btn-outline btn-sm" @click="emit('open')">Open</button>
+        <button v-if="agent.state === 'running'" class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('stop')"><Icon name="stop" :size="11" />Stop</button>
+        <button v-if="agent.unread" class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('read')">Mark read</button>
+        <button v-if="agent.state !== 'running' && agent.state !== 'needs_input'" class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('archive')">Archive</button>
       </template>
-      <button v-else-if="agent.state === 'needs_input'" class="btn btn-primary btn-sm" @click="emit('select', agent.key)">{{ permission ? 'Answer' : 'Details' }}</button>
-      <button class="btn btn-outline btn-sm" @click="emit('open')">Open</button>
-      <button v-if="agent.state === 'running'" class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('stop')"><Icon name="stop" :size="11" />Stop</button>
-      <button v-if="agent.unread" class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('read')">Mark read</button>
-      <button v-if="agent.state !== 'running' && agent.state !== 'needs_input'" class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('archive')">Archive</button>
     </div>
   </article>
 </template>

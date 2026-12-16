@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.20.0
+
+- **Compact Turn Work Cards & timeline reading**:
+  - Upgraded **Compact** chat density to summarize each turn's successful tool calls and reasoning into a **Turn Work Card** with hover category counts, an expandable edited-files list (`×N` call badge, cumulative `+A −D`, direct FileViewer and turn-diff navigation), and category filtering inside `BlockDetailsPanel` (including a multi-file diff switcher).
+  - Auto-fold long user prompt bubbles (> 8 lines or > 600 characters) with persistent disclosure state, full-text Copy/Rewind/Outline preservation, and auto-expansion on conversation search jumps.
+  - Added safe native Markdown `<details>` / `<summary>` collapsible blocks (preserving strict `html-policy="escape"`) and wide table horizontal scroll fade hints that keep sticky table actions unmasked and PNG exports unaffected.
+  - Fixed horizontally scrolled long diff lines losing their red/green line backgrounds across timeline diffs, hover previews, and `ChangesPanel` (both working-tree and commit diffs, while keeping inline review forms within view and Wrap mode intact).
+- **Sandboxed HTML/SVG & PDF previews + suffix file resolution**:
+  - Reused the opaque-origin `/__genui-sandbox` iframe for lazy-loaded HTML/SVG preview in `FileViewer` (Preview/Source toggle, 50–200% zoom, line-jump to Source, up to 5 MB) and opt-in `Preview / Raw` toggles on closed ```` ```html ```` / ```` ```svg ```` code fences without exposing composer actions.
+  - Added inline `.pdf` preview in `FileViewer` backed by a dedicated `/api/hosts/:host/fs/pdf` route enforcing `.pdf` extension, `%PDF-` magic-byte checks, 16 MB cap, and strict headers (while keeping `/fs/raw` strictly raster image-only), plus Open/Download fallbacks.
+  - Added `/api/hosts/:host/fs/resolve` workspace suffix lookup so bare filenames and relative subpaths resolve automatically (preserving line jumps) or offer clickable disambiguation candidates on ambiguity.
+- **AgentBoard Kanban upgrades**:
+  - Added **Overview / Messages** tabs in `AgentBoardDetail` with Last sent message, exact timestamp tooltips, paginated **Load older messages**, attachment-safe Markdown previews, and clickable workspace file links.
+  - Added right-click / `⋯` card menus, one-click model/branch/directory pill copying, board-level Rename, single-key shortcuts (`A`, `U`, `R`, `S`, `T`, `C`, `I`, `]`, `E`), collapsible desktop lanes, opt-in on-demand **Archived** lane with **Reopen**, mobile Prev/Next sheet navigation, live Sidebar status count badges, card density (`Compact` / `Standard` / `Full`) and lane width presets, safe `<mark>` search highlighting, CSS token breakdown bars, and per-subagent **Mark read**.
+- **AI session titles, desktop hover previews & provider cards**:
+  - Added one-click **Auto title** (with 7-second **Undo**) in Kanban and chat menus reusing the configured OpenAI-compatible server endpoint, plus non-zero tool exit codes (`exit N`) across collapsed rows, Turn Work steps, and `BlockDetailsPanel`.
+  - Added lazy-loaded fine-pointer desktop hover previews for collapsed tool and reasoning rows (mutually exclusive with link hover previews, `Escape`/scroll/deactivation dismissal, and zero overhead on touch devices).
+  - Added structured question history cards (`ask_question` / `request_user_input` / Codex async), Antigravity tool cards (`update_steps`, `call_mcp_tool`, `manage_task`), Codex email `mailto:` and file/visualization cards, tablet floating `BlockDetailsPanel` (`600–959px`), `ImagePreview` Copy/Quote path actions, touch long-press URL copy, and historical turn model/thinking preservation.
+
 ## 0.19.3
 
 - Fix conversation timeline scrolling getting pulled back to the bottom on small upward mouse-wheel scrolls near the tail (for example while a next-message suggestion is loading or turn metrics settle); scrolling back down to the bottom edge re-attaches live tail following.

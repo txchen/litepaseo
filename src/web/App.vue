@@ -19,7 +19,7 @@ import { boardCounts } from "./board-counts.ts";
 import RenameAgent from "./RenameAgent.vue";
 import ProjectMenu from "./ProjectMenu.vue";
 import ProjectSettings from "./ProjectSettings.vue";
-import ImagePreview from "./ImagePreview.vue";
+const ImagePreview = defineAsyncComponent(() => import("./ImagePreview.vue"));
 import type { GalleryImage } from "./image-zoom.ts";
 import Sidebar, { type Tab } from "./Sidebar.vue";
 import ChatHeader from "./ChatHeader.vue";
@@ -193,7 +193,8 @@ watch(() => active.value?.key ?? null, () => {
   if (panel.value === "subagents") panel.value = null;
 });
 /** Model name for turn footers: the open agent's current model, as the composer chip names it. */
-const footerModel = ref("");
+const footerModel = shallowRef<{ key: string; modelId?: string | null; label: string } | null>(null);
+watch(() => active.value?.key, () => { footerModel.value = null; });
 
 const hostByServer = computed(() => new Map(hosts.value.flatMap(h => h.serverId ? [[h.serverId, h.id] as const] : [])));
 const counts = computed<ReturnType<typeof boardCounts>>((prev) => {
@@ -336,9 +337,15 @@ watch([active, workspaceCwd, activeHostLocal], ([a, workspace, localHost]) => {
 }, { immediate: true });
 provide(TIMELINE_CONTEXT, timelineContext);
 const lightbox = ref<{ images: GalleryImage[]; index: number } | null>(null);
-const timelineImage = ".row-assistant .prose img, .row-user .user-images img, .row-user .system-notice-card .prose img, .tool-thumbnail img";
+function quoteImage(path: string) {
+  if (!selectedKey.value) return;
+  showConversation();
+  addTimelineTextToChat(selectedKey.value, path);
+}
+const timelineImage = ".file-view .file-image, .file-view .file-markdown img, .row-assistant .prose img, .row-user .user-images img, .row-user .system-notice-card .prose img, .tool-thumbnail img";
 function onTimelineClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
+  if (event.defaultPrevented && target?.closest(".file-view")) return;
   const thumbnail = target?.closest?.(".tool-thumbnail");
   const clickedImage = thumbnail ? thumbnail.querySelector("img") : target;
   if (thumbnail && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return;
@@ -1296,6 +1303,7 @@ onUnmounted(() => {
           :visible="terminalActive"
         />
         <FileViewer
+          @click="onTimelineClick"
           v-if="activeFile"
           :key="active.hostId + ':' + workspaceCwd + ':' + activeFile"
           :host-id="active.hostId"
@@ -1350,7 +1358,7 @@ onUnmounted(() => {
           :busy="busy"
           :host-connected="hostStates.get(active.hostId) === 'connected'"
           :background-work="backgroundWork"
-          @model="(label) => (footerModel = label)"
+          @model="({ agentKey, modelId, label }) => (footerModel = { key: agentKey, modelId, label })"
         />
       </section>
       <SidePanel
@@ -1510,7 +1518,7 @@ onUnmounted(() => {
       @rename="(a) => (renamingAgent = a)"
       @close-agent="closeAgent"
     />
-    <ImagePreview v-if="lightbox" v-model:index="lightbox.index" :images="lightbox.images" @close="lightbox = null" />
+    <ImagePreview v-if="lightbox" :on-add-to-chat="active ? quoteImage : undefined" v-model:index="lightbox.index" :images="lightbox.images" @close="lightbox = null" />
     <RenameThread v-if="renaming" :thread="renaming" :busy="busy" @close="renaming = null" @save="renameThread" />
     <RenameAgent v-if="renamingAgent" :agent="renamingAgent" :busy="busy" @close="renamingAgent = null" @save="renameAgent" />
     <div v-if="navigation.choices.value.length" class="overlay cc-overlay" @mousedown.self="navigation.cancel()">

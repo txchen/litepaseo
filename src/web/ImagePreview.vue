@@ -3,12 +3,33 @@ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import Icon from "./Icon.vue";
 import { clampPan, fitImage, FIT_ZOOM_THRESHOLD, MAX_ZOOM, MIN_ZOOM, resetZoom, zoomAtPoint, type GalleryImage, type Point, type Size } from "./image-zoom.ts";
 
-const props = defineProps<{ images: GalleryImage[]; index: number }>();
+const props = defineProps<{ onAddToChat?: (path: string) => void; images: GalleryImage[]; index: number }>();
 const emit = defineEmits<{ close: []; "update:index": [index: number] }>();
 const dialog = ref<HTMLDivElement | null>(null);
 const stage = ref<HTMLDivElement | null>(null);
 const previousFocus = document.activeElement;
 const image = computed(() => props.images[props.index]);
+const path = computed(() => {
+  if (!image.value?.src || !URL.canParse(image.value.src, location.href)) return "";
+  const url = new URL(image.value.src, location.href);
+  if (url.origin !== location.origin || !/^\/api\/.*\/(image|raw)$/.test(url.pathname)) return "";
+  const file = url.searchParams.get("path");
+  const cwd = url.searchParams.get("cwd");
+  return file && cwd ? cwd.replace(/[\\/]$/, "") + "/" + file : file;
+});
+const copied = ref("");
+watch(image, () => { copied.value = ""; });
+async function usePath(quote: boolean) {
+  const value = path.value;
+  if (!value) return;
+  if (quote && props.onAddToChat) {
+    emit("close");
+    props.onAddToChat(value);
+  } else {
+    try { await navigator.clipboard.writeText(value); copied.value = "Copied"; }
+    catch { copied.value = "Copy failed"; }
+  }
+}
 const natural = shallowRef<Size>({ width: 0, height: 0 });
 const viewport = shallowRef<Size>({ width: 0, height: 0 });
 const geometry = computed(() => ({ viewport: viewport.value, image: fitImage(natural.value, viewport.value) }));
@@ -177,7 +198,7 @@ watch(() => props.index, () => {
       <a v-if="image" :href="image.src" download target="_blank" rel="noopener noreferrer" aria-label="Download or open image" title="Download or open image"><Icon name="download" :size="17" /></a>
       <button type="button" class="lightbox-close" aria-label="Close image" title="Close image" @click="emit('close')"><Icon name="close" :size="22" /></button>
     </div>
-    <div ref="stage" class="lightbox-stage" :class="{ 'is-zoomed': transform.scale > FIT_ZOOM_THRESHOLD }"
+    <div ref="stage" class="lightbox-stage" :class="{ 'has-path': path, 'is-zoomed': transform.scale > FIT_ZOOM_THRESHOLD }"
       @click.self="backdropClick" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerEnd"
       @pointercancel="onPointerEnd" @lostpointercapture="onPointerEnd">
       <img v-if="image" :key="index" :src="image.src" :alt="image.alt || 'Image preview'" draggable="false"
@@ -187,7 +208,12 @@ watch(() => props.index, () => {
       <button type="button" class="lightbox-prev" aria-label="Previous image" @click="go(-1)">‹</button>
       <button type="button" class="lightbox-next" aria-label="Next image" @click="go(1)">›</button>
     </template>
+    <div v-if="path" class="lightbox-toolbar path-actions" role="group" aria-label="Image path">
+      <button type="button" @click="usePath(false)">Copy path</button>
+      <button v-if="onAddToChat" type="button" @click="usePath(true)">Quote in chat</button>
+    </div>
     <div class="lightbox-info" aria-live="polite">
+      <span role="status">{{ copied }}</span>
       <span v-if="images.length > 1">{{ index + 1 }} / {{ images.length }}</span>
       <span v-if="natural.width && natural.height">{{ natural.width }} × {{ natural.height }}</span>
     </div>
@@ -257,4 +283,7 @@ watch(() => props.index, () => {
 .lightbox-next { right: var(--lightbox-right); }
 .lightbox-info { bottom: var(--lightbox-bottom); gap: 12px; padding: 3px 10px; font-size: 12px; pointer-events: none; }
 .lightbox-info:empty { display: none; }
+.lightbox-toolbar.path-actions { top: calc(var(--lightbox-top) + 50px); font-size: 13px; white-space: nowrap; }
+.lightbox .path-actions button { font-size: 13px; padding-inline: 10px; }
+.lightbox-stage.has-path { top: calc(var(--lightbox-top) + 102px); }
 </style>

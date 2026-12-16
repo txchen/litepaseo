@@ -11,7 +11,7 @@ type Details = { type: "details"; summary: string; body: string; open: boolean }
 export type AssistantSegment = Details | { type: "markdown"; text: string } | CodexBlock | SystemEnvelope | GenUiBlock;
 export type UserSegment = { type: "text"; text: string } | SystemEnvelope;
 const SYSTEM_TAG = /(?:^|\n) {0,3}<(?:system-notice|task-notification|irc|paseo-system)(?=[\s>])/;
-const BLOCK = /(?:^|\n) {0,3}(?:<details(?:[ \t]+open)?[ \t]*>|<(?:system-notice|task-notification|irc|paseo-system)(?=[\s>])|::code-comment|:::writing|:{1,3}followups?(?=[\s{]|$)|(?:`{3,}|~{3,})[ \t]*app(?=[ \t\r\n]|$))/i;
+const BLOCK = /(?:^|\n) {0,3}(?:<details(?:[ \t]+open)?[ \t]*>|<(?:system-notice|task-notification|irc|paseo-system)(?=[\s>])|:{2,3}(?:file|visualization)|:codex-file-citation|\uE200visualize|::code-comment|:::writing|:{1,3}followups?(?=[\s{]|$)|(?:`{3,}|~{3,})[ \t]*app(?=[ \t\r\n]|$))/i;
 
 /** Recognizes complete system envelopes delivered as user messages (e.g. Paseo subagent notifications). */
 export function splitUserSystemEnvelopes(source: string): UserSegment[] | null {

@@ -179,3 +179,22 @@ export interface ConversationSnippet {
   cursor: NonNullable<TimelinePage["startCursor"]>;
   hasOlder: boolean;
 }
+
+export const densities = ["Standard", "Compact", "Full"];
+export const widths = ["Default", "Compact", "Wide"];
+export const preset = (options: string[], value?: string | null) => value && options.includes(value) ? value : options[0];
+
+export function highlightParts(value: string, query: string) {
+  const needle = query.trim();
+  return needle ? value.split(new RegExp("(" + needle.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&") + ")", "iu")) : [value];
+}
+
+export function tokenBreakdown(metrics: AgentSummary["sessionMetrics"]) {
+  const values = ["Input", "Cached", "Output"].map((label, i) => {
+    const metric = metrics?.find(m => [/^(?:uncached )?input(?: tokens)?$/, /^(?:cache(?:d| read)?)(?: input)?(?: tokens)?$/, /^output(?: tokens)?$/][i].test(m.label.toLowerCase()));
+    const match = metric?.value.replaceAll(",", "").match(/^\s*(\d+(?:\.\d+)?)\s*([km])?(?:\s*tokens)?\s*$/i);
+    return { label, value: match ? Number(match[1]) * (match[2] ? match[2].toLowerCase() === "k" ? 1000 : 1000000 : 1) : 0 };
+  });
+  const total = values.reduce((sum, m) => sum + m.value, 0);
+  return total && Number.isFinite(total) ? values.map(m => ({ ...m, percent: 100 * m.value / total })) : [];
+}

@@ -52,7 +52,7 @@ const waveRows = [
   waveRow(5, { type: "tool_call", name: "Edit", callId: "wave-edit1", status: "failed",
     detail: { type: "edit", filePath: "/code/app/src/wave.ts", oldString: "zero", newString: "first" }, error: "fixture edit failed" }),
   waveRow(6, { type: "tool_call", name: "Edit", callId: "wave-edit2", status: "completed",
-    detail: { type: "edit", filePath: "src/./wave.ts", oldString: "first", newString: "second\nthird" } }),
+    detail: { type: "edit", filePath: "src/./wave.ts", oldString: "first", newString: "second\nthird" + "x".repeat(500) } }),
   waveRow(7, { type: "user_message", text: "Start checks" }, "wave-second"),
   waveShell("initial log tail"),
 ];
@@ -61,6 +61,7 @@ const extensionRows = [
   waveRow(1, { type: "user_message", text: "Wave four fixture" }),
   waveRow(2, { type: "assistant_message", text: [
     "Before the notices.",
+    '::file{path="docs/summary.txt" type="TXT" size="2 KB"}',
     '<paseo-system kind="agent-message" source-agent-title="Worker">',
     '<title>Review ready</title>',
     'The **review is complete**.',
@@ -167,7 +168,7 @@ try {
   await page.route("**/api/stream**", (route) => route.fulfill(sse(
     { type: "hosts", hosts: [{ id: "alpha", label: "Alpha", state: "connected" }], ...(serverVersion ? { version: serverVersion } : {}) },
     { type: "workspaces-snapshot", generation: "wgen", seq: 1, workspaces: [workspace, ...(secondAgent ? [{ ...workspace, key: "alpha:w2", id: "w2", name: "Other conversation" }] : [])] },
-    { type: "snapshot", generation: "gen", seq: ++seq, agents: [agent(), ...(secondAgent ? [{ ...agent(), key: "alpha:a2", id: "a2", workspaceId: "w2", title: "Other conversation", provider: "claude" }] : [])] },
+    { type: "snapshot", generation: "gen", seq: ++seq, agents: [agent(), ...(secondAgent ? [{ ...agent(), key: "alpha:a2", id: "a2", workspaceId: "w2", title: "Other conversation", provider: "claude", model: "extra", thinking: "low" }] : [])] },
   )));
   await page.route("**/api/usage**", (route) => route.fulfill({ json: { fetchedAt: new Date().toISOString(), unavailableHosts: [], accounts: [] } }));
   await page.route("**/api/hosts**", async (route) => {
@@ -262,7 +263,7 @@ try {
       return route.fulfill({ json: { path: url.searchParams.get("path"), kind: "text", mime: "text/markdown", size: 9, text: "# Report\n\nSee [the notes](notes/a.md#intro) and [the parent](../../shared.md).\n\n![Chart](img/chart.png)\n" } });
     }
     if (p.endsWith("/changes") && diffFailure) return route.fulfill({ status: 409, json: {error: "Host unavailable"} });
-    if (p.endsWith("/changes")) return route.fulfill({ json: { files: [{ path: "src/example.ts", additions: 1, deletions: 0, hunks: [{ oldStart: 1, oldCount: 0, newStart: 1, newCount: 1, lines: [{ type: "add", content: "const changed = true;" }] }] }] } });
+    if (p.endsWith("/changes")) return route.fulfill({ json: { files: [{ path: "src/example.ts", additions: 1, deletions: 0, hunks: [{ oldStart: 1, oldCount: 0, newStart: 1, newCount: 1, lines: [{ type: "add", content: "const changed = true;" + "x".repeat(600) }] }] }] } });
     if (waveFixture && p.endsWith("/search")) return route.fulfill({ json: { epoch: "wave", locations: [{ seq: 1, role: "user" }], nextCursor: null } });
     if (p.endsWith("/search") && url.searchParams.get("q") === "merged") return route.fulfill({json: {epoch: "e1", locations: [{seq: 401, role: "assistant"}], nextCursor: null}});
     if (p.endsWith("/search")) return route.fulfill({ json: { epoch: "e1", locations: [{ seq: url.searchParams.has("cursor") ? 21 : 301, role: "user", count: 1 }], nextCursor: url.searchParams.has("cursor") ? null : 42 } });
@@ -461,6 +462,18 @@ try {
   await page.getByRole('dialog',{name:'Image',exact:true}).waitFor();
   await page.keyboard.press('Escape');
 
+  await agentImage.click();
+  const pathActions = page.locator(".lightbox .path-actions");
+  await expect(pathActions.locator("button").first()).toHaveCSS("font-size", "13px");
+  const actionsBox = await pathActions.boundingBox();
+  assert.ok(actionsBox.y + actionsBox.height <= (await page.locator(".lightbox-stage").boundingBox()).y);
+  await page.getByRole("button", { name: "Copy path", exact: true }).click();
+  await expect(page.locator(".lightbox [role=status]")).toHaveText("Copied");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("/code/app/docs/diagram.png");
+  await page.getByRole("button", { name: "Quote in chat", exact: true }).click();
+  await expect(draft).toHaveValue("/code/app/docs/diagram.png");
+  await draft.fill("");
+
   // Local file links never point at a missing page: workspace files open in a tab (new tabs use
   // the same deep link), paths outside the workspace are copied instead.
   const reportLink = page.locator(".prose a", { hasText: /^the report$/ });
@@ -632,6 +645,8 @@ try {
     await expect.poll(() => phase === "providers" ? !!deferredProvider : !!deferredTunnel).toBe(true);
     await page.locator("button.session", { hasText: "Other conversation" }).click();
     await expect(scriptsDialog).toHaveCount(0);
+    await expect(page.locator(".turn-footer").last()).toContainText("Extra model · low");
+    await expect(page.locator(".turn-footer", { hasText: "Claude Opus 5.5" })).toHaveCount(0);
     const readsBeforeReply = scriptReads;
     if (phase === "providers") await deferredProvider.fulfill({ json: { providers: [availableProvider("stale")] } });
     else await deferredTunnel.abort("timedout");
@@ -900,6 +915,7 @@ try {
   await page.getByLabel("Search models").press("ArrowDown");
   await page.getByLabel("Search models").press("Enter");
   await page.waitForTimeout(500);
+  await expect(page.locator(".turn-footer").last()).toContainText("Claude Opus 5.5");
   assert.deepEqual(configChanges.at(-1), { model: "extra", expectedProvider: "claude" });
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.waitForTimeout(300);
@@ -1239,6 +1255,20 @@ try {
   assert.equal(await page.locator('.changes-panel pre').count(), 0, 'collapsed diffs do not render their hunks');
   await page.locator('.changes-panel summary').click();
   await page.getByText('const changed = true;', { exact: false }).waitFor();
+  const hunk = page.locator(".changes-panel .diff-hunk-block");
+  await hunk.getByRole("button", { name: "Add review comment" }).click();
+  await expect(hunk.locator(".review-form button")).toHaveCount(2);
+  for (const right of [false, true]) {
+    assert.ok(await hunk.evaluate((el, right) => {
+      el.scrollLeft = right ? el.scrollWidth : 0;
+      const viewport = el.getBoundingClientRect();
+      return el.scrollWidth > 3000 && (!right || el.scrollLeft > 0) && [...el.querySelectorAll(".review-form button")].every(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.left >= viewport.left && rect.right <= viewport.right;
+      });
+    }, right), "both review buttons stay within the diff scrollport");
+  }
+  await hunk.getByText("Cancel").click();
   diffFailure = true;
   await page.getByRole('button', {name: 'Refresh changes'}).click();
   await page.locator('.changes-panel [role=alert]').waitFor();
@@ -1447,6 +1477,11 @@ try {
   await group.locator(".tool-error", { hasText: "fixture edit failed" }).waitFor();
   await group.getByRole("button", { name: "Next step" }).click();
   await group.locator(".tool-diff", { hasText: "+third" }).waitFor();
+  assert.ok(await group.locator(".tool-diff").evaluate(pre => {
+    pre.scrollLeft = pre.scrollWidth;
+    return pre.scrollLeft > 0 && [...pre.querySelectorAll(".diff-add,.diff-del")].every(line =>
+      Math.round(line.getBoundingClientRect().width) >= pre.scrollWidth);
+  }), "all diff backgrounds reach the end of the longest line");
   assert.equal(await group.evaluate((el) => el.nextElementSibling.classList.contains("turn-footer")), true);
   await group.locator("summary .line-text").click();
   await group.locator(".tool-body").waitFor({ state: "detached" });
@@ -1471,6 +1506,8 @@ try {
   await rowHover.waitFor({ state: "detached" });
   await group.locator(".line-text").hover();
   await rowHover.locator(".diff-add").first().waitFor();
+  await rowHover.locator("pre").evaluate(el => el.dispatchEvent(new Event("scroll")));
+  await expect(rowHover).toBeVisible();
   await group.evaluate(el => el.closest(".timeline").dispatchEvent(new Event("scroll")));
   await rowHover.waitFor({ state: "detached" });
   await page.mouse.move(1, 1);
@@ -1481,6 +1518,7 @@ try {
   await panel.getByText("2 / 2", { exact: true }).waitFor();
   await panel.getByRole("button", { name: "Copy", exact: true }).click();
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /\+third/);
+  assert.ok(await panel.locator(".block-details-body").evaluate(el => el.scrollWidth <= el.clientWidth + 1), "wrapped diff fits");
   await page.keyboard.press("w");
   assert.equal(await panel.getByRole("button", { name: "Wrap" }).getAttribute("aria-pressed"), "false");
   const resize = panel.getByRole("separator", { name: "Resize block details" });
@@ -1565,6 +1603,20 @@ try {
   await panel.waitFor();
   assert.equal(await panel.getAttribute("aria-modal"), "true");
   assert.ok(await panel.getByRole("button", { name: "Reset font size" }).isEnabled(), "zoom survives reopening");
+  await page.setViewportSize({ width: 768, height: 844 });
+  const floating = await panel.boundingBox();
+  assert.ok(floating.x > 0 && floating.y > 0 && floating.width <= 720 && floating.height <= 693);
+  assert.ok(Math.abs(floating.x * 2 + floating.width - 768) < 2);
+  const expandDetails = panel.getByRole("button", { name: "Expand block details" });
+  assert.ok((await expandDetails.boundingBox()).height >= 44);
+  await expandDetails.click();
+  const expandedTablet = await panel.boundingBox();
+  assert.ok(expandedTablet.height > 844 * 0.82 && expandedTablet.width > floating.width);
+  await panel.getByRole("button", { name: "Fit block details" }).click();
+  await page.setViewportSize({ width: 420, height: 844 });
+  const bottom = await panel.boundingBox();
+  assert.equal(bottom.width, 420);
+  assert.ok(Math.abs(bottom.y + bottom.height - 844) < 2);
   const drawerHeight = (await panel.boundingBox()).height;
   await panel.getByRole("button", { name: "Expand block details" }).click();
   assert.ok((await panel.boundingBox()).height > drawerHeight);
@@ -1708,6 +1760,23 @@ try {
   await page.waitForTimeout(410); // exceeds the hover threshold; touch must not attach delegated listeners
   assert.equal(previewRequests.length, previewsBefore);
   assert.equal(await page.locator(".link-hover-card").count(), 0);
+  const external = page.locator('.row-assistant a[href="https://example.org/preview"]').first();
+  await external.scrollIntoViewIfNeeded();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const moveTouch = async distance => {
+    const touch = { pointerType: "touch", isPrimary: true, clientX: 50, clientY: 50 };
+    await external.dispatchEvent("pointerdown", touch);
+    await external.dispatchEvent("pointermove", { ...touch, clientX: 50 + distance });
+  };
+  await page.evaluate(() => navigator.clipboard.writeText("unchanged"));
+  await moveTouch(20);
+  await page.waitForTimeout(600);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "unchanged");
+  await external.dispatchEvent("pointerup", { pointerType: "touch" });
+  await moveTouch(3);
+  await expect(page.locator(".link-notice")).toHaveText("Link copied");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "https://example.org/preview");
+  assert.ok(await external.evaluate(link => !link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }))));
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await cdp.detach();
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -1732,6 +1801,8 @@ try {
   await notice.locator("summary").click();
   await notice.locator("strong", { hasText: "review is complete" }).waitFor();
   const writing = page.locator(".codex-writing");
+  await expect(writing.getByRole("link", { name: "Open in Mail" })).toHaveAttribute("href", /^mailto:\?subject=Project%20update&body=Hello/);
+  await expect(page.locator(".codex-file .codex-file-link")).toHaveAttribute("href", /file=docs%2Fsummary.txt/);
   await writing.getByText("Email", { exact: true }).waitFor();
   await writing.getByRole("button", { name: "Short" }).click();
   await writing.getByText("Hello Team", { exact: true }).waitFor();
@@ -1895,6 +1966,28 @@ try {
   await sendConfirm.getByRole("button", { name: "Cancel" }).click();
   await sendConfirm.waitFor({ state: "detached" });
 
+  // Provider cards in expanded and compact views.
+  extensionRows.splice(2, Infinity,
+    waveRow(3, { type: "tool_call", name: "ask_question", status: "completed", detail: { type: "unknown", input: { questions: [
+      { question: "Select fruit", options: ["Pear", "Apple"], answer: "Pear" }, { title: "Notes?", answer: "Fresh" },
+    ] } } }),
+    waveRow(4, { type: "tool_call", name: "update_steps", status: "completed", detail: { type: "unknown", input: { steps: [{ title: "Ship", status: "done" }] } } }),
+    waveRow(5, { type: "tool_call", name: "call_mcp_tool", status: "completed", detail: { type: "shell", command: "MCP Tool docs.search" } }));
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
+  await expect(page.locator(".kind-mcp")).toContainText("docs / search");
+  await page.locator(".kind-steps .line-name").click();
+  await expect(page.locator(".kind-steps")).toContainText("Ship");
+  await setDensity("collapse-tools");
+  await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
+  const questionCard = page.locator(".kind-question");
+  await questionCard.locator(".line-name").click();
+  await expect(questionCard.locator(".chosen")).toContainText("Pear");
+  await questionCard.getByText("Next", { exact: true }).click();
+  await expect(questionCard).toContainText("Fresh");
+  await questionCard.getByText("Raw", { exact: true }).click();
+  await expect(questionCard.locator("pre")).toContainText("ask_question");
+  await setDensity("full");
   // An in-progress final row must never mount a partial HTML or SVG preview.
   extensionRows.length = 2;
   status = "running";

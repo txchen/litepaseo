@@ -482,8 +482,11 @@ summary { cursor: pointer; display: flex; align-items: baseline; gap: 6px; overf
 .file-sum-stat { font-family: var(--mono); font-size: 11.5px; flex-shrink: 0; }
 .stat-add { color: var(--unread); font-style: normal; }
 .stat-del { color: var(--danger); font-style: normal; }
-.diff-hunk-block { margin-top: 6px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
-.diff-line { display: flex; align-items: flex-start; white-space: pre; }
+.diff-hunk-block, pre > code { display: grid; grid-template-columns: minmax(max-content, 1fr); }
+.diff-hunk-block .review-form { position: sticky; left: 0; width: min(100cqi, 420px); }
+.diff-hunk-block .form-actions { flex-wrap: wrap; }
+.diff-hunk-block { container-type: inline-size; margin-top: 6px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
+.diff-line { padding-right: 10px; display: flex; align-items: flex-start; white-space: pre; }
 .diff-comment-btn { width: 18px; min-width: 18px; border: 0; background: transparent; color: var(--fg-faint); cursor: pointer; font-family: var(--mono); padding: 0; opacity: 0.35; }
 .diff-line:hover .diff-comment-btn, .diff-comment-btn:focus-visible { opacity: 1; color: var(--accent); }
 .diff-code { flex: 1; }
@@ -491,7 +494,7 @@ summary { cursor: pointer; display: flex; align-items: baseline; gap: 6px; overf
 .remove { background: #cc333322; }
 .hunk { color: var(--fg-muted); font-family: var(--mono); font-size: 11.5px; }
 pre { overflow: auto; font-size: 12px; margin: 4px 0; }
-code span { display: block; white-space: pre; }
+code span { padding-right: 10px; display: block; white-space: pre; }
 .commit-sha { font-size: 11.5px; color: var(--accent); }
 .commit-subj { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .commit-file { margin-left: 10px; border-top: 0; padding-top: 4px; }

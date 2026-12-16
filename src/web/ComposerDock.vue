@@ -27,7 +27,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   /** The open agent's current model, as the composer chip names it ("" when unknown). */
-  model: [label: string];
+  model: [value: { agentKey: string; modelId: AgentSummary["model"]; label: string }];
 }>();
 const {
   pendingProviderSwitch, setProviderSwitch, configRevision,
@@ -174,7 +174,10 @@ watch(() => props.agent.key, () => {
   acFiles.value = [];
   acCommands.value = cmdCache.get(props.agent.key)?.list ?? [];
 });
-watch(() => agentControls.value?.modelLabel, (label) => emit("model", label && label !== "Model" ? label : ""), { immediate: true });
+// Read the child label after its agent props and config have updated together.
+watch([() => props.agent.key, () => props.agent.model, () => agentControls.value?.activeModelLabel],
+  ([agentKey, modelId, label]) => emit("model", { agentKey, modelId, label: label ?? "" }),
+  { immediate: true, flush: "post" });
 
 const dictationPreview = ref("");
 const dictationPreviewElement = ref<HTMLDivElement | null>(null);

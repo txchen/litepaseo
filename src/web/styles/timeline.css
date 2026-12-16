@@ -889,6 +889,12 @@
   color: var(--fg-faint);
   user-select: none;
 }
+.tool-diff, .row-hover-card pre:has(.diff-add, .diff-del) {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr);
+  padding-inline: 0;
+}
+.tool-diff span, .row-hover-card pre:has(.diff-add, .diff-del) span { padding-inline: 10px; white-space: inherit; }
 .tool-diff {
   white-space: pre;
   overflow-wrap: normal;
@@ -1338,3 +1344,6 @@ p.todo-stage { margin: 0 0 6px; font-size: 12px; }
 .row-hover-card small { color: var(--fg-muted); }
 .row-hover-card header small:not(:empty) { border: 1px solid var(--border); border-radius: 6px; padding: 1px 5px; }
 .row-hover-card pre { margin: 6px 0 0; font: 12px/1.4 var(--mono); white-space: pre-wrap; max-height: 24em; overflow: auto; }
+
+.link-notice:not(:empty) { pointer-events: none; position: fixed; inset: auto auto 20% 50%; translate: -50%; z-index: var(--z-overlay); padding: 6px 12px; border-radius: 8px; background: var(--fg); color: var(--surface-0); }
+@media (any-pointer: coarse) { .row-assistant a[href^="http"] { -webkit-touch-callout: none; } }

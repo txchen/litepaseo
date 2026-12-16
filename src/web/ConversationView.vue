@@ -1,12 +1,17 @@
+<script lang="ts">
+import { defineAsyncComponent } from "vue";
+const BlockDetailsPanel = defineAsyncComponent(() => import("./BlockDetailsPanel.vue"));
+</script>
+
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, nextTick, onActivated, onDeactivated, onUnmounted, provide, ref, shallowRef, watch, type ShallowRef } from "vue";
+import { computed, inject, nextTick, onActivated, onDeactivated, onUnmounted, provide, ref, shallowRef, watch, type ShallowRef } from "vue";
 import { SUGGESTIONS } from "./suggestions.ts";
 import type { AgentBackgroundWorkItem, AgentSummary, PromptIndex, PromptMarker, ProviderSubagent, TimelineMessage, TimelinePage, TimelineRow, TimelineSnapshot, TimelineStreamMessage } from "../shared/wire.ts";
 import { TimelineStore, type RowRef } from "./timeline-store.ts";
 import { findMatchedOptimisticIds, type OptimisticStore } from "./optimistic-messages.ts";
 import { PAGE_STEP, pageHistory, RENDER_WINDOW } from "./timeline-window.ts";
 import { openStream } from "./event-stream.ts";
-import { TIMELINE_CONTEXT, dayDividers, turnFooters, type TimelineContext } from "./timeline-display.ts";
+import { TIMELINE_CONTEXT, dayDividers, turnModels, turnFooters, type TimelineContext } from "./timeline-display.ts";
 import { trackTimelineOpen, type OpenWait } from "./open-timing.ts";
 import { formatElapsed } from "./elapsed.ts";
 import { attachSelectionActions } from "./selection-actions.ts";
@@ -23,7 +28,6 @@ import { groupDisplayRows } from "./tool-grouping.ts";
 import { todoContent } from "./block-content.ts";
 import TodoChecklist from "./TodoChecklist.vue";
 
-const BlockDetailsPanel = defineAsyncComponent(() => import("./BlockDetailsPanel.vue"));
 
 /**
  * One agent's conversation: its live timeline stream, history paging in both directions, the
@@ -44,7 +48,7 @@ const props = defineProps<{
   /** The last row's Markdown is final: the turn ended and the streams are live. */
   settled: boolean;
   /** Model name for turn footers, as the composer chip names it. */
-  footerModel: string;
+  footerModel: { key: string; modelId?: string | null; label: string } | null;
   /** Native LitePaseo next-message suggestion service is configured. */
   suggestionsReady?: boolean;
   /** Optimistic user messages shown at 0 ms until daemon timeline rows replace them. */
@@ -406,18 +410,28 @@ function scheduleSuggestion() {
 watch(suggestionTarget, scheduleSuggestion, { immediate: true });
 // Finished turns get a footer (copy, completion time, duration), as in Paseo. Recomputed per
 // timeline flush over the rendered window only (≤ RENDER_WINDOW rows).
+const rememberModel = turnModels();
 const turnMeta = computed(() => {
   const rows = visibleRows.value.map((r) => r.row.value);
   // Work cards move within their turn. Anchor footers by visual order.
-  const anchors = new Map<string, number>();
+  const anchors = new Map<string, VisibleBlock>();
   for (const block of displayRows.value) {
     const turn = block.row.value.turnId;
-    if (turn) anchors.set(turn, block.footerSeq);
+    if (turn) anchors.set(turn, block);
   }
-  const displayed = new Set(anchors.values());
+  const displayed = new Set(Array.from(anchors.values(), block => block.footerSeq));
   const a = props.agent;
   const lastFinished = (!!historyRows.value && historyNewer.value.length > 0) || !(a.turnActive ?? a.state === "running");
-  return turnFooters(rows, lastFinished, new Date(), displayed);
+  const info = props.footerModel;
+  const label = info?.key === a.key && info.modelId === a.model ? info.label : "";
+  const footers = turnFooters(rows, lastFinished, new Date(), displayed);
+  for (const [turn, block] of anchors) {
+    const footer = footers.get(block.footerSeq);
+    const currentProvider = block.footerRow.value.provider === a.provider;
+    const model = rememberModel(a.key + "/" + turn, currentProvider ? a : {}, currentProvider ? label : "", footer?.metrics);
+    if (footer) footer.model = model;
+  }
+  return footers;
 });
 const dateDividers = computed(() => dayDividers(displayRows.value.map((r) => r.row.value), new Date()));
 const lastTimelineSeq = computed(() => {
@@ -603,6 +617,51 @@ let followLatest = true;
 /** Where the reader was, restored when a cached conversation comes back into view. */
 let savedTop = 0;
 let lastTop = 0;
+const linkNotice = ref("");
+const touchActive = ref(true);
+watch(() => touchActive.value && timelineElement.value, (root, _, cleanup) => {
+  if (!root || !matchMedia("(any-pointer: coarse)").matches) return;
+  const controller = new AbortController();
+  const options = { signal: controller.signal, capture: true };
+  let press = 0, notice = 0, startX = 0, startY = 0;
+  let held: HTMLAnchorElement | null = null;
+  let pending: HTMLAnchorElement | null = null;
+  const cancel = () => { clearTimeout(press); pending = null; };
+  root.addEventListener("contextmenu", e => {
+    if ((pending ?? held)?.contains(e.target as Node)) e.preventDefault();
+  }, options);
+  root.addEventListener("pointerdown", e => {
+    cancel();
+    held = null;
+    const link = (e.target as Element).closest<HTMLAnchorElement>(".row-assistant a[href]");
+    if (!e.isPrimary || e.pointerType !== "touch" || !link || !/^https?:$/.test(link.protocol) || link.origin === location.origin) return;
+    pending = link;
+    startX = e.clientX;
+    startY = e.clientY;
+    press = window.setTimeout(async () => {
+      held = link;
+      let message = "Link copied";
+      try { await navigator.clipboard.writeText(link.href); }
+      catch { message = "Copy failed"; }
+      if (controller.signal.aborted) return;
+      linkNotice.value = message;
+      clearTimeout(notice);
+      notice = window.setTimeout(() => { linkNotice.value = ""; }, 1500);
+    }, 500);
+  }, options);
+  root.addEventListener("pointermove", e => {
+    if (pending && Math.hypot(e.clientX - startX, e.clientY - startY) > 10) cancel();
+  }, options);
+  for (const type of ["pointerup", "pointercancel", "scroll"]) root.addEventListener(type, cancel, options);
+  root.addEventListener("click", e => {
+    if (held?.contains(e.target as Node) && e.detail) {
+      e.preventDefault();
+      e.stopPropagation();
+      held = null;
+    }
+  }, options);
+  cleanup(() => { controller.abort(); cancel(); clearTimeout(notice); linkNotice.value = ""; });
+}, { flush: "sync" });
 watch(timelineElement, (element, _previous, cleanup) => {
   const inner = element?.querySelector(".timeline-inner");
   if (!element || !inner) return;
@@ -1089,12 +1148,14 @@ watch(() => props.timelineVisible ?? props.paneActive ?? true, (visible) => {
 // Out of view: inert until it comes back. In view again: the reader's place, then a fresh
 // stream (its reset re-renders only rows that changed meanwhile).
 onDeactivated(() => {
+  touchActive.value = false;
   inView = false;
   opening.abandon();
   pauseLiveWork();
   hideTimelineActions();
 });
 onActivated(() => {
+  touchActive.value = true;
   if (inView) return; // the first mount
   inView = true;
   const el = timelineElement.value;
@@ -1164,6 +1225,7 @@ defineExpose({
           <!-- Scrolling up loads automatically; the button covers a window too short to scroll. -->
           <button v-else class="btn btn-ghost" @click="moveHistory('before')">Show earlier messages</button>
         </div>
+        <span class="link-notice" role="status">{{ linkNotice }}</span>
         <p v-if="timelineNotice" class="notice"><Icon name="alert" :size="14" />{{ timelineNotice }}</p>
         <template v-for="r in displayRows" :key="`${store.epoch}:${r.seqStart}`">
           <div v-if="dateDividers.has(r.seqStart)" class="row-divider row-date-divider" role="separator">
@@ -1186,8 +1248,8 @@ defineExpose({
             >
               <Icon :name="copiedTurn === r.footerSeq ? 'check' : 'copy'" :size="14" />{{ copiedTurn === r.footerSeq ? "Copied" : "Copy" }}
             </button>
-            <span v-if="footerModel && r.footerRow.value.provider === agent.provider" class="turn-item" :title="'Model: ' + footerModel">
-              <ProviderIcon :provider="r.footerRow.value.provider" />{{ footerModel }}
+            <span v-if="turnMeta.get(r.footerSeq)!.model" class="turn-item" :title="'Model: ' + turnMeta.get(r.footerSeq)!.model">
+              <ProviderIcon :provider="r.footerRow.value.provider" />{{ turnMeta.get(r.footerSeq)!.model }}
             </span>
             <span class="turn-item" :title="'Finished ' + turnMeta.get(r.footerSeq)!.fullAt"><Icon name="clock" :size="14" />{{ turnMeta.get(r.footerSeq)!.at }}</span>
             <span v-if="turnMeta.get(r.footerSeq)!.took" class="turn-item" :title="'Worked for ' + turnMeta.get(r.footerSeq)!.took">

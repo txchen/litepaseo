@@ -1077,9 +1077,9 @@ try {
     boardAgent("beta", "question", "Board question", {}, [{ id: "p-question", kind: "question", name: "request_user_input", title: "Choose an option", input: {
       questions: [{ header: "Scope", question: "Choose scope", options: [{ label: "Small" }, { label: "Large" }] }],
     } }]),
-    boardAgent("alpha", "run", "Board runner", { state: "running", status: "running", turnStartedAt: Date.now() - 84_000, parentAgentId: "shared-id", contextUsed: 950_000 }),
+    boardAgent("alpha", "run", "Board runner", { state: "running", status: "running", turnStartedAt: Date.now() - 84_000, parentAgentId: "shared-id", contextUsed: 950_000, sessionMetrics: [{ label: "Input", value: "300" }, { label: "Cached", value: "100" }, { label: "Output", value: "50" }] }),
     boardAgent("alpha", "waiting", "Waiting on build", { state: "waiting", waitingOn: 2, activityAt: 2 }),
-    boardAgent("alpha", "settled", "Board settled child", { state: "done", parentAgentId: "shared-id", activityAt: 1 }),
+    boardAgent("alpha", "settled", "Board settled child", { unread: true, state: "done", parentAgentId: "shared-id", activityAt: 1 }),
   ];
   const previewRequests = [];
   let holdPreview = false;
@@ -1208,7 +1208,19 @@ try {
   await expect(page.locator(".board-detail")).toHaveCount(0);
   await page.keyboard.press("t");
   await expect(boardSearch).toHaveValue("]t");
+  await boardSearch.fill("");
+  const density = boardUI.getByLabel("Density", { exact: true });
+  const widthPreset = boardUI.getByLabel("Lane width", { exact: true });
+  await density.selectOption("Compact");
+  await expect(runner.locator(".board-diff")).toHaveCount(0);
+  await widthPreset.selectOption("Wide");
+  await expect(boardUI.locator(".agent-board")).toHaveAttribute("data-width", "Wide");
+  await density.selectOption("Full");
+  await expect(runner).toContainText("Input · 300");
+  await widthPreset.selectOption("Default");
+  await density.selectOption("Standard");
   await boardSearch.fill("BOARD-FEATURE");
+  await expect(runner.locator("mark").first()).toHaveText("board-feature");
   await expect(runner).toBeVisible();
   await expect(boardCard("Board deny")).toHaveCount(0);
   await expect(boardUI.getByText(/\d+ hidden by filters/)).toBeVisible();
@@ -1265,6 +1277,7 @@ try {
   await runner.click();
   await aborted;
   releasePreview();
+  await expect(drawer.locator(".token-breakdown i")).toHaveCount(3);
   await expect(drawer.getByRole("heading", { name: "Board runner" })).toBeVisible();
   await expect(drawer.locator(".markdown strong")).toHaveText("Preview ready");
   await page.keyboard.press("ArrowRight");
@@ -1324,6 +1337,10 @@ try {
   await expect(alphaBoardCard).toBeVisible();
   await alphaBoardCard.click();
   await expect(drawer.getByRole("heading", { name: "alpha conversation" })).toBeVisible();
+  const childRead = page.waitForRequest(req => req.url().endsWith("/board-settled/read"));
+  await drawer.locator(".board-children").getByText("Mark read").click();
+  await childRead;
+  await drawer.getByRole("heading", { name: "alpha conversation" }).click();
   assert.equal(timelineOpens.length, streamCountBeforeBoard, "board previews never open timeline streams");
   await page.keyboard.press("Enter");
   await expect(page.locator(".timeline").getByText("Hello from alpha", { exact: true })).toBeVisible();

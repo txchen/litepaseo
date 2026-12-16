@@ -8,7 +8,7 @@ import type { FileLink } from "./timeline-display.ts";
 import AgentBoardCard from "./AgentBoardCard.vue";
 import AgentBoardDetail from "./AgentBoardDetail.vue";
 import {
-  type BoardLane as Lane, type BoardCard, archivedAgent, navigable, BOARD_SORTS, DONE_WINDOWS, boardCard, boardOptions, conversationSnippet, defaultBoardFilters, deriveBoard, groupSubagents,
+  densities, widths, preset, type BoardLane as Lane, type BoardCard, archivedAgent, navigable, BOARD_SORTS, DONE_WINDOWS, boardCard, boardOptions, conversationSnippet, defaultBoardFilters, deriveBoard, groupSubagents,
   type BoardSort, type ConversationSnippet, type PermissionResponse,
 } from "./agent-board.ts";
 import type { DirectoryStore } from "./directory-store.ts";
@@ -55,6 +55,13 @@ const filters = reactive({
   doneWindow: DONE_WINDOWS.find((value) => value === savedWindow) ?? "all",
 });
 const sort = ref<BoardSort>(BOARD_SORTS.find((value) => value === savedSort) ?? "recent");
+function preference(key: string, options: string[]) {
+  const value = ref(preset(options, safeGetItem(key)));
+  watch(value, next => safeSetItem(key, next));
+  return value;
+}
+const density = preference("litepaseo-board-density", densities);
+const laneWidth = preference("litepaseo-board-width", widths);
 const hideSettled = ref(safeGetItem(NEST_KEY) === "true");
 watch(() => props.hostFilter, (host) => { filters.hostId = host ?? ""; });
 watch(() => props.query, (query) => { filters.query = query; });
@@ -449,6 +456,8 @@ onUnmounted(() => {
         :at="menu" :actions="actions(menu.card)" @close="closeMenu" @pick="run(menu.card, $event)" />
     </Teleport>
     <div class="board-toolbar" role="group" aria-label="Agent board filters" :inert="isModal">
+      <label>Density<select v-model="density" aria-label="Density"><option v-for="d in densities" :key="d">{{ d }}</option></select></label>
+      <label v-if="!mobile">Lane width<select v-model="laneWidth" aria-label="Lane width"><option v-for="w in widths" :key="w">{{ w }}</option></select></label>
       <input ref="search" v-model="filters.query" class="board-search" type="search" aria-label="Search agents" placeholder="Search agents…" aria-keyshortcuts="/" />
       <label v-if="hostLabels.size > 1">Host
         <select v-model="filters.hostId" aria-label="Host">
@@ -494,7 +503,7 @@ onUnmounted(() => {
       </button>
     </div>
     <div class="board-layout" :class="{ 'with-detail': selected && !sheet }">
-      <div class="agent-board" :class="{ flexible: !mobile && (showArchived || board.lanes.some(l => collapsed.has(l.lane))) }" :inert="isModal">
+      <div class="agent-board" :data-width="laneWidth" :class="{ flexible: !mobile && (laneWidth !== 'Default' || showArchived || board.lanes.some(l => collapsed.has(l.lane))) }" :inert="isModal">
         <section v-for="column in renderedLanes" :id="'board-lane-' + column.lane" :key="column.lane" class="lane" :class="['lane-' + column.lane, { folded: !mobile && collapsed.has(column.lane) }]"
           :role="mobile ? 'tabpanel' : undefined" :aria-labelledby="(mobile ? 'board-tab-' : 'board-heading-') + column.lane">
           <header class="lane-head" :title="HINTS[column.lane]">
@@ -507,7 +516,7 @@ onUnmounted(() => {
               @click="toggle([column.lane])">{{ collapsed.has(column.lane) ? '›' : '‹' }}</button>
           </header>
           <template v-if="mobile || !collapsed.has(column.lane)">
-            <AgentBoardCard v-for="card in column.cards.slice(0, limits[column.lane])" :key="card.agent.key" :card="card"
+            <AgentBoardCard :query="filters.query" :density="density" v-for="card in column.cards.slice(0, limits[column.lane])" :key="card.agent.key" :card="card"
               :host-label="hostLabels.size > 1 ? card.hostLabel : undefined"
               :children="relations.children.get(card.agent.key)" :selected="cursorKey === card.agent.key" :busy="busy" :clock="clock.now"
               :menu-open="menu?.card.agent.key === card.agent.key" @menu="showMenu(card, $event)" @copy="copy" @reopen="emit('reopen', card.agent)"
@@ -532,7 +541,7 @@ onUnmounted(() => {
               :position="position" :total="siblings.length" :loading="loading"
               @move="moveDetail" @copy="copy" @older="loadPreview"
               @file="emit('file', $event)" @rename="emit('rename', selected.agent)"
-              @close="closeDetail()" @open="openSession(selected.agent.key)" @stop="emit('stop', selected.agent)" @read="emit('read', selected.agent)" @archive="emit('archive', selected.agent)"
+              @close="closeDetail()" @open="openSession(selected.agent.key)" @stop="emit('stop', selected.agent)" @read="emit('read', $event)" @archive="emit('archive', selected.agent)"
               @select="selectDetail" @respond="(permission, response) => selected && respondPermission(selected.agent, permission, response)" />
           </aside>
         </div>
@@ -543,7 +552,13 @@ onUnmounted(() => {
 
 <style>
 .agent-board.flexible { display: flex; flex-wrap: wrap; }
-.flexible > .lane { flex: 1 1 190px; }
+.flexible > .lane { flex: 1 1 var(--lane-size, 190px); }
+.agent-board[data-width="Compact"] { --lane-size: clamp(180px, 16vw, 240px); }
+.flexible[data-width="Compact"] > .lane:not(.folded) { max-width: 250px; }
+.agent-board[data-width="Wide"] { --lane-size: clamp(320px, 28vw, 440px); }
+@media (prefers-reduced-motion: no-preference) {
+  .flexible > .lane { transition: flex-basis .18s; }
+}
 .flexible > .folded { flex: 0 0 46px; padding: 4px; }
 .folded .lane-head { writing-mode: vertical-rl; padding: 0; margin: auto; }
 .folded button { writing-mode: horizontal-tb; order: -1; }

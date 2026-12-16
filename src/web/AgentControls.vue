@@ -72,13 +72,14 @@ const model = computed(() => target.value?.model ?? (pending.value.model as stri
 const modelOption = computed(() => displayedOptions.value?.models.find((m) => m.id === model.value) ?? null);
 /** "anthropic/claude-opus-5-5" → "claude-opus-5-5" until the provider's label is known. */
 const modelLabel = computed(() => modelOption.value?.label ?? (model.value ? model.value.split("/").pop()! : "Model"));
-/** The turn footer shows the same model name as the composer chip. */
+// Pending composer selections only apply to future turns.
+const activeModelLabel = computed(() => options.value?.models.find(m => m.id === props.agent.model)?.label);
 function pickerContext() {
   if (!canPick.value || !options.value) return;
   return { provider: props.agent.provider, current: model.value, options: options.value, pendingProvider: target.value?.provider,
     hostPath: props.path.split("/agents/")[0]!, select: selectModel };
 }
-defineExpose({ modelLabel, focusModel, cycleThinking, pickerContext,
+defineExpose({ activeModelLabel, focusModel, cycleThinking, pickerContext,
   thinkingChoices: () => props.disabled ? [] : thinkingOptions.value.map(t => ({ ...t, run: () => {
     if (!props.disabled) void change("thinking", { thinkingOptionId: t.id }, t.id);
   } })) });

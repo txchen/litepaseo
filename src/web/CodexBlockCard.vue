@@ -1,20 +1,29 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { citationHref, draftCounts, type CodexBlock } from "./codex-blocks.ts";
-import type { FileLinkContext } from "./timeline-display.ts";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { citationHref, mailHref, draftCounts, type CodexBlock } from "./codex-blocks.ts";
+import { normalizeToolPath, parseFileLink, type FileLinkContext } from "./timeline-display.ts";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{
-  block: CodexBlock; final: boolean; fileContext?: FileLinkContext;
+  base?: string; block: CodexBlock; final: boolean; fileContext?: FileLinkContext;
   renderBody: (text: string) => string; onAddToChat?: (text: string) => void;
 }>();
 const emit = defineEmits<{ decorate: [] }>();
+onMounted(() => emit("decorate"));
+const failedThumbnail = ref("");
 const tone = ref(0);
 const expanded = ref(false);
 const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 onBeforeUnmount(() => clearTimeout(copyTimer));
 const draft = computed(() => props.block.type === "writing" ? props.block.tones[tone.value]?.body ?? props.block.tones[0].body : "");
+const mail = computed(() => props.block.type === "writing" && props.block.kind === "Email" ? mailHref(draft.value, props.block.title) : "");
+const thumbnail = computed(() => {
+  const { block, base, fileContext } = props;
+  if (block.type !== "file" || !base || !fileContext || !/\.(png|jpe?g|gif|webp|avif)$/i.test(block.file.path)) return "";
+  const path = normalizeToolPath(block.file.path, fileContext.cwd || fileContext.workspace);
+  return path && parseFileLink(citationHref(block.file, fileContext))?.kind === "open" ? base + "/image?path=" + encodeURIComponent(path) : "";
+});
 const long = computed(() => props.final && draft.value.split(/\r?\n/, 15).length > 14);
 const collapsed = computed(() => long.value && !expanded.value);
 const count = computed(() => {
@@ -41,7 +50,16 @@ async function copy() {
 </script>
 
 <template>
-  <aside v-if="block.type === 'code-comment'" class="extension-card codex-comment">
+  <aside v-if="block.type === 'file'" class="extension-card extension-header codex-file">
+    <a v-if="thumbnail && thumbnail !== failedThumbnail" class="tool-thumbnail" :href="thumbnail"
+      target="_blank" rel="noopener noreferrer" aria-label="Open image preview">
+      <img loading="lazy" :src="thumbnail" :alt="block.file.label" @error="failedThumbnail = thumbnail" />
+    </a>
+    <Icon v-else name="file" :size="15" />
+    <a class="codex-file-link" :href="citationHref(block.file, fileContext)">{{ block.file.label }}</a>
+    <span v-if="block.badge" class="extension-pill">{{ block.badge }}</span>
+  </aside>
+  <aside v-else-if="block.type === 'code-comment'" class="extension-card codex-comment">
     <div class="extension-header">
       <Icon name="file" :size="14" />
       <span class="extension-badge">Code review</span>
@@ -54,6 +72,7 @@ async function copy() {
     <div class="extension-header">
       <span class="extension-badge">{{ block.kind }}</span>
       <strong v-if="block.title" class="extension-title">{{ block.title }}</strong>
+      <a v-if="mail" class="extension-action" :href="mail">Open in Mail</a>
       <span class="extension-pill codex-count">{{ count }}</span>
       <button type="button" class="extension-action" @click="copy">{{ copied ? "Copied" : "Copy" }}</button>
     </div>

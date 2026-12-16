@@ -206,6 +206,28 @@ export function toolExitCode(d: Record<string, unknown>) {
   return typeof code === "number" && Number.isFinite(code) && code !== 0 ? code : null;
 }
 
+export function providerData(value: unknown): Item {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return {}; }
+  }
+  if (!value || typeof value !== "object") return {};
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null ? value as Item : {};
+}
+
+export function stepsOf(item: Item) {
+  const steps = providerData(item.detail?.input).steps;
+  if (!Array.isArray(steps)) return [];
+  return steps.flatMap(step => {
+    const text = typeof step?.title === "string" && step.title.trim();
+    const state = String(step?.status).toLowerCase().replace(/[\s-]/g, "_");
+    const status = /^(done|completed?|finished|success|succeeded)$/.test(state) ? "completed"
+      : /^(in_?progress|running|active|doing|started)$/.test(state) ? "in_progress"
+      : /^(blocked|failed|error|errored)$/.test(state) ? "blocked" : "pending";
+    return text ? [{ text, status, completed: status === "completed" }] : [];
+  });
+}
+
 export function toolDisplay(item: Item, cwd?: string): ToolDisplay {
   const d = (item.detail ?? {}) as Item;
   const input = ((d.type === "unknown" || !d.type) && d.input && typeof d.input === "object" ? d.input : {}) as Item;
@@ -216,6 +238,29 @@ export function toolDisplay(item: Item, cwd?: string): ToolDisplay {
     ({ kind, icon, name: verb, summary, showName, meta: exit === null ? meta : [meta, `exit ${exit}`].filter(Boolean).join(" · ") });
   const shell = (command: string) => make("shell", shellIcon(command), "Run", elidePaths(command.split("\n")[0]));
   const read = (file: unknown) => make("read", toolImagePath(item) ? "image" : "eye", "Read", path(file));
+  if (/^(askuserquestion|request_user_input(_async)?|ask(_user)?(_question)?|question)$/i.test(name)) {
+    const first = item.metadata?.questions?.[0] ?? providerData(d.input).questions?.[0];
+    return make("question", "chat", "Questions", str(first?.question ?? first?.title ?? first?.prompt) ?? "", true);
+  }
+  if (name === "update_steps") {
+    const steps = stepsOf(item);
+    if (steps.length) return make("steps", "list", "Steps", steps.filter(s => s.completed).length + "/" + steps.length, true);
+  }
+  if (name === "manage_task") {
+    const data = providerData(d.input);
+    const action = (str(data.Action) ?? str(data.action) ?? "").toLowerCase();
+    return make("task", "terminal", action === "status" ? "Task status" : /^(stop|kill)$/.test(action) ? "Stop task" : action === "list" ? "List tasks" : action ? "Task " + action : "Task",
+      (str(data.TaskId) ?? str(data.taskId) ?? str(data.task_id) ?? "").split("/").filter(Boolean).pop() ?? "", true);
+  }
+  if (name === "call_mcp_tool") {
+    const data = providerData(d.input);
+    const tool = str(data.ToolName) ?? str(data.tool_name) ?? str(data.toolName) ?? str(data.tool) ?? /^MCP Tool (.+)$/.exec(str(d.command) ?? "")?.[1];
+    if (typeof tool === "string") {
+      const parsed = parseMcpTool(tool);
+      const server = str(data.ServerName) ?? str(data.McpServerName) ?? str(data.server_name) ?? str(data.serverName) ?? str(data.server) ?? parsed?.server ?? "MCP";
+      return make("mcp", "plug", "MCP", server + " / " + (parsed?.tool ?? tool));
+    }
+  }
   const mcp = d.type === "unknown" || d.type === "plain_text" || !d.type ? parseMcpTool(name) : null;
   if (mcp) {
     const icon = MCP_ICONS.find(([pattern]) => pattern.test(mcp.server.toLowerCase()))?.[1] ?? "plug";
@@ -385,6 +430,7 @@ export function relativeAge(at: number, now = Date.now()): string {
 }
 
 export interface TurnFooter {
+  model?: string;
   /** Completion time label. */
   at: string;
   /** Full local date and time for tooltips. */
@@ -832,4 +878,22 @@ export function parseFileLink(href: string | null | undefined): FileLink | null 
   if (!session) return null;
   if (file) return { kind: "open", session, path: file, ...parseLineRange(params.get("line")) };
   return dir ? { kind: "reveal", session, path: dir } : null;
+}
+
+/** First observation wins. Daemon metrics can arrive after the last reply. */
+export function turnModels(limit = 512) {
+  const history = new Map<string, { model: string; thinking: string; label: string }>();
+  return (key: string, agent: { model?: string | null; thinking?: string | null }, label: string, metrics?: TurnFooter["metrics"]) => {
+    let saved = history.get(key);
+    if (!saved) {
+      if (history.size >= limit) history.delete(history.keys().next().value!);
+      saved = { model: agent.model || "", thinking: agent.thinking || "", label };
+      history.set(key, saved);
+    }
+    if (saved.model === agent.model && !saved.label) saved.label = label;
+    const model = metrics?.find(m => /^model$/i.test(m.label))?.value;
+    const thinking = metrics?.find(m => /^(thinking|reasoning)( level| effort)?$/i.test(m.label))?.value;
+    const matches = !model || model === saved.model || model === saved.label;
+    return [model || saved.label || saved.model.split("/").pop(), thinking || (matches && saved.thinking)].filter(Boolean).join(" · ");
+  };
 }

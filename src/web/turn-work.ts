@@ -29,7 +29,7 @@ export function compactRows(rows: TimelineRow[], activeTail = false): CompactRow
       if (i > start && ((row.turnId && row.turnId !== turn) || (!row.turnId && item.type === "user_message"))) break;
       if (item.type === "assistant_message") reply = result.length;
       if (item.type === "tool_call" && toolStatus(item) === "running") running = true;
-      if (item.type === "reasoning" || (item.type === "tool_call" && !["failed", "canceled"].includes(toolStatus(item)))) {
+      if (item.type === "reasoning" || (item.type === "tool_call" && displayFor(item).kind !== "question" && !["failed", "canceled"].includes(toolStatus(item)))) {
         members.push(row);
         if (item.type === "reasoning" || displayFor(item).kind !== "sub_agent") {
           first ??= row;

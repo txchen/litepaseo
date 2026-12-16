@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, type Ref } from "vue";
 import { midSentence, type Permission } from "../shared/wire.ts";
+import BoardHighlight from "./BoardHighlight.vue";
 import { contextUsage, type BoardCard } from "./agent-board.ts";
 import { formatElapsed } from "./elapsed.ts";
 import Icon from "./Icon.vue";
@@ -9,6 +10,8 @@ import ProviderIcon from "./ProviderIcon.vue";
 
 const props = defineProps<{
   card: BoardCard;
+  density: string;
+  query: string;
   hostLabel?: string;
   children?: BoardCard[];
   menuOpen: boolean;
@@ -57,36 +60,46 @@ const detail = computed(() => {
     @keydown.space.self.prevent="emit('select', agent.key)"
   >
     <div class="board-project" :title="[card.project, workspace?.name, hostLabel].filter(Boolean).join(' · ')">
-      <ProjectIcon v-if="workspace" :name="card.project" :source="workspace" :size="18" />
-      <span class="board-ellipsize">{{ card.project }}<template v-if="workspace?.name && workspace.name !== card.project"> / {{ workspace.name }}</template></span>
-      <span v-if="hostLabel" class="board-host board-ellipsize">{{ hostLabel }}</span>
+      <template v-if="density !== 'Compact'">
+        <ProjectIcon v-if="workspace" :name="card.project" :source="workspace" :size="18" />
+        <span class="board-ellipsize"><BoardHighlight :text="card.project" :query="query" /><template v-if="workspace?.name && workspace.name !== card.project"> / <BoardHighlight :text="workspace.name" :query="query" /></template></span>
+        <span v-if="hostLabel" class="board-host board-ellipsize">{{ hostLabel }}</span>
+      </template>
+      <small v-else>{{ agent.state.replace('_', ' ') }}</small>
       <button class="icon-btn" style="margin-left:auto" :aria-label="'Actions for ' + title" aria-haspopup="menu"
         :aria-expanded="menuOpen" @pointerdown="menuOpen && $event.stopPropagation()" @click.stop="emit('menu', $event)">⋯</button>
     </div>
     <div class="task-top">
       <span class="status-dot" :class="'is-' + (agent.state === 'needs_input' ? 'attention' : agent.state === 'failed' ? 'error' : agent.state)" :title="agent.state.replace('_', ' ')"></span>
-      <span class="task-title" :title="title">{{ title }}</span>
+      <span class="task-title" :title="title"><BoardHighlight :text="title" :query="query" /></span>
     </div>
-    <div class="board-pills">
+    <div class="board-pills" :class="{ full: density === 'Full' }">
       <button @click.stop="emit('copy', agent.model || agent.provider)" class="board-pill board-model" :title="'Copy model · ' + [agent.provider, agent.model, agent.thinking].filter(Boolean).join(' · ')">
         <ProviderIcon :provider="agent.provider" />
         <span class="board-ellipsize">{{ agent.model || agent.provider }}<template v-if="agent.thinking"> · {{ agent.thinking }}</template></span>
       </button>
-      <button v-if="workspace?.branch" @click.stop="emit('copy', workspace.branch)" class="board-pill" :title="'Copy branch · ' + workspace.branch"><Icon name="branch" :size="12" /><span class="board-ellipsize">{{ workspace.branch }}</span></button>
-      <button v-if="directory" class="board-pill" :title="'Copy directory · ' + directory" @click.stop="emit('copy', directory)"><span class="board-ellipsize">{{ directory }}</span></button>
-      <span v-if="workspace?.diffStat" class="board-pill board-diff" title="Changed lines">
-        <span>+{{ workspace.diffStat.additions }}</span><span>−{{ workspace.diffStat.deletions }}</span>
-      </span>
-      <span v-for="label in workspace?.labels" :key="label" class="ws-label-pill board-ellipsize" :title="label">{{ label }}</span>
-      <svg v-if="usage" class="board-context-ring" :class="'is-' + usage.tone" width="18" height="18" viewBox="0 0 18 18" role="img" :aria-label="`Context: ${usage.used} / ${usage.max} (${usage.percent}%)`">
-        <title>{{ usage.used.toLocaleString() }} / {{ usage.max.toLocaleString() }} ({{ usage.percent }}%)</title>
-        <circle cx="9" cy="9" r="7" fill="none" class="board-context-track" stroke-width="2" />
-        <circle cx="9" cy="9" r="7" pathLength="100" fill="none" stroke="currentColor" stroke-width="2" :stroke-dasharray="`${Math.min(100, usage.ratio * 100)} 100`" transform="rotate(-90 9 9)" />
-      </svg>
+      <template v-if="density !== 'Compact'">
+        <button v-if="workspace?.branch" @click.stop="emit('copy', workspace.branch)" class="board-pill" :title="'Copy branch · ' + workspace.branch"><Icon name="branch" :size="12" /><span class="board-ellipsize"><BoardHighlight :text="workspace.branch" :query="query" /></span></button>
+        <button v-if="directory" class="board-pill" :title="'Copy directory · ' + directory" @click.stop="emit('copy', directory)"><span class="board-ellipsize">{{ directory }}</span></button>
+        <span v-if="workspace?.diffStat" class="board-pill board-diff" title="Changed lines">
+          <span>+{{ workspace.diffStat.additions }}</span><span>−{{ workspace.diffStat.deletions }}</span>
+        </span>
+        <span v-for="label in workspace?.labels" :key="label" class="ws-label-pill" :class="{ 'board-ellipsize': density !== 'Full' }" :title="label">{{ label }}</span>
+        <svg v-if="usage" class="board-context-ring" :class="'is-' + usage.tone" width="18" height="18" viewBox="0 0 18 18" role="img" :aria-label="`Context: ${usage.used} / ${usage.max} (${usage.percent}%)`">
+          <title>{{ usage.used.toLocaleString() }} / {{ usage.max.toLocaleString() }} ({{ usage.percent }}%)</title>
+          <circle cx="9" cy="9" r="7" fill="none" class="board-context-track" stroke-width="2" />
+          <circle cx="9" cy="9" r="7" pathLength="100" fill="none" stroke="currentColor" stroke-width="2" :stroke-dasharray="`${Math.min(100, usage.ratio * 100)} 100`" transform="rotate(-90 9 9)" />
+        </svg>
+        <template v-if="density === 'Full'">
+          <span v-if="agent.cwd && agent.cwd !== directory" class="board-pill">{{ agent.cwd }}</span>
+          <span v-for="metric in agent.sessionMetrics" :key="metric.label" class="board-pill">{{ metric.label }} · {{ metric.value }}</span>
+          <span v-if="usage" class="board-pill">Context {{ usage.percent }}%</span>
+        </template>
+      </template>
       <span v-if="elapsed" class="board-pill board-elapsed" aria-label="Turn elapsed" :title="'Running for ' + elapsed">{{ elapsed }}</span>
     </div>
-    <div v-if="detail" class="task-detail" :class="{ 'is-error': agent.state === 'failed' }" :title="detail">{{ detail }}</div>
-    <details v-if="children?.length" class="board-children" @click.stop>
+    <div v-if="density !== 'Compact' && detail" class="task-detail" :class="{ 'is-error': agent.state === 'failed' }" :title="detail">{{ detail }}</div>
+    <details v-if="density !== 'Compact' && children?.length" class="board-children" @click.stop>
       <summary class="board-pill">{{ children.length }} {{ children.length === 1 ? 'subagent' : 'subagents' }}</summary>
       <ul><li v-for="child in children" :key="child.agent.key">
         <button class="btn btn-ghost btn-sm board-ellipsize" :title="child.agent.state.replace('_', ' ')" @click="emit('select', child.agent.key)">{{ child.agent.title || 'Untitled session' }}</button>
@@ -108,3 +121,6 @@ const detail = computed(() => {
     </div>
   </article>
 </template>
+<style scoped>
+.full > *, .full .board-ellipsize { white-space: normal; overflow-wrap: anywhere; }
+</style>

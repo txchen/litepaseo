@@ -285,11 +285,12 @@ onUnmounted(() => {
 .work-filters { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 10px; }
 .work-filters button { overflow-wrap: anywhere; font-size: 12px; padding: 5px 9px; border-radius: 16px; background: var(--surface-2); }
 @media (pointer: coarse) {
+  .block-drawer-handle { min-height: 44px; }
   .work-filters button, .work-step { min-height: 44px; min-width: 44px; }
 }
 .work-step { display: block; font: inherit; width: 100%; padding: 8px; text-align: start; overflow-wrap: anywhere; }
 .work-step:hover, .work-step[aria-expanded=true], .work-filters button[aria-pressed=true] { background: var(--selected); }
-.block-details-scrim { position: fixed; inset: 0; z-index: var(--z-overlay); background: rgb(0 0 0 / 45%); }
+.block-details-scrim { overflow: hidden; overscroll-behavior: contain; position: fixed; inset: 0; z-index: var(--z-overlay); background: rgb(0 0 0 / 45%); }
 .block-details {
   position: absolute; inset: 0 0 0 auto; z-index: 4;
   width: var(--details-width, clamp(400px, 36vw, 600px)); max-width: 100%;
@@ -321,4 +322,14 @@ onUnmounted(() => {
 .block-details-body.is-wrapped :deep(.tool-pre) { width: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .block-details-body :deep(.todo-items) { font-size: inherit; }
 .block-latest { position: absolute; inset: auto 12px max(8px, env(safe-area-inset-bottom)) auto; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); box-shadow: var(--shadow-lg); }
+.is-wrapped :deep(.tool-diff) { grid-template-columns: minmax(0, 1fr); }
+@media (600px <= width < 960px) {
+  .block-details.is-narrow.is-fullscreen {
+    width: calc(100% - 16px); max-width: none; height: 94dvh; max-height: none;
+  }
+  .block-details.is-narrow {
+    inset: 0; margin: auto; width: calc(100% - 32px); max-width: 720px;
+    height: 76dvh; max-height: 82dvh; border-radius: 16px; box-shadow: var(--shadow-lg);
+  }
+}
 </style>

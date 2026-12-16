@@ -22,10 +22,10 @@ export interface Followups {
   type: "followups";
   items: { label: string; prompt: string }[];
 }
-export type CodexBlock = CodeComment | Writing | Followups;
+export type CodexBlock = CodeComment | Writing | Followups | { type: "file"; file: FileCitation; badge: string };
 
 const WRITING_KINDS = new Map(Object.entries({ document: "Document", doc: "Document", email: "Email", message: "Message", social: "Social post", "social-post": "Social post" }));
-const HEADER = /^ {0,3}(::code-comment|:::writing|:::followups|:{1,2}followup)(?=[\s{]|$)[ \t]*(.*)$/;
+const HEADER = /^ {0,3}(:{2,3}(?:file|visualization)|:codex-file-citation|::code-comment|:::writing|:::followups|:{1,2}followup)(?=[\s{]|$)[ \t]*(.*)$/;
 const FOLLOWUP = /^ {0,3}(?:[-*+]\s+)?:{1,3}followup\s*(\{.*\})\s*$/;
 
 /** Codex uses quoted text and sometimes bare numeric fields (start=7, priority=2). */
@@ -88,6 +88,15 @@ function writingTones(lines: MarkdownLine[], from: number, to: number, source: s
 }
 
 export function codexBlockAt(source: string, lines: MarkdownLine[], index: number): { end: number; item: CodexBlock } | null {
+  const visual = /^\s*\uE200visualize\uE202(.+)\uE201\s*$/.exec(lines[index].text);
+  if (visual) {
+    try {
+      const path = JSON.parse(visual[1]).path;
+      if (typeof path !== "string" || !/^(\/|[a-z]:[\\/]).+\.html$/i.test(path)) return null;
+      const file = citation({ path });
+      return file && { end: index, item: { type: "file", file, badge: "HTML" } };
+    } catch { return null; }
+  }
   const header = HEADER.exec(lines[index].text);
   if (!header) return null;
   const attrs = attributes(header[2].trim());
@@ -95,6 +104,20 @@ export function codexBlockAt(source: string, lines: MarkdownLine[], index: numbe
   if (header[1] === ":followup" || header[1] === "::followup") {
     const item = followup(attrs);
     return item && { end: index, item: { type: "followups", items: [item] } };
+  }
+  if (/file|visualization/.test(header[1])) {
+    if (header[1] === ":codex-file-citation" && attrs.purpose !== "output") return null;
+    const file = citation(attrs);
+    if (!file || /^(?![a-z]:[\\/])[a-z][\w+.-]*:|^[/\\]{2}/i.test(file.path)) return null;
+    let end = index;
+    if (header[1].startsWith(":::")) {
+      for (let i = index + 1; i < lines.length; i++) {
+        if (lines[i].fenced) continue;
+        if (lines[i].text.trim() === ":::") { end = i; break; }
+        if (HEADER.test(lines[i].text)) break;
+      }
+    } else if (lines[index + 1]?.text.trim() === "::") end++;
+    return { end, item: { type: "file", file, badge: [attrs.type ?? attrs.mime, attrs.size].filter(Boolean).join(" · ") } };
   }
   const comment = header[1] === "::code-comment";
   const file = comment ? citation(attrs) : null;
@@ -179,4 +202,19 @@ export function draftCounts(text: string): { words: number; cjk: number } {
     cjk: (text.match(cjk) ?? []).length,
     words: (text.replace(cjk, " ").match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) ?? []).length,
   };
+}
+
+export function mailHref(draft: string, title = "") {
+  let to = "", subject = title;
+  const body = draft.replace(/^(?:(?:To|Subject):[^\r\n]*\r?\n?)+/i, headers => {
+    for (const line of headers.trim().split(/\r?\n/)) {
+      const value = line.slice(line.indexOf(":") + 1).trim();
+      if (/^to:/i.test(line)) to = value;
+      else subject = value;
+    }
+    return "";
+  }).trimStart();
+  if (to && !/^[\w.+-]+@[\w.-]+$/.test(to) || /[\r\n]/.test(subject)) return "";
+  const encode = (s: string) => encodeURIComponent(s.replace(/[\ud800-\udfff]/gu, "\ufffd"));
+  return 'mailto:' + to + '?subject=' + encode(subject) + '&body=' + encode(body);
 }

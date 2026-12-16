@@ -62,7 +62,8 @@ export function attachRowPreview(
     clearTimeout(timer);
     timer = setTimeout(dismiss, 120);
   }
-  function dismiss() {
+  function dismiss(event?: Event) {
+    if (event?.type === "scroll" && card && event.target instanceof Node && card.contains(event.target)) return;
     if (!anchor) return;
     document.removeEventListener("keydown", keydown, true);
     window.removeEventListener("resize", dismiss);

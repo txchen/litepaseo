@@ -1,5 +1,11 @@
+<script lang="ts">
+import { defineAsyncComponent } from "vue";
+const CodexBlockCard = defineAsyncComponent(() => import("./CodexBlockCard.vue"));
+const GenUiCard = defineAsyncComponent(() => import("./GenUiCard.vue"));
+</script>
+
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type ShallowRef } from "vue";
+import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type ShallowRef } from "vue";
 import type { TimelineRow } from "../shared/wire.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { loadMarkstream, markstream } from "./markstream-loader.ts";
@@ -21,12 +27,10 @@ import ToolDetailsContent from "./ToolDetailsContent.vue";
 import StepPager from "./StepPager.vue";
 import TodoChecklist from "./TodoChecklist.vue";
 import ReasoningSectionBody from "./ReasoningSectionBody.vue";
-import CodexBlockCard from "./CodexBlockCard.vue";
 import SystemNoticeCard from "./SystemNoticeCard.vue";
 import { prefs } from "./preferences.ts";
 import type { RewindMode } from "../shared/wire.ts";
 
-const GenUiCard = defineAsyncComponent(() => import("./GenUiCard.vue"));
 
 // Receives the row's own ref: only this component re-renders when the row changes.
 const props = defineProps<{
@@ -319,7 +323,7 @@ async function copyMessage() {
         </MarkdownDisclosure>
         <SystemNoticeCard v-else-if="segment.type === 'system'" :notice="segment" :render-body="renderBody" @decorate="decorateMarkdown" />
         <GenUiCard v-else-if="segment.type === 'genui'" :block="segment" :final="final" :on-add-to-chat="onAddToChat" :on-send-to-chat="onSendToChat" />
-        <CodexBlockCard v-else :block="segment" :final="final" :file-context="fileContext" :render-body="renderBody"
+        <CodexBlockCard v-else :block="segment" :final="final" :file-context="fileContext" :base="context?.base" :render-body="renderBody"
           :on-add-to-chat="onAddToChat" @decorate="decorateMarkdown" />
       </template>
     </div>

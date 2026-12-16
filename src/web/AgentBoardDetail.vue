@@ -2,7 +2,7 @@
 import { AUTO_TITLE } from "./auto-title.ts";
 import { inject, computed, ref, watch } from "vue";
 import type { AgentState, Permission } from "../shared/wire.ts";
-import { contextUsage, type BoardCard, type ConversationSnippet, type PermissionResponse } from "./agent-board.ts";
+import { tokenBreakdown, contextUsage, type BoardCard, type ConversationSnippet, type PermissionResponse } from "./agent-board.ts";
 import { relativeAge, formatFullTimestamp, rewriteFileLinks, rewriteIssueLinks, parseFileLink, type FileLink } from "./timeline-display.ts";
 import Icon from "./Icon.vue";
 import { renderMarkdown } from "./markdown.ts";
@@ -20,11 +20,12 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   copy: [text: string]; move: [delta: number]; older: []; rename: []; file: [file: Exclude<FileLink, { kind: "copy" }>];
-  close: []; open: []; stop: []; read: []; archive: [];
+  close: []; open: []; stop: []; read: [agent: BoardCard["agent"]]; archive: [];
   select: [key: string]; respond: [permission: Permission, response: PermissionResponse];
 }>();
 const stateLabels: Record<AgentState, string> = { needs_input: "Needs you", running: "Running", waiting: "Waiting", failed: "Failed", unread: "To review", done: "Done" };
 const a = computed(() => props.card.agent);
+const tokens = computed(() => tokenBreakdown(a.value.sessionMetrics));
 const directory = computed(() => props.card.workspace?.directory || a.value.cwd);
 const usage = computed(() => contextUsage(a.value));
 const expanded = ref({ prompt: false, last: false, reply: false });
@@ -80,7 +81,7 @@ const snippets = computed(() => {
       <button class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('rename')">Rename</button>
       <button v-if="autoTitle && !card.archived" type="button" class="btn btn-ghost btn-sm" :disabled="busy" @click="autoTitle(a)">Auto title</button>
       <button v-if="a.state === 'running'" class="btn btn-outline btn-sm" :disabled="busy" @click="emit('stop')">Stop</button>
-      <button v-if="a.unread" class="btn btn-outline btn-sm" :disabled="busy" @click="emit('read')">Mark read</button>
+      <button v-if="a.unread" class="btn btn-outline btn-sm" :disabled="busy" @click="emit('read', a)">Mark read</button>
       <button v-if="a.state !== 'running' && a.state !== 'needs_input'" class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('archive')">Archive</button>
     </div>
     <div v-if="position >= 0 && total > 1" class="board-detail-actions">
@@ -147,6 +148,10 @@ const snippets = computed(() => {
           <span>Context: {{ usage.used.toLocaleString() }} / {{ usage.max.toLocaleString() }} ({{ usage.percent }}%)</span>
           <progress :value="Math.min(1, usage.ratio)" max="1" aria-label="Context usage"></progress>
         </div>
+        <div v-if="tokens.length" class="token-breakdown" :title="tokens.map(t => t.label + ' ' + t.percent.toFixed(1) + '%').join(' · ')">
+          <div aria-hidden="true"><i v-for="t in tokens" :key="t.label" :style="{ width: t.percent + '%' }"></i></div>
+          <span v-for="t in tokens" :key="t.label">{{ t.label }} {{ t.value.toLocaleString() }}</span>
+        </div>
         <div v-if="a.sessionMetrics?.length" class="board-pills">
           <span v-for="(m, i) in a.sessionMetrics" :key="i" class="board-pill" :class="m.tone && 'is-' + m.tone">{{ m.label }}: {{ m.value }}</span>
         </div>
@@ -155,8 +160,19 @@ const snippets = computed(() => {
         <h3>Subagents ({{ children.length }})</h3>
         <ul><li v-for="child in children" :key="child.agent.key">
           <button class="btn btn-ghost btn-sm" @click="emit('select', child.agent.key)">{{ child.agent.title || 'Untitled session' }} · {{ stateLabels[child.agent.state] }}</button>
+          <button v-if="child.agent.unread || ['unread','failed'].includes(child.agent.state)" type="button" class="btn btn-outline btn-sm"
+            :disabled="busy" :aria-label="'Mark read: ' + (child.agent.title || 'Untitled session')" @click="emit('read', child.agent)">Mark read</button>
         </li></ul>
       </section>
     </div>
   </div>
 </template>
+<style scoped>
+.token-breakdown { font-size: 12px; }
+.token-breakdown div { display: flex; border-radius: 4px; overflow: hidden; height: 6px; }
+.token-breakdown span { margin-right: 8px; }
+.token-breakdown span::before { content: ""; display: inline-block; margin-right: 3px; width: 7px; height: 7px; }
+.token-breakdown i, .token-breakdown span::before { background: var(--accent); }
+.token-breakdown i:nth-of-type(2), .token-breakdown span:nth-of-type(2)::before { background: var(--unread); }
+.token-breakdown i:last-child, .token-breakdown span:last-child::before { background: var(--warn); }
+</style>

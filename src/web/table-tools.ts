@@ -174,6 +174,34 @@ function decorate(table: HTMLTableElement, options: TableOptions): TableTools {
   wrapper.prepend(controls);
   const listeners = new AbortController();
   const { signal } = listeners;
+  const ownTabIndex = !wrapper.hasAttribute("tabindex");
+  function updateEdges() {
+    const { scrollLeft, scrollWidth, clientWidth } = wrapper;
+    const overflow = scrollWidth > clientWidth + 1;
+    if (ownTabIndex && overflow !== wrapper.hasAttribute("tabindex")) {
+      if (overflow) wrapper.tabIndex = 0;
+      else wrapper.removeAttribute("tabindex");
+    }
+    wrapper.toggleAttribute("data-scroll-left", scrollLeft > 1);
+    wrapper.toggleAttribute("data-scroll-right", scrollWidth - clientWidth - scrollLeft > 1);
+  }
+  wrapper.addEventListener("scroll", updateEdges, { passive: true, signal });
+  const observer = new ResizeObserver(entries => {
+    updateEdges();
+    // The toolbar can wrap when more actions are revealed or the pane narrows.
+    const toolbar = entries.find(entry => entry.target === controls);
+    if (toolbar) wrapper.style.setProperty("--toolbar-height", toolbar.contentRect.height + "px");
+  });
+  observer.observe(controls);
+  observer.observe(wrapper);
+  observer.observe(table);
+  signal.addEventListener("abort", () => {
+    observer.disconnect();
+    if (ownTabIndex) wrapper.removeAttribute("tabindex");
+    wrapper.style.removeProperty("--toolbar-height");
+    wrapper.removeAttribute("data-scroll-left");
+    wrapper.removeAttribute("data-scroll-right");
+  });
   let outside: AbortController | undefined;
   let tracking: AbortController | undefined;
   let selected = new Set<HTMLTableCellElement>();

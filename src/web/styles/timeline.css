@@ -722,7 +722,8 @@
 .table-actions button:hover { background: var(--surface-3); }
 .selection-actions button:focus-visible,
 .table-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.prose .table-wrap { max-width: 100%; overflow-x: auto; }
+/* Markstream reserves a vertical gutter even on horizontal-only tables, skewing the right edge. */
+.prose .table-wrap { max-width: 100%; overflow-x: auto; scrollbar-gutter: auto !important; }
 .prose .table-wrap .table-actions {
   position: sticky;
   left: 0;
@@ -1286,3 +1287,41 @@ p.todo-stage { margin: 0 0 6px; font-size: 12px; }
 
 .row-provider-switch { display: grid; gap: 4px; padding: 12px 16px; border-block: 1px solid var(--border); color: var(--fg-muted); font-size: 13px; overflow-wrap: anywhere; }
 .provider-switch-badge { border: 1px solid var(--border); border-radius: 6px; padding: 1px 5px; margin-left: 6px; }
+
+.prompt-folded {
+  display: block;
+  max-block-size: 7lh;
+  overflow: clip;
+  mask-image: linear-gradient(black 68%, transparent);
+}
+.prompt-toggle, .turn-work { color: var(--fg-muted); font-size: 13px; }
+.prompt-toggle, .turn-work button { padding-block: 5px; }
+.prompt-toggle:hover, .turn-work button:hover { color: var(--accent); }
+.turn-work, .markdown-disclosure {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 12px;
+  margin-block: 6px;
+  min-width: 0;
+}
+.markdown-disclosure > summary { cursor: pointer; overflow-wrap: anywhere; }
+.markdown-disclosure[open] > summary { margin-bottom: 8px; }
+.work-summary { width: 100%; }
+@media (pointer: coarse) {
+  .prompt-toggle, .turn-work button, .markdown-disclosure > summary { min-height: 44px; min-width: 44px; }
+  .markdown-disclosure > summary { padding-block: 10px; }
+}
+.work-summary, .work-line { display: flex; gap: 8px; align-items: center; }
+.work-line { border-top: 1px solid var(--border); flex-wrap: wrap; }
+.work-line > :last-child { margin-inline-start: auto; }
+.work-file a { overflow-wrap: anywhere; font-family: var(--mono); color: var(--accent); }
+.prose .table-wrap[data-scroll-left] { --edge-left: transparent; }
+.prose .table-wrap[data-scroll-right] { --edge-right: transparent; }
+.prose .table-wrap:is([data-scroll-left], [data-scroll-right]) {
+  /* Add a fully opaque band over the sticky toolbar, including its bottom gap. */
+  mask-image: linear-gradient(black, black),
+    linear-gradient(to right, var(--edge-left, black), black 18px, black calc(100% - 18px), var(--edge-right, black));
+  mask-size: 100% calc(var(--toolbar-height, 0px) + 4px), 100% 100%;
+  mask-repeat: no-repeat;
+  mask-composite: add;
+}

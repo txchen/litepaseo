@@ -18,6 +18,7 @@ import ProviderIcon from "./ProviderIcon.vue";
 import Icon from "./Icon.vue";
 import { prefs } from "./preferences.ts";
 import { plainUserMessageText } from "./structured-content.ts";
+import { compactRows } from "./turn-work.ts";
 import { groupDisplayRows } from "./tool-grouping.ts";
 import { todoContent } from "./block-content.ts";
 import TodoChecklist from "./TodoChecklist.vue";
@@ -191,37 +192,42 @@ const densityRows = computed(() => {
     const item = row.item as Record<string, unknown>;
     // Avoid duplicating legacy turn-speed plugin rows when native turnMetrics exist.
     if (item.type === "plugin" && item.pluginId === "turn-speed" && row.turnId && nativeTurns.has(row.turnId)) return false;
-    if (density === "full") return true;
+    if (density !== "collapse-turns") return true;
     if (item.type === "user_message" || item.type === "assistant_message" || item.type === "error" || item.type === "notification" || item.type === "compaction") return true;
     if (item.type === "tool_call" && (item.status === "failed" || item.status === "running")) return true;
-    if (density === "collapse-tools" && (item.type === "todo" || item.type === "plugin")) return true;
     return false;
   });
 });
 interface VisibleBlock extends RowRef {
+  work?: boolean;
   members?: ShallowRef<TimelineRow>[];
   footerSeq: number;
   footerRow: ShallowRef<TimelineRow>;
 }
+const activeTail = computed(() => !historyRows.value && (props.agent.turnActive ?? props.agent.state === "running"));
 const displayRows = computed((previous: VisibleBlock[] | undefined): VisibleBlock[] => {
   const source = visibleRows.value;
   const bySeq = new Map(source.map((r) => [r.seqStart, r]));
   const kept = new Set(densityRows.value.map((r) => r.seqStart));
   const prior = new Map(previous?.map((r) => [r.seqStart, r]));
-  return groupDisplayRows(source.map((r) => r.row.value), context.value.cwd).flatMap((group) => {
+  const groups = prefs.chatDensity === "collapse-tools"
+    ? compactRows(densityRows.value.map(r => r.row.value), activeTail.value)
+    : groupDisplayRows(source.map(r => r.row.value), context.value.cwd);
+  return groups.flatMap((group) => {
+    const work = "work" in group && group.work === true;
     if (group.members ? !group.members.some((r) => kept.has(r.seqStart)) : !kept.has(group.row.seqStart)) return [];
     const first = bySeq.get(group.row.seqStart)!;
     const footerRow = bySeq.get(group.footerSeq)!.row;
     const members = group.members?.map((r) => bySeq.get(r.seqStart)!.row);
     const old = prior.get(first.seqStart);
     // Streaming mutates a row ref; don't re-render unrelated rows or their group bodies.
-    if (old && old.row === first.row && old.footerRow === footerRow &&
+    if (old && old.work === work && old.row === first.row && old.footerRow === footerRow &&
         old.members?.length === members?.length && (!members || members.every((r, i) => old.members![i] === r))) return [old];
-    return [{ ...first, members, footerRow, footerSeq: group.footerSeq }];
+    return [{ ...first, work, members, footerRow, footerSeq: group.footerSeq }];
   });
 });
 
-const selectedBlock = shallowRef<{ seq: number; epoch: string; step: number } | null>(null);
+const selectedBlock = shallowRef<{ seq: number; epoch: string; step: number; file?: string } | null>(null);
 let detailsTrigger: HTMLElement | null = null;
 const activeBlock = computed(() => {
   const selection = selectedBlock.value;
@@ -239,12 +245,13 @@ const turnBlocks = computed(() => {
 const blockIndex = computed(() => activeBlock.value ? turnBlocks.value.indexOf(activeBlock.value) : -1);
 const detailsStreaming = computed(() => !!activeBlock.value && !settledBlock(activeBlock.value));
 function settledBlock(block: VisibleBlock) {
+  if (block.work) return !activeTail.value || block !== displayRows.value.at(-1);
   const last = block.footerRow.value;
   return last.item.type === "tool_call" ? (last.item.status ?? "running") !== "running"
     : props.settled || block.footerSeq !== lastTimelineSeq.value;
 }
-function selectBlock(seq: number, step: number) {
-  selectedBlock.value = { seq, epoch: store.value.epoch, step };
+function selectBlock(seq: number, step: number, file?: string) {
+  selectedBlock.value = { seq, epoch: store.value.epoch, step, file };
   void nextTick(() => {
     if (selectedBlock.value?.seq !== seq) return;
     const el = timelineElement.value;
@@ -257,10 +264,10 @@ function selectBlock(seq: number, step: number) {
     }
   });
 }
-function openBlock(seq: number, step: number, trigger: HTMLElement) {
+function openBlock(seq: number, step: number, trigger: HTMLElement, file?: string) {
   if (!isActivePane()) return;
   detailsTrigger = trigger;
-  selectBlock(seq, step);
+  selectBlock(seq, step, file);
 }
 function moveBlock(delta: number) {
   const block = turnBlocks.value[blockIndex.value + delta];
@@ -372,7 +379,13 @@ watch(suggestionTarget, scheduleSuggestion, { immediate: true });
 // timeline flush over the rendered window only (≤ RENDER_WINDOW rows).
 const turnMeta = computed(() => {
   const rows = visibleRows.value.map((r) => r.row.value);
-  const displayed = new Set(displayRows.value.map((r) => r.footerSeq));
+  // Work cards move within their turn. Anchor footers by visual order.
+  const anchors = new Map<string, number>();
+  for (const block of displayRows.value) {
+    const turn = block.row.value.turnId;
+    if (turn) anchors.set(turn, block.footerSeq);
+  }
+  const displayed = new Set(anchors.values());
   const a = props.agent;
   const lastFinished = (!!historyRows.value && historyNewer.value.length > 0) || !(a.turnActive ?? a.state === "running");
   return turnFooters(rows, lastFinished, new Date(), displayed);
@@ -911,11 +924,12 @@ function scheduleActivePrompt() {
 }
 watch([outlinePrompts, historyRows], () => void nextTick(scheduleActivePrompt));
 /** Brings a row to the top of the viewport (just below the edge, so it reads as the start). */
-function revealRow(seq: number) {
+function revealRow(seq: number, exact: boolean) {
   const el = timelineElement.value;
   const row = el?.querySelector<HTMLElement>(`[data-seq-start="${seq}"]`)
     ?? Array.from(el?.querySelectorAll<HTMLElement>("[data-seq-start]") ?? []).find((r) => Number(r.dataset.seqStart) >= seq || (r.classList.contains("row-assistant") && Number(r.dataset.seqEnd) >= seq));
   if (!el || !row) return;
+  if (exact) row.dispatchEvent(new Event("reveal-prompt"));
   followLatest = false;
   setScrollTop(el, el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - 12);
   scheduleActivePrompt();
@@ -943,7 +957,7 @@ async function jumpToPrompt(seq: number, exact = false) {
     };
     return;
   }
-  if (timelineElement.value?.querySelector(`[data-seq-start="${seq}"]`)) return revealRow(seq);
+  if (timelineElement.value?.querySelector(`[data-seq-start="${seq}"]`)) return revealRow(seq, exact);
   const rows = s.rows;
   const local = rows.length && rows[0].seqStart <= seq ? rows.findIndex((r) => r.seqStart >= seq || (r.row.value.item.type === "assistant_message" && r.row.value.seqEnd >= seq)) : -1;
   if (local >= 0) {
@@ -955,7 +969,7 @@ async function jumpToPrompt(seq: number, exact = false) {
       historyHasOlder.value = start > 0 || s.hasOlder;
     }
     await nextTick();
-    return revealRow(seq);
+    return revealRow(seq, exact);
   }
   const epoch = s.epoch;
   paging.value = "before";
@@ -992,7 +1006,7 @@ async function jumpToPrompt(seq: number, exact = false) {
     historyRows.value = jumped;
     historyHasOlder.value = hasOlder || start > 0;
     await nextTick();
-    revealRow(seq);
+    revealRow(seq, exact);
     // Read ahead: the next turns are where the reader goes from a jump.
     pagingIntent = "down";
     requestAnimationFrame(autoPage);
@@ -1126,7 +1140,7 @@ defineExpose({
           <div v-if="dateDividers.has(r.seqStart)" class="row-divider row-date-divider" role="separator">
             <span>{{ dateDividers.get(r.seqStart) }}</span>
           </div>
-          <TimelineRowView :entry="r.row" :members="r.members" :final="r.seqStart !== lastTimelineSeq || settled"
+          <TimelineRowView :work="r.work" :entry="r.row" :members="r.members" :final="r.work ? settledBlock(r) : r.seqStart !== lastTimelineSeq || settled"
             :disclosure-scope="agent.key + ':' + store.epoch" :data-seq-start="r.seqStart"
             :class="{ 'is-details-active': activeBlock?.seqStart === r.seqStart }"
             :on-open-details="openBlock" :pinned="pinned" :on-toggle-pin="togglePin"
@@ -1238,7 +1252,7 @@ defineExpose({
         </template>
       </TodoChecklist>
     </aside>
-    <BlockDetailsPanel v-if="activeBlock && paneActive !== false" :entry="activeBlock.row" :members="activeBlock.members"
+    <BlockDetailsPanel v-if="activeBlock && paneActive !== false" :work="activeBlock.work" :selection="selectedBlock ?? undefined" :entry="activeBlock.row" :members="activeBlock.members"
       :initial-step="selectedBlock?.step ?? 0" :streaming="detailsStreaming"
       :index="blockIndex" :count="turnBlocks.length" @navigate="moveBlock" @close="closeBlock(true)"
       @image-click="emit('timelineClick', $event)" />

@@ -3,10 +3,15 @@ import { genUiBlockAt, type GenUiBlock } from "./genui-blocks.ts";
 import { markdownLines } from "./markdown-structure.ts";
 import { systemEnvelopeAt, type SystemEnvelope } from "./system-envelopes.ts";
 
-export type AssistantSegment = { type: "markdown"; text: string } | CodexBlock | SystemEnvelope | GenUiBlock;
+export function longPrompt(text: string) {
+  return text.length > 600 || (text.match(/\n/g)?.length ?? 0) >= 8;
+}
+
+type Details = { type: "details"; summary: string; body: string; open: boolean };
+export type AssistantSegment = Details | { type: "markdown"; text: string } | CodexBlock | SystemEnvelope | GenUiBlock;
 export type UserSegment = { type: "text"; text: string } | SystemEnvelope;
 const SYSTEM_TAG = /(?:^|\n) {0,3}<(?:system-notice|task-notification|irc|paseo-system)(?=[\s>])/;
-const BLOCK = /(?:^|\n) {0,3}(?:<(?:system-notice|task-notification|irc|paseo-system)(?=[\s>])|::code-comment|:::writing|:{1,3}followups?(?=[\s{]|$)|(?:`{3,}|~{3,})[ \t]*app(?=[ \t\r\n]|$))/i;
+const BLOCK = /(?:^|\n) {0,3}(?:<details(?:[ \t]+open)?[ \t]*>|<(?:system-notice|task-notification|irc|paseo-system)(?=[\s>])|::code-comment|:::writing|:{1,3}followups?(?=[\s{]|$)|(?:`{3,}|~{3,})[ \t]*app(?=[ \t\r\n]|$))/i;
 
 /** Recognizes complete system envelopes delivered as user messages (e.g. Paseo subagent notifications). */
 export function splitUserSystemEnvelopes(source: string): UserSegment[] | null {
@@ -38,12 +43,40 @@ export function plainUserMessageText(source: string): string {
   return plain || source;
 }
 
+const DETAILS_OPEN = /^ {0,3}<details([ \t]+open)?[ \t]*>/i;
+
+// Pair once, including inner blocks whose parent might still be streaming.
+function detailsEnds(lines: ReturnType<typeof markdownLines>, start: number) {
+  const ends = new Map<number, number>();
+  const stack: number[] = [];
+  for (let i = start; i < lines.length; i++) {
+    const { text, fenced } = lines[i];
+    if (fenced) continue;
+    const opening = DETAILS_OPEN.test(text);
+    if (opening) stack.push(i);
+    const closed = opening ? /<\/details>[ \t]*$/i.test(text) : /^ {0,3}<\/details>[ \t]*$/i.test(text);
+    if (closed && stack.length) ends.set(stack.pop()!, i);
+  }
+  return ends;
+}
+
+function detailsAt(source: string, lines: ReturnType<typeof markdownLines>, start: number, end: number) {
+  const opening = DETAILS_OPEN.exec(lines[start].text)!;
+  const close = lines[end].text.search(/<\/details>[ \t]*$/i);
+  const content = source.slice(lines[start].start + opening[0].length, lines[end].start + close).trim();
+  const summary = /^<summary>([\s\S]*?)<\/summary>/i.exec(content);
+  const item: Details = { type: "details", open: !!opening[1], summary: summary?.[1].trim() || "Details",
+    body: content.slice(summary?.[0].length ?? 0).trim() };
+  return { item, end };
+}
+
 /** Null is the normal Markdown path: no line tokenizing, segment objects or extra renderers. */
 export function splitAssistantContent(source: string): AssistantSegment[] | null {
   if (!BLOCK.test(source)) return null;
   const lines = markdownLines(source);
   let result: AssistantSegment[] | null = null;
   let start = 0;
+  let ends: Map<number, number> | undefined;
   let incompleteFollowups = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -63,7 +96,10 @@ export function splitAssistantContent(source: string): AssistantSegment[] | null
     }
     if (incompleteFollowups && /^ {0,3}(?:[-+*]\s+)?:{1,3}followup(?=[\s{]|$)/.test(line.text)) continue;
     if (line.text.trim()) incompleteFollowups = false;
-    const block = systemEnvelopeAt(source, lines, i) ?? codexBlockAt(source, lines, i);
+    if (!ends && DETAILS_OPEN.test(line.text)) ends = detailsEnds(lines, i);
+    const end = ends?.get(i);
+    const details = end === undefined ? null : detailsAt(source, lines, i, end);
+    const block = details ?? systemEnvelopeAt(source, lines, i) ?? codexBlockAt(source, lines, i);
     if (!block) {
       // Children of a still-streaming followups container are not standalone buttons.
       if (/^ {0,3}:::followups(?=[\s{]|$)/.test(line.text)) incompleteFollowups = true;

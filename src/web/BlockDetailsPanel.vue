@@ -3,7 +3,8 @@ import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch, type Sh
 import type { TimelineRow } from "../shared/wire.ts";
 import { TIMELINE_CONTEXT, toolDisplay, toolStatus } from "./timeline-display.ts";
 import { todoContent, todoText, toolContent } from "./block-content.ts";
-import { parseReasoning } from "./reasoning-format.ts";
+import ReasoningSections from "./ReasoningSections.vue";
+import { turnWork, fileDiff } from "./turn-work.ts";
 import { toolStepIndex } from "./tool-grouping.ts";
 import { safeGetItem, safeSetItem } from "./safe-storage.ts";
 import { dialogOpen } from "./use-dialog.ts";
@@ -16,6 +17,8 @@ const props = defineProps<{
   entry: ShallowRef<TimelineRow>;
   members?: ShallowRef<TimelineRow>[];
   initialStep: number;
+  work?: boolean;
+  selection?: { file?: string };
   streaming: boolean;
   index: number;
   count: number;
@@ -35,22 +38,45 @@ function setFont(value: number) { fontOffset.value = clampFont(value); }
 watch(fontOffset, (value) => safeSetItem(FONT_KEY, String(value)));
 
 const step = ref(props.initialStep);
-const countSteps = computed(() => props.members?.length ?? 1);
+const summary = computed(() => props.work ? turnWork((props.members ?? []).map(m => m.value), context?.value.cwd ?? "") : null);
+const filter = ref("All");
+const selected = ref<number | null>(null);
+const filePath = ref(props.selection?.file);
+const file = computed(() => summary.value?.files.find(f => f.path === filePath.value));
+const steps = computed(() => summary.value?.steps.filter(s => filter.value === "All" || s.group === filter.value));
+function chooseFilter(group: string) {
+  filter.value = group;
+  filePath.value = undefined;
+  selected.value = null;
+}
+watch(summary, value => {
+  if (value && !value.filters.includes(filter.value)) chooseFilter("All");
+});
+watch(() => props.selection, () => {
+  chooseFilter("All");
+  filePath.value = props.selection?.file;
+  if (props.work) resetPosition();
+});
+const countSteps = computed(() => props.work ? 1 : props.members?.length ?? 1);
 const stepIndex = computed(() => toolStepIndex(step.value, countSteps.value));
-const item = computed(() => (props.members?.[stepIndex.value] ?? props.entry).value.item);
+const item = computed<TimelineRow["item"]>(() => {
+  if (file.value) return { type: "tool_call", detail: { type: "edit", filePath: file.value.path, unifiedDiff: fileDiff(file.value) } };
+  if (props.work) return steps.value?.find(s => s.row.seqStart === selected.value)?.row.item ?? { type: "work", text: "" };
+  return (props.members?.[stepIndex.value] ?? props.entry).value.item;
+});
 const tool = computed(() => item.value.type === "tool_call" ? toolDisplay(item.value, context?.value.cwd) : null);
 const detail = computed(() => tool.value ? toolContent(item.value, tool.value.kind, context?.value.base, context?.value.cwd, true) : null);
 const thought = computed(() => item.value.type === "reasoning" ? String(item.value.text ?? "") : "");
-const sections = computed(() => parseReasoning(thought.value));
 const todo = computed(() => item.value.type === "todo" ? todoContent(item.value) : null);
 const status = computed(() => {
+  if (summary.value) return summary.value.running || props.streaming ? "running" : "settled";
   if (tool.value) return toolStatus(item.value);
   if (props.streaming) return "streaming";
   if (!todo.value) return "settled";
   return todo.value.items.length && todo.value.completed === todo.value.items.length ? "completed" : "plan";
 });
-const running = computed(() => status.value === "running" || status.value === "streaming");
-const title = computed(() => tool.value ? [tool.value.name, tool.value.summary].filter(Boolean).join(" · ") : todo.value?.title ?? "Thinking");
+const running = computed(() => !props.work && (status.value === "running" || status.value === "streaming"));
+const title = computed(() => props.work ? "Turn Work" : tool.value ? [tool.value.name, tool.value.summary].filter(Boolean).join(" · ") : todo.value?.title ?? "Thinking");
 const copyText = computed(() => detail.value?.copyText || (todo.value ? todoText(todo.value) : thought.value));
 const copied = ref(false);
 async function copy() {
@@ -196,8 +222,8 @@ onUnmounted(() => {
         :title="fullscreen ? 'Fit block details' : 'Expand block details'"
         :aria-pressed="fullscreen" @click="fullscreen = !fullscreen"><Icon :name="fullscreen ? 'minimize' : 'maximize'" :size="14" /></button>
       <header class="block-details-header">
-        <Icon :name="tool?.icon ?? (todo ? 'list' : 'bulb')" :size="16" />
-        <strong class="block-details-title" :class="{ mono: tool && ['shell', 'read', 'edit', 'write'].includes(tool.kind) }" :title="title">{{ title }}</strong>
+        <Icon :name="work ? 'list' : tool?.icon ?? (todo ? 'list' : 'bulb')" :size="16" />
+        <strong class="block-details-title" :class="{ mono: !work && tool && ['shell', 'read', 'edit', 'write'].includes(tool.kind) }" :title="title">{{ title }}</strong>
         <span v-if="status" class="block-status" :class="'is-' + status">{{ status }}</span>
         <div class="block-step-pager" role="group" aria-label="Turn blocks">
           <button type="button" class="icon-btn" aria-label="Previous block" title="Previous block" :disabled="index <= 0" @click="emit('navigate', -1)"><Icon name="chevron-left" :size="15" /></button>
@@ -219,12 +245,34 @@ onUnmounted(() => {
       <div ref="body" class="block-details-body" :class="{ 'is-wrapped': wrap }" :style="{ '--details-font-offset': fontOffset + 'px' }"
         role="region" aria-label="Block content" tabindex="0" @scroll.passive="onScroll" @load.capture="followChange" @click="onImageClick"
         @touchstart.passive="pinchStart" @touchmove="pinchMove" @touchend.passive="pinch = null" @touchcancel.passive="pinch = null">
-        <ToolDetailsContent v-if="detail" :detail="detail" />
+        <template v-if="summary">
+          <div v-if="file" class="work-filters" role="group" aria-label="Edited files">
+            <button type="button" @click="chooseFilter('All')">All steps</button>
+            <template v-if="summary.files.length > 1">
+              <button v-for="entry in summary.files" :key="entry.path" type="button"
+                :aria-pressed="file.path === entry.path" @click="filePath = entry.path">{{ entry.label }}</button>
+            </template>
+          </div>
+          <div v-else class="work-filters" role="group" aria-label="Work categories">
+            <button v-for="group in summary.filters" :key="group" type="button" :aria-pressed="filter === group"
+              @click="chooseFilter(group)">{{ group }}</button>
+          </div>
+          <template v-if="file">
+            <strong>{{ file.label }} +{{ file.add }} −{{ file.del }}</strong>
+            <ToolDetailsContent v-if="detail" :detail="detail" />
+          </template>
+          <template v-for="s in steps" v-else :key="s.row.seqStart">
+            <button type="button" class="work-step" :aria-expanded="selected === s.row.seqStart"
+              @click="selected = selected === s.row.seqStart ? null : s.row.seqStart">{{ s.index + 1 }}. {{ s.label }}</button>
+            <template v-if="selected === s.row.seqStart">
+              <ToolDetailsContent v-if="detail" :detail="detail" />
+              <ReasoningSections v-else-if="thought" :thought="thought" />
+            </template>
+          </template>
+        </template>
+        <ToolDetailsContent v-else-if="detail" :detail="detail" />
         <TodoChecklist v-else-if="todo" :todo="todo" />
-        <section v-for="(section, n) in sections" :key="n" class="reasoning-section">
-          <div v-if="section.title" class="reasoning-title">{{ section.title }}</div>
-          <div v-if="section.body" class="reasoning-prose">{{ section.body }}</div>
-        </section>
+        <ReasoningSections v-else-if="thought" :thought="thought" />
       </div>
       <button v-if="!following && (running || missedOutput)" type="button" class="btn block-latest" @click="toBottom">
         <Icon name="arrow-down" :size="14" /> Back to latest
@@ -234,6 +282,13 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.work-filters { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 10px; }
+.work-filters button { overflow-wrap: anywhere; font-size: 12px; padding: 5px 9px; border-radius: 16px; background: var(--surface-2); }
+@media (pointer: coarse) {
+  .work-filters button, .work-step { min-height: 44px; min-width: 44px; }
+}
+.work-step { display: block; font: inherit; width: 100%; padding: 8px; text-align: start; overflow-wrap: anywhere; }
+.work-step:hover, .work-step[aria-expanded=true], .work-filters button[aria-pressed=true] { background: var(--selected); }
 .block-details-scrim { position: fixed; inset: 0; z-index: var(--z-overlay); background: rgb(0 0 0 / 45%); }
 .block-details {
   position: absolute; inset: 0 0 0 auto; z-index: 4;

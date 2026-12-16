@@ -237,6 +237,7 @@ try {
     }
     if (p.endsWith("/changes") && diffFailure) return route.fulfill({ status: 409, json: {error: "Host unavailable"} });
     if (p.endsWith("/changes")) return route.fulfill({ json: { files: [{ path: "src/example.ts", additions: 1, deletions: 0, hunks: [{ oldStart: 1, oldCount: 0, newStart: 1, newCount: 1, lines: [{ type: "add", content: "const changed = true;" }] }] }] } });
+    if (waveFixture && p.endsWith("/search")) return route.fulfill({ json: { epoch: "wave", locations: [{ seq: 1, role: "user" }], nextCursor: null } });
     if (p.endsWith("/search") && url.searchParams.get("q") === "merged") return route.fulfill({json: {epoch: "e1", locations: [{seq: 401, role: "assistant"}], nextCursor: null}});
     if (p.endsWith("/search")) return route.fulfill({ json: { epoch: "e1", locations: [{ seq: url.searchParams.has("cursor") ? 21 : 301, role: "user", count: 1 }], nextCursor: url.searchParams.has("cursor") ? null : 42 } });
     if (p.endsWith("/messages/status")) { deliveryChecks++; return route.fulfill({ json: { confirmed: [] } }); }
@@ -1499,6 +1500,117 @@ try {
   await tap(group.locator(".line-icon"));
   await group.locator(".tool-body").waitFor();
   assert.equal(await panel.count(), 0, "leading icon always opens inline");
+
+  waveRows[0].item.text = "Long prompt ".repeat(90) + "last line\n\n<system-notice>Fixture notice</system-notice>";
+  waveRows[3] = waveRow(4, waveRows[5].item);
+  waveRows[5] = waveRow(6, { type: "tool_call", name: "Edit", callId: "outside", status: "completed",
+    detail: { type: "edit", filePath: "/tmp/outside.ts", oldString: "before", newString: "external change" } });
+  waveRows[7] = waveRow(8, { type: "user_message", text: "Plain prompt\n".repeat(12) + "plain end" }, "wave-second");
+  waveRows[6] = waveRow(7, { type: "assistant_message", text: [
+    "<details><summary>More data</summary>", "", "| A | B |", "| --- | --- |", "| first | second |",
+    "", "<script>window.injected=true</script>", "</details>",
+  ].join("\n") });
+  const setDensity = (chatDensity) => page.evaluate((chatDensity) => {
+    const key = "litepaseo-prefs-v1";
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) || "{}"), chatDensity }));
+  }, chatDensity);
+  await setDensity("collapse-tools");
+  await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
+  const card = page.locator(".turn-work").first();
+  await card.locator(".work-summary").click();
+  const headerIcon = panel.locator(".block-details-header > .icon");
+  const workIcon = await headerIcon.innerHTML();
+  await panel.locator(".work-step").first().click();
+  await expect(panel.locator(".reasoning-title")).toHaveText(["Check output", "Confirm layout"]);
+  await panel.getByRole("button", { name: "Files", exact: true }).click();
+  await expect(panel.locator(".work-step")).toHaveCount(2);
+  await panel.locator(".work-step").first().click();
+  await expect(panel).toContainText("third");
+  assert.equal(await headerIcon.innerHTML(), workIcon);
+  await expect(panel.locator(".block-details-title")).not.toHaveClass(/mono/);
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  await card.getByRole("button", { name: "View changes" }).click();
+  await expect(panel).toContainText("third");
+  await panel.getByRole("button", { name: "/tmp/outside.ts" }).click();
+  await expect(panel).toContainText("external change");
+  await panel.getByRole("button", { name: "All steps" }).click();
+  await expect(panel.locator(".work-step")).toHaveCount(3);
+  await panel.getByRole("button", { name: "Close block details" }).click();
+  await expect(card.locator(".work-file")).toHaveCount(0);
+  await card.getByText(/Edited 2 files/).click();
+  await card.getByRole("button", { name: "+2 −1, view changes to src/wave.ts" }).click();
+  await expect(panel).toContainText("third");
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+
+  const segmented = page.locator('.row-user[data-seq-start="1"]');
+  const plain = page.locator('.row-user[data-seq-start="8"]');
+  for (const [prompt, expected] of [[segmented, waveRows[0].item.text.split("\n\n")[0]], [plain, waveRows[7].item.text]]) {
+    await prompt.locator(".bubble > .prompt-folded").waitFor();
+    await prompt.getByRole("button", { name: "Copy message" }).click();
+    await prompt.getByRole("button", { name: "Copied", exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+  }
+  await segmented.getByRole("button", { name: "Show more", exact: true }).click();
+  await expect(segmented.locator(".prompt-folded")).toHaveCount(0);
+  await segmented.getByRole("button", { name: "Show less", exact: true }).click();
+  const disclosure = page.locator(".markdown-disclosure");
+  await disclosure.locator("summary").click();
+  const wide = disclosure.locator(".table-wrap");
+  await wide.locator("table").evaluate(el => { el.style.minWidth = "2000px"; });
+  await expect(wide).toHaveAttribute("data-scroll-right", "");
+  await expect(wide).toHaveAttribute("tabindex", "0");
+  await wide.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(wide).toHaveAttribute("data-scroll-left", "");
+  await wide.evaluate(el => { el.scrollLeft = 500; });
+  const toolbar = wide.locator(".table-actions");
+  const copyWidePng = async () => {
+    await toolbar.getByRole("button", { name: "More table actions" }).click();
+    await toolbar.getByRole("button", { name: "Copy PNG" }).click();
+    await toolbar.getByRole("button", { name: "Copied", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    return page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      const png = await item.getType("image/png");
+      return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await png.arrayBuffer())));
+    });
+  };
+  await expect(wide).toHaveAttribute("data-scroll-right", "");
+  const maskedPng = await copyWidePng();
+  await expect(wide).toHaveAttribute("data-scroll-left", "");
+  await expect(wide).toHaveAttribute("data-scroll-right", "");
+  assert.match(await wide.evaluate(el => getComputedStyle(el).maskImage), /linear-gradient/);
+  const maskedToolbar = await toolbar.screenshot();
+  await wide.evaluate(el => { el.style.maskImage = "none"; });
+  assert.deepEqual(await copyWidePng(), maskedPng, "Copy PNG ignores scroll fades");
+  assert.ok(maskedToolbar.equals(await toolbar.screenshot()), "scroll fades leave sticky toolbar pixels unchanged");
+  await wide.evaluate(el => { el.style.removeProperty("mask-image"); el.scrollLeft = el.scrollWidth; });
+  await expect(wide).toHaveAttribute("data-scroll-left", "");
+  await expect(wide).not.toHaveAttribute("data-scroll-right", "");
+  assert.equal(await disclosure.locator("script").count(), 0);
+  await disclosure.locator("summary").click();
+  await expect(wide).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole("button", { name: "Search conversation", exact: true }).click();
+  await page.getByRole("searchbox", { name: "Search conversation content" }).fill("last line");
+  await page.locator(".conversation-search").getByRole("button", { name: "Search", exact: true }).click();
+  await page.locator(".conversation-search .search-result").click();
+  await expect(segmented.locator(".prompt-toggle")).toHaveText("Show less");
+  await page.getByRole("button", { name: "Close panel", exact: true }).click();
+  await card.locator(".work-file a", { hasText: "/tmp/outside.ts" }).click();
+  await page.getByText("Copied path: /tmp/outside.ts", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "/tmp/outside.ts");
+  const originalDocument = await page.evaluateHandle(() => document);
+  await card.locator(".work-file a", { hasText: "src/wave.ts" }).click();
+  await page.locator(".file-view .file-bar-path", { hasText: "src/wave.ts" }).waitFor();
+  await page.locator(".agent-tabs .file-tab", { hasText: "wave.ts" }).waitFor();
+  assert.ok(await originalDocument.evaluate(doc => doc === document), "file opens in the same document");
+  await originalDocument.dispose();
+  await page.getByRole("button", { name: "Close src/wave.ts", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setDensity("full");
 
   extensionFixture = true;
   waveFixture = false;

@@ -360,7 +360,7 @@ onMounted(() => {
           </div>
         </div>
         <div class="card-row">
-          <div class="grow"><div class="row-title">Chat detail</div><div class="row-sub">Show full timeline, hide non-failing tool rows, or show only prompts and final replies.</div></div>
+          <div class="grow"><div class="row-title">Chat detail</div><div class="row-sub">Show full timeline, summarize turn work and edited files, or show only prompts and final replies.</div></div>
           <div class="segmented segmented-sm" role="radiogroup" aria-label="Chat detail">
             <button type="button" role="radio" :aria-checked="uiPrefs.chatDensity === 'full'" :class="{ chosen: uiPrefs.chatDensity === 'full' }" @click="uiPrefs.chatDensity = 'full'">Full</button>
             <button type="button" role="radio" :aria-checked="uiPrefs.chatDensity === 'collapse-tools'" :class="{ chosen: uiPrefs.chatDensity === 'collapse-tools' }" @click="uiPrefs.chatDensity = 'collapse-tools'">Compact</button>

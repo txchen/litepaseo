@@ -5,8 +5,10 @@ import { renderMarkdown } from "./markdown.ts";
 import { loadMarkstream, markstream } from "./markstream-loader.ts";
 import { attachQuoteCopyButtons } from "./paste-links.ts";
 import { attachTableTools } from "./table-tools.ts";
-import { TIMELINE_CONTEXT, formatFullTimestamp, formatMessageTimestamp, rewriteFileLinks, rewriteImageSources, rewriteIssueLinks, rewriteMessageImages, type FileLinkContext } from "./timeline-display.ts";
-import { plainUserMessageText, splitAssistantContent, splitUserSystemEnvelopes } from "./structured-content.ts";
+import { TIMELINE_CONTEXT, fileReferenceHref, formatFullTimestamp, formatMessageTimestamp, rewriteFileLinks, rewriteImageSources, rewriteIssueLinks, rewriteMessageImages, type FileLinkContext } from "./timeline-display.ts";
+import MarkdownDisclosure from "./MarkdownDisclosure.vue";
+import { turnWork } from "./turn-work.ts";
+import { longPrompt, plainUserMessageText, splitAssistantContent, splitUserSystemEnvelopes } from "./structured-content.ts";
 import { rewriteCodexCitations } from "./codex-blocks.ts";
 import { clipDetail, todoContent, toolContent } from "./block-content.ts";
 import { disclosures } from "./disclosure-store.ts";
@@ -30,10 +32,11 @@ const GenUiCard = defineAsyncComponent(() => import("./GenUiCard.vue"));
 const props = defineProps<{
   entry: ShallowRef<TimelineRow>;
   members?: ShallowRef<TimelineRow>[];
+  work?: boolean;
   final: boolean;
   disclosureScope?: string;
   pinned?: boolean;
-  onOpenDetails?: (seq: number, step: number, trigger: HTMLElement) => void;
+  onOpenDetails?: (seq: number, step: number, trigger: HTMLElement, file?: string) => void;
   onTogglePin?: () => void;
   onAddToChat?: (text: string) => void;
   onSendToChat?: (text: string) => void;
@@ -50,8 +53,9 @@ function setStep(next: number) {
   step.value = next;
 }
 const tool = computed(() => item.value.type === "tool_call" ? summarizeToolGroup(members.value, context?.value.cwd) : null);
+const scope = computed(() => props.disclosureScope ?? context?.value.session ?? context?.value.base);
 const disclosureMembers = computed(() => members.value.map((member) => ({
-  key: `${props.disclosureScope ?? context?.value.session ?? context?.value.base}:${member.item.callId || member.seqStart}`,
+  key: `${scope.value}:${member.item.callId || member.seqStart}`,
   failed: member.item.status === "failed",
 })));
 const disclosureVersion = ref(0);
@@ -91,6 +95,23 @@ function rewriteAssistant(source: string) {
 const userSegments = computed(() =>
   item.value.type === "user_message" ? splitUserSystemEnvelopes(String(item.value.text ?? "")) : null,
 );
+const workSummary = computed(() => props.work ? turnWork(members.value, context?.value.cwd ?? "") : null);
+const foldable = computed(() => userSegments.value
+  ? userSegments.value.some(segment => segment.type === "text" && longPrompt(segment.text))
+  : longPrompt(String(item.value.text ?? "")));
+const rowKey = computed(() => scope.value + ":" + row.value.seqStart);
+const choiceKey = computed(() => rowKey.value + (props.work ? ":files" : ":prompt"));
+const expanded = computed(() => {
+  disclosureVersion.value;
+  return disclosures.get(choiceKey.value) ?? false;
+});
+function expand(value: boolean) {
+  disclosures.set(choiceKey.value, value);
+  disclosureVersion.value++;
+}
+function inspectWork(event: Event, file?: string) {
+  props.onOpenDetails?.(row.value.seqStart, 0, event.currentTarget as HTMLElement, file);
+}
 const assistantContent = computed(() => {
   if (item.value.type !== "assistant_message") return "";
   const source = String(item.value.text ?? "");
@@ -228,7 +249,30 @@ async function copyMessage() {
 </script>
 
 <template>
-  <div v-if="item.type === 'user_message'" class="row row-user">
+  <div v-if="workSummary" class="row turn-work">
+    <button type="button" class="work-summary" :title="workSummary.title" @click="inspectWork($event)">
+      <span v-if="workSummary.running || !final" class="status-dot is-running"></span>
+      Work · {{ workSummary.steps.length }} {{ workSummary.steps.length === 1 ? 'step' : 'steps' }}<template v-if="workSummary.calls"> · {{ workSummary.calls }} {{ workSummary.calls === 1 ? 'call' : 'calls' }}</template>
+      <Icon name="panel" :size="14" />
+    </button>
+    <template v-if="workSummary.files.length">
+      <div class="work-line">
+        <button type="button" :aria-expanded="expanded" @click="expand(!expanded)">
+          {{ expanded ? '▾' : '▸' }} Edited {{ workSummary.files.length }} {{ workSummary.files.length === 1 ? 'file' : 'files' }}
+          +{{ workSummary.add }} −{{ workSummary.del }}
+        </button>
+        <button type="button" @click="inspectWork($event, workSummary.files[0].path)">View changes</button>
+      </div>
+      <template v-if="expanded">
+        <div v-for="file in workSummary.files" :key="file.path" class="work-line work-file">
+          <a class="codex-file-link" :href="fileReferenceHref(file.path, undefined, fileContext)">{{ file.label }}</a>
+          <span v-if="file.calls > 1" class="line-count">×{{ file.calls }}</span>
+          <button type="button" :aria-label="`+${file.add} −${file.del}, view changes to ${file.label}`" :title="'View changes to ' + file.label" @click="inspectWork($event, file.path)">+{{ file.add }} −{{ file.del }}</button>
+        </div>
+      </template>
+    </template>
+  </div>
+  <div v-else-if="item.type === 'user_message'" class="row row-user" @reveal-prompt="foldable && expand(true)">
     <template v-if="userSegments">
       <div class="assistant-segments">
         <div v-if="userImages.length" class="bubble" tabindex="-1"><div class="user-images">
@@ -238,7 +282,7 @@ async function copyMessage() {
         </div></div>
         <template v-for="(segment, index) in userSegments" :key="index">
           <SystemNoticeCard v-if="segment.type === 'system'" :notice="segment" :render-body="renderBody" />
-          <div v-else class="bubble" tabindex="-1">{{ segment.text }}</div>
+          <div v-else class="bubble" tabindex="-1"><span :class="{ 'prompt-folded': !expanded && longPrompt(segment.text) }">{{ segment.text }}</span></div>
         </template>
       </div>
     </template>
@@ -246,7 +290,8 @@ async function copyMessage() {
       <a v-for="(url, index) in userImages" :key="url" :href="url" target="_blank" rel="noopener noreferrer" >
         <img :src="url" :alt="`Attached image ${Number(index) + 1}`" loading="lazy" />
       </a>
-    </div>{{ item.text }}</div>
+    </div><span :class="{ 'prompt-folded': foldable && !expanded }">{{ item.text }}</span></div>
+    <button v-if="foldable" type="button" class="prompt-toggle" :aria-expanded="expanded" @click="expand(!expanded)">{{ expanded ? 'Show less' : 'Show more' }}</button>
     <div class="user-actions">
       <span v-if="userTime" class="user-time" :title="userFullTime">{{ userTime }}</span>
       <RewindMenu v-if="rewindModes.length" :modes="rewindModes" :busy="rewindBusy" @rewind="rewind" />
@@ -267,6 +312,11 @@ async function copyMessage() {
           <component :is="markstream" v-if="markstream" :content="segment.text" :final="final || index < assistantContent.length - 1" />
           <div v-else class="prose" v-html="renderMarkdown(segment.text)"></div>
         </template>
+        <MarkdownDisclosure v-else-if="segment.type === 'details'" :storage-key="rowKey + ':details:' + index"
+          v-slot="{ content }" :initial="segment.open" :summary="segment.summary" :body="segment.body" :rewrite="rewriteAssistant" @decorate="decorateMarkdown">
+          <component :is="markstream" v-if="markstream" :content="content" :final="true" />
+          <div v-else class="prose" v-html="renderMarkdown(content)"></div>
+        </MarkdownDisclosure>
         <SystemNoticeCard v-else-if="segment.type === 'system'" :notice="segment" :render-body="renderBody" @decorate="decorateMarkdown" />
         <GenUiCard v-else-if="segment.type === 'genui'" :block="segment" :final="final" :on-add-to-chat="onAddToChat" :on-send-to-chat="onSendToChat" />
         <CodexBlockCard v-else :block="segment" :final="final" :file-context="fileContext" :render-body="renderBody"

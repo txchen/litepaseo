@@ -1,5 +1,5 @@
 import type { TimelineItem } from "../shared/wire.ts";
-import { editDiff, normalizeToolPath, toolImagePath, toolOutput } from "./timeline-display.ts";
+import { editDiff, normalizeToolPath, toolExitCode, toolImagePath, toolOutput } from "./timeline-display.ts";
 
 const MAX_DETAIL = 20_000;
 const MAX_DIFF_LINES = 600;
@@ -13,7 +13,7 @@ export function toolContent(item: TimelineItem, kind: string, base = "", cwd = "
   const output = toolOutput(item);
   const input = kind !== "shell" && d.type === "unknown" && d.input != null ? JSON.stringify(d.input, null, 2) : "";
   const error = item.error ? typeof item.error === "string" ? item.error : JSON.stringify(item.error, null, 2) : "";
-  const exitCode = typeof d.exitCode === "number" && d.exitCode !== 0 ? d.exitCode : null;
+  const exitCode = toolExitCode(d);
   const rawPath = toolImagePath(item);
   const imagePath = rawPath ? normalizeToolPath(rawPath, cwd) : null;
   const image = imagePath && base ? `${base}/image?path=${encodeURIComponent(imagePath)}${/\.svg$/i.test(imagePath) ? "&preview=1" : ""}` : "";

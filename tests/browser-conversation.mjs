@@ -765,6 +765,28 @@ try {
   await thought.locator("summary").click();
   await thought.locator(".reasoning-text").waitFor({ state: "detached" });
 
+  const rowHover = page.locator(".row-hover-card");
+  await page.mouse.move(1, 1);
+  await page.setViewportSize({ width: 1280, height: 2400 });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await thought.locator("summary .line-text").hover();
+  await rowHover.getByText(/Considering whether/).waitFor();
+  // Trigger the other preview without pointerout so both directions must dismiss their peer.
+  const linkCard = page.getByRole("group", { name: "Link preview" });
+  const mouseOver = { pointerType: "mouse", bubbles: true };
+  await expect(reportLink).toBeInViewport();
+  await reportLink.dispatchEvent("pointerover", mouseOver);
+  await linkCard.waitFor();
+  await rowHover.waitFor({ state: "detached" });
+  await thought.locator("summary").dispatchEvent("pointerover", mouseOver);
+  await page.getByRole("group", { name: "Block preview" }).waitFor();
+  await linkCard.waitFor({ state: "hidden" });
+  await reportLink.evaluate(el => el.click());
+  await page.locator(".file-view").waitFor();
+  await rowHover.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Close docs/report.md", exact: true }).click();
+  await page.setViewportSize({ width: 1280, height: 900 });
+
   // 2. Queue mode while running: the message waits above the composer, not in the conversation.
   const textarea = page.locator(".composer textarea");
   const deliveryMode = page.getByRole("combobox", { name: "Message delivery mode" });
@@ -1401,12 +1423,27 @@ try {
   });
   const waveRequests = [];
   page.on("request", (request) => waveRequests.push(request.url()));
+  const setHover = enabled => page.evaluate(value => {
+    const key = "litepaseo-prefs-v1";
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)), linkHoverPreviews: value }));
+  }, enabled);
+  await setHover(false);
+  await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
+  await page.locator(".row-reasoning summary").hover();
+  await page.waitForTimeout(520);
+  assert.equal(await rowHover.count(), 0);
+  assert.ok(!waveRequests.some(url => url.includes("row-hover-preview-")));
+  await setHover(true);
   await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
   const group = page.locator('.row-tool[data-seq-start="5"]');
   await group.locator(".line-count", { hasText: "×2" }).waitFor();
+  await expect.poll(() => waveRequests.some(url => url.includes("row-hover-preview-"))).toBe(true);
   await group.locator(".line-meta", { hasText: "+3 −2" }).waitFor();
   assert.equal(await page.locator('.row-tool[data-seq-start="6"]').count(), 0);
   assert.ok(await group.evaluate((el) => el.classList.contains("is-failed") && el.open), "group failure auto-opens");
+  await group.locator("summary .line-text").hover();
+  await page.waitForTimeout(550);
+  assert.equal(await rowHover.count(), 0);
   await group.locator(".tool-error", { hasText: "fixture edit failed" }).waitFor();
   await group.getByRole("button", { name: "Next step" }).click();
   await group.locator(".tool-diff", { hasText: "+third" }).waitFor();
@@ -1427,7 +1464,18 @@ try {
   assert.equal(await readImage.locator("img").count(), 0);
   assert.ok(!waveRequests.some((url) => url.includes("wave.png")), "collapsed Read has no image request");
   assert.ok(!waveRequests.some((url) => /BlockDetailsPanel-.*\.js$/.test(url)), "panel chunk loads on demand");
-  await group.getByRole("button", { name: "Open in details" }).click();
+  await page.mouse.move(1, 1);
+  await structured.locator(".line-text").hover();
+  await rowHover.getByText(/Check output/).waitFor();
+  await page.keyboard.press("Escape");
+  await rowHover.waitFor({ state: "detached" });
+  await group.locator(".line-text").hover();
+  await rowHover.locator(".diff-add").first().waitFor();
+  await group.evaluate(el => el.closest(".timeline").dispatchEvent(new Event("scroll")));
+  await rowHover.waitFor({ state: "detached" });
+  await page.mouse.move(1, 1);
+  await group.locator(".line-text").hover();
+  await rowHover.getByRole("button", { name: "Open in details" }).click();
   const panel = page.getByRole("dialog", { name: "Block details" });
   await panel.getByText("4 / 4", { exact: true }).waitFor();
   await panel.getByText("2 / 2", { exact: true }).waitFor();
@@ -1493,6 +1541,16 @@ try {
   await panel.getByRole("button", { name: "Increase font size" }).click();
   await page.keyboard.press("Escape");
   await panel.waitFor({ state: "detached" });
+
+  const failed = waveShell("failed", 12);
+  failed.item.status = "failed";
+  failed.item.detail.exit_code = 17;
+  waveOps.push({ type: "upsert", row: failed, seq: 12 });
+  await shell.locator(".line-meta", { hasText: "exit 17" }).waitFor();
+  if (await shell.evaluate(el => el.open)) await shell.locator(".line-icon").click();
+  await shell.locator("summary .line-text").hover();
+  await rowHover.getByText(/failed · exit 17/).waitFor();
+  await page.keyboard.press("Escape");
 
   await page.setViewportSize({ width: 390, height: 844 });
   const cdp = await page.context().newCDPSession(page);

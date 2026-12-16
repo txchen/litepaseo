@@ -341,7 +341,7 @@ async function copyMessage() {
     </div>
   </details>
 
-  <details v-else-if="tool" class="row row-line row-tool" :class="['is-' + tool.status, 'kind-' + tool.kind, { 'is-failed': tool.failed }]" :open="open">
+  <details v-else-if="tool" class="row row-line row-tool" :data-step="members.length > 1 ? index : undefined" :class="['is-' + tool.status, 'kind-' + tool.kind, { 'is-failed': tool.failed }]" :open="open">
     <summary :title="tool.name + (tool.failed ? ' · failed' : tool.status === 'canceled' ? ' · canceled' : '')" @pointerdown="rememberPointer" @click="onSummaryClick">
       <span class="line-icon">
         <span v-if="tool.status === 'running'" class="status-dot is-running"></span>

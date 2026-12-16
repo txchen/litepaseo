@@ -108,7 +108,7 @@ export function turnWork(rows: TimelineRow[], cwd: string) {
         files.set(path, entry);
       }
     }
-    return { row, index, group, label: item.type === "reasoning" ? "Reasoning" : [display.name, stripCwd(display.summary, cwd)].filter(Boolean).join(" · ") };
+    return { row, index, group, label: item.type === "reasoning" ? "Reasoning" : [display.name, stripCwd(display.summary, cwd), display.meta].filter(Boolean).join(" · ") };
   });
   const filters = ["All", ...["Files", "Commands", "Search", "Web", "Agent", "Other"].filter(key => counts.has(key))];
   return { steps, calls, running, files: [...files.values()], add, del, filters, counts,

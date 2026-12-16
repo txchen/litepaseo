@@ -201,13 +201,19 @@ export function toolImagePath(item: Item): string | undefined {
 }
 
 /** A tool call as one line, as Paseo shows it: an icon that names the action, then the subject. */
+export function toolExitCode(d: Record<string, unknown>) {
+  const code = d.exitCode ?? d.exit_code;
+  return typeof code === "number" && Number.isFinite(code) && code !== 0 ? code : null;
+}
+
 export function toolDisplay(item: Item, cwd?: string): ToolDisplay {
   const d = (item.detail ?? {}) as Item;
   const input = ((d.type === "unknown" || !d.type) && d.input && typeof d.input === "object" ? d.input : {}) as Item;
   const path = (p: unknown) => stripCwd(String(p ?? ""), cwd);
   const name = String(item.name ?? "");
+  const exit = toolExitCode(d);
   const make = (kind: string, icon: string, verb: string, summary: string, showName = false, meta = ""): ToolDisplay =>
-    ({ kind, icon, name: verb, summary, showName, meta });
+    ({ kind, icon, name: verb, summary, showName, meta: exit === null ? meta : [meta, `exit ${exit}`].filter(Boolean).join(" · ") });
   const shell = (command: string) => make("shell", shellIcon(command), "Run", elidePaths(command.split("\n")[0]));
   const read = (file: unknown) => make("read", toolImagePath(item) ? "image" : "eye", "Read", path(file));
   const mcp = d.type === "unknown" || d.type === "plain_text" || !d.type ? parseMcpTool(name) : null;

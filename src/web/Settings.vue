@@ -384,7 +384,7 @@ onMounted(() => {
           <input v-model="uiPrefs.showChatOutline" class="switch" type="checkbox" />
         </label>
         <label class="card-row switch-row">
-          <div class="grow"><div class="row-title">Link hover previews</div><div class="row-sub">Show file info and page titles when hovering links on desktop.</div></div>
+          <div class="grow"><div class="row-title">Desktop hover previews</div><div class="row-sub">Preview links and collapsed tool and reasoning rows on hover.</div></div>
           <input v-model="uiPrefs.linkHoverPreviews" class="switch" type="checkbox" />
         </label>
         <label class="card-row switch-row">

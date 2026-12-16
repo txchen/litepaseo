@@ -111,20 +111,49 @@ const timelineElement = ref<HTMLElement | null>(null);
 let disposed = false;
 let detachSelection: (() => void) | undefined;
 let detachPreview: (() => void) | undefined;
+let dismissRow: (() => void) | undefined;
 let hoverMedia: MediaQueryList | undefined;
-function syncLinkPreview() {
-  if (!hoverMedia?.matches || !prefs.linkHoverPreviews || !timelineElement.value || !isTimelineVisible()) {
+function syncHoverPreviews() {
+  const enabled = prefs.linkHoverPreviews && timelineElement.value && isTimelineVisible();
+  if (!enabled) {
+    hoverMedia?.removeEventListener("change", syncHoverPreviews);
+    hoverMedia = undefined;
+  } else if (!hoverMedia) {
+    hoverMedia = window.matchMedia(HOVER_PREVIEW_MEDIA);
+    hoverMedia.addEventListener("change", syncHoverPreviews);
+  }
+  if (!hoverMedia?.matches || !timelineElement.value) {
     detachPreview?.();
     detachPreview = undefined;
     return;
   }
-  detachPreview ??= attachLinkPreview({
-    root: timelineElement.value,
+  if (detachPreview) return;
+  const root = timelineElement.value;
+  const links = attachLinkPreview({
+    onShow: () => dismissRow?.(),
+    root,
     workspace: () => context.value.workspace || context.value.cwd,
     session: () => context.value.session,
     stat: (cwd, path) => props.api(`/hosts/${encodeURIComponent(props.agent.hostId)}/fs/stat?` + new URLSearchParams({ cwd, path })),
     preview: (url) => props.api("/link-preview?" + new URLSearchParams({ url })),
   });
+  let detachRows: (() => void) | undefined;
+  function cleanup() {
+    links.detach();
+    detachRows?.();
+    dismissRow = undefined;
+  }
+  detachPreview = cleanup;
+  void import("./row-hover-preview.ts").then(({ attachRowPreview }) => {
+    if (detachPreview !== cleanup) return;
+    const rows = attachRowPreview(root, (seq, step) => {
+      if (activeBlock.value) return;
+      const block = displayRows.value.find(r => r.seqStart === seq);
+      return (block?.members?.[step] ?? block?.row)?.value.item;
+    }, links.dismiss, () => context.value.cwd);
+    detachRows = rows.detach;
+    dismissRow = rows.dismiss;
+  }).catch(() => {});
 }
 function addToChat(text: string) {
   if (isTimelineVisible()) props.onAddToChat?.(props.agent.key, text);
@@ -139,23 +168,19 @@ function hideTimelineActions() {
   dismissTableTools(timelineElement.value);
   detachPreview?.();
   detachPreview = undefined;
-  hoverMedia?.removeEventListener("change", syncLinkPreview);
+  hoverMedia?.removeEventListener("change", syncHoverPreviews);
   hoverMedia = undefined;
 }
 function showTimelineActions() {
   if (!timelineElement.value || !isTimelineVisible()) return;
   detachSelection ??= attachSelectionActions(timelineElement.value, props.onAddToChat ? addToChat : undefined);
-  if (!hoverMedia) {
-    hoverMedia = window.matchMedia(HOVER_PREVIEW_MEDIA);
-    hoverMedia.addEventListener("change", syncLinkPreview);
-  }
-  syncLinkPreview();
+  syncHoverPreviews();
 }
 watch(timelineElement, () => {
   hideTimelineActions();
   showTimelineActions();
 }, { flush: "post" });
-watch(() => prefs.linkHoverPreviews, syncLinkPreview);
+watch(() => prefs.linkHoverPreviews, syncHoverPreviews);
 
 const visibleRows = computed(() => {
   if (historyRows.value) return historyRows.value;
@@ -279,7 +304,10 @@ function closeBlock(restoreFocus = false) {
   if (restoreFocus) detailsTrigger?.focus({ preventScroll: true });
   detailsTrigger = null;
 }
-watch(activeBlock, (block) => { if (selectedBlock.value && !block) closeBlock(); });
+watch(activeBlock, (block) => {
+  if (block) dismissRow?.();
+  if (selectedBlock.value && !block) closeBlock();
+});
 
 const pinned = ref(false);
 const pinCollapsed = ref(false);

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { AUTO_TITLE } from "./auto-title.ts";
 import { trackViewingPresence } from "./viewing-presence.ts";
 import { safeGetItem, safeRemoveItem, safeSetItem } from "./safe-storage.ts";
 import { computed, defineAsyncComponent, nextTick, onUnmounted, provide, ref, shallowRef, watch } from "vue";
@@ -387,6 +388,7 @@ let directoryStream: { close(): void } | null = null,
  * elsewhere — nothing the user wrote is erased; drafts and unconfirmed messages wait for sign-in.
  */
 function signOut(reason: "user" | "ended") {
+  clearTitle();
   authenticated.value = false;
   composer.signedOut(reason);
   commandCenterOpen.value = false;
@@ -882,6 +884,37 @@ const agentTabMenu = shallowRef<{ agent: AgentSummary; x: number; y: number } | 
 function openAgentTabMenu(a: AgentSummary, event: MouseEvent) {
   agentTabMenu.value = { agent: a, x: event.clientX, y: event.clientY };
 }
+const titleNotice = shallowRef<{ text: string; pending?: boolean; undo?: () => void }>();
+let titleTimer: ReturnType<typeof setTimeout> | undefined;
+function clearTitle() {
+  clearTimeout(titleTimer);
+  titleNotice.value = undefined;
+}
+provide(AUTO_TITLE, computed(() => suggestionsReady.value ? autoTitle : null));
+function autoTitle(agent: AgentSummary) {
+  if (busy.value || titleNotice.value?.pending) return;
+  clearTitle();
+  const pending = { text: "Generating title…", pending: true };
+  titleNotice.value = pending;
+  void action(async () => {
+    try {
+      const base = path(agent);
+      const { title, previousTitle } = await api(base + "/generate-title", "POST", undefined, 25_000);
+      if (titleNotice.value !== pending) return;
+      const prev = previousTitle?.trim() ?? "";
+      const undo = () => {
+        if (busy.value) return;
+        clearTitle();
+        void action(() => api(base + "/title", "POST", { title: prev }));
+      };
+      titleNotice.value = { text: `Title updated to “${title}”`, undo: prev.length > 0 && prev.length <= 200 && prev !== title ? undo : undefined };
+      titleTimer = setTimeout(clearTitle, 7000);
+    } finally {
+      if (titleNotice.value === pending) clearTitle();
+    }
+  });
+}
+onUnmounted(clearTitle);
 async function renameAgent(title: string) {
   const agent = renamingAgent.value;
   if (!agent) return;
@@ -1542,7 +1575,12 @@ onUnmounted(() => {
       <span>{{ archiveNotice }}</span>
       <button type="button" class="icon-btn" aria-label="Dismiss archive notice" @click="archiveNotice = ''"><Icon name="close" :size="13" /></button>
     </div>
-    <div v-if="archiveUndo?.length" class="undo-toast" role="status" aria-live="polite">
+    <div v-if="titleNotice" class="undo-toast" role="status" aria-live="polite">
+      <span>{{ titleNotice.text }}</span>
+      <button v-if="titleNotice.undo" type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="titleNotice.undo">Undo</button>
+      <button v-if="!titleNotice.pending" type="button" class="icon-btn" aria-label="Dismiss" @click="clearTitle"><Icon name="close" :size="13" /></button>
+    </div>
+    <div v-else-if="archiveUndo?.length" class="undo-toast" role="status" aria-live="polite">
       <span>{{ archiveUndo.length === 1 ? `Archived “${archiveUndo[0]!.name}”` : `Archived ${archiveUndo.length} workspaces` }}</span>
       <button type="button" class="btn btn-sm btn-primary" @click="undoArchive">Undo</button>
       <button type="button" class="icon-btn" aria-label="Dismiss" @click="dismissArchiveUndo"><Icon name="close" :size="13" /></button>

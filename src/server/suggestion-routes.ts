@@ -4,6 +4,8 @@ import {
   NextSuggestionError,
   clearNextSuggestion,
   generateNextSuggestion,
+  generateTitle,
+  type SuggestionMessage,
   nextSuggestionConfig,
   nextSuggestionSettings,
   saveNextSuggestion,
@@ -27,7 +29,7 @@ const PredictRequest = z.object({
  * Centralized next-message suggestions through an OpenAI-compatible chat endpoint configured once
  * in LitePaseo, shared across every host without any daemon plugin.
  */
-export function registerSuggestionRoutes(app: App, { store, fetch }: RouteContext) {
+export function registerSuggestionRoutes(app: App, { store, fetch, hosts }: RouteContext) {
   const cache = new NextSuggestionCache();
 
   app.get("/api/next-suggestion", (c) => c.json(nextSuggestionSettings(store)));
@@ -60,6 +62,41 @@ export function registerSuggestionRoutes(app: App, { store, fetch }: RouteContex
       );
       return c.json({ ok: true, sample: text || "(empty suggestion)" });
     } catch (error) {
+      if (error instanceof NextSuggestionError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+  });
+
+  app.post("/api/hosts/:host/agents/:agent/generate-title", async (c) => {
+    const config = nextSuggestionConfig(store);
+    if (!config) return c.json({ error: "Configure an OpenAI-compatible endpoint in Settings first." }, 409);
+    const { host, agent } = c.req.param();
+    const { driver } = hosts.get(host);
+    const { signal } = c.req.raw;
+    const { entries } = await driver.fetchAgentTimeline(agent, {
+      direction: "tail", limit: 200, projection: "projected", wholeTurns: false,
+    });
+    if (signal.aborted) return new Response(null, { status: 499 });
+    const messages: SuggestionMessage[] = [];
+    let remaining = 12_000;
+    for (let i = entries.length - 1; i >= 0 && remaining > 0 && messages.length < 20; i--) {
+      const { item } = entries[i];
+      if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+      if (typeof item.text !== "string") continue;
+      const text = item.text.trim().slice(0, Math.min(4000, remaining));
+      if (!text) continue;
+      messages.unshift({ role: item.type === "user_message" ? "user" : "assistant", text });
+      remaining -= text.length;
+    }
+    if (!messages.length) return c.json({ error: "No user or assistant text to title." }, 400);
+    try {
+      const title = await generateTitle(config, messages, fetch, signal);
+      if (signal.aborted) return new Response(null, { status: 499 });
+      const previousTitle = hosts.agents.get(`${host}:${agent}`)?.title ?? "";
+      await driver.updateAgent(agent, { name: title });
+      return c.json({ title, previousTitle });
+    } catch (error) {
+      if (signal.aborted) return new Response(null, { status: 499 });
       if (error instanceof NextSuggestionError) return c.json({ error: error.message }, error.status);
       throw error;
     }

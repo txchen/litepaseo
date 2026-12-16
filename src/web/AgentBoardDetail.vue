@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { AUTO_TITLE } from "./auto-title.ts";
+import { inject, computed, ref, watch } from "vue";
 import type { AgentState, Permission } from "../shared/wire.ts";
 import { contextUsage, type BoardCard, type ConversationSnippet, type PermissionResponse } from "./agent-board.ts";
 import { relativeAge, formatFullTimestamp, rewriteFileLinks, rewriteIssueLinks, parseFileLink, type FileLink } from "./timeline-display.ts";
@@ -8,6 +9,7 @@ import { renderMarkdown } from "./markdown.ts";
 import PermissionForm from "./PermissionForm.vue";
 import ProviderIcon from "./ProviderIcon.vue";
 
+const autoTitle = inject(AUTO_TITLE, computed(() => null));
 const props = defineProps<{
   card: BoardCard;
   children?: BoardCard[];
@@ -76,6 +78,7 @@ const snippets = computed(() => {
     <div class="board-detail-actions">
       <button class="btn btn-primary btn-sm" @click="emit('open')">Open session</button>
       <button class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('rename')">Rename</button>
+      <button v-if="autoTitle && !card.archived" type="button" class="btn btn-ghost btn-sm" :disabled="busy" @click="autoTitle(a)">Auto title</button>
       <button v-if="a.state === 'running'" class="btn btn-outline btn-sm" :disabled="busy" @click="emit('stop')">Stop</button>
       <button v-if="a.unread" class="btn btn-outline btn-sm" :disabled="busy" @click="emit('read')">Mark read</button>
       <button v-if="a.state !== 'running' && a.state !== 'needs_input'" class="btn btn-ghost btn-sm" :disabled="busy" @click="emit('archive')">Archive</button>

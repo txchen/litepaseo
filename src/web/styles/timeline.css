@@ -613,6 +613,7 @@
 }
 
 /* The body-mounted card is only created after a qualifying desktop link hover. */
+.row-hover-card,
 .link-hover-card {
   position: fixed;
   z-index: 50;
@@ -1325,3 +1326,15 @@ p.todo-stage { margin: 0 0 6px; font-size: 12px; }
   mask-repeat: no-repeat;
   mask-composite: add;
 }
+
+.row-hover-card {
+  max-width: min(480px, 100vw - 12px);
+  max-height: calc(100dvh - 12px);
+  overflow: auto;
+}
+.row-hover-card header { display: flex; gap: 8px; align-items: center; }
+.row-hover-card button { margin-left: auto; flex-shrink: 0; white-space: nowrap; }
+.row-hover-card pre span { display: block; }
+.row-hover-card small { color: var(--fg-muted); }
+.row-hover-card header small:not(:empty) { border: 1px solid var(--border); border-radius: 6px; padding: 1px 5px; }
+.row-hover-card pre { margin: 6px 0 0; font: 12px/1.4 var(--mono); white-space: pre-wrap; max-height: 24em; overflow: auto; }

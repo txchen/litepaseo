@@ -76,7 +76,7 @@ const status = computed(() => {
   return todo.value.items.length && todo.value.completed === todo.value.items.length ? "completed" : "plan";
 });
 const running = computed(() => !props.work && (status.value === "running" || status.value === "streaming"));
-const title = computed(() => props.work ? "Turn Work" : tool.value ? [tool.value.name, tool.value.summary].filter(Boolean).join(" · ") : todo.value?.title ?? "Thinking");
+const title = computed(() => props.work ? "Turn Work" : tool.value ? [tool.value.name, tool.value.summary, tool.value.meta].filter(Boolean).join(" · ") : todo.value?.title ?? "Thinking");
 const copyText = computed(() => detail.value?.copyText || (todo.value ? todoText(todo.value) : thought.value));
 const copied = ref(false);
 async function copy() {

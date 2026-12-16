@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
+import { AUTO_TITLE } from "./auto-title.ts";
+import { inject, computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import { laneOf, type AgentSummary, type Permission, type TimelinePage, type WorkspaceSummary } from "../shared/wire.ts";
 import AgentBoardMenu from "./AgentBoardMenu.vue";
 import { useBoardArchive } from "./use-board-archive.ts";
@@ -15,6 +16,7 @@ import { safeGetItem, safeSetItem } from "./safe-storage.ts";
 import { agentPath } from "./use-api.ts";
 import { dialogOpen, focusables } from "./use-dialog.ts";
 
+const autoTitle = inject(AUTO_TITLE, computed(() => null));
 const props = defineProps<{
   archiveHosts: string[];
   store: DirectoryStore<AgentSummary>;
@@ -265,6 +267,7 @@ function actions({ agent: a, archived }: BoardCard) {
     if (archived.resumable) list.push(["a", "Reopen"]);
   } else {
     list.push(["open", "Open session"], ["r", "Rename"]);
+    if (autoTitle.value) list.push(["t", "Auto title"]);
     if (a.unread) list.push(["u", "Mark read"]);
     if (a.state === "running") list.push(["s", "Stop"]);
     else if (a.state !== "needs_input") list.push(["a", "Archive"]);
@@ -282,6 +285,7 @@ function run(card: BoardCard, id: string) {
   } else if (id === "c" || id === "i") void copy(id === "i" ? a.id : a.title || "Untitled session");
   else if (id === "open") openSession(a.key);
   else if (!props.busy) {
+    if (id === "t") autoTitle.value?.(a);
     if (id === "r") emit("rename", a);
     if (id === "s") emit("stop", a);
     if (id === "u") emit("read", a);
@@ -333,7 +337,7 @@ function onKey(event: KeyboardEvent) {
       return;
     }
     if (key === "]" && detailKey.value) { event.preventDefault(); closeDetail(); return; }
-    if (current && ["a", "u", "r", "s", "c", "i", "]"].includes(key)) {
+    if (current && ["a", "u", "r", "t", "s", "c", "i", "]"].includes(key)) {
       const card = selected.value?.agent.key === current ? selected.value : board.value.lanes
         .filter(l => mobile.value ? l.lane === activeLane.value : !collapsed.has(l.lane))
         .map(l => l.cards.find(c => c.agent.key === current)).find(Boolean);

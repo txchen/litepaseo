@@ -5,6 +5,7 @@ import { normalizeToolPath, parseFileLink } from "./timeline-display.ts";
 export const HOVER_PREVIEW_MEDIA = "(hover: hover) and (pointer: fine)";
 
 interface Options {
+  onShow?: () => void;
   root: HTMLElement;
   workspace: () => string;
   session: () => string | undefined;
@@ -104,6 +105,7 @@ export function attachLinkPreview(options: Options) {
       suspendedTitle = nativeTitle;
       item.anchor.removeAttribute("title");
     }
+    options.onShow?.();
     const panel = ensureCard();
     const title = document.createElement("strong");
     title.textContent = item.label;
@@ -182,10 +184,11 @@ export function attachLinkPreview(options: Options) {
   }
   root.addEventListener("pointerover", pointerOver, { passive: true });
   root.addEventListener("pointerout", pointerOut, { passive: true });
-  return () => {
+  function detach() {
     dismiss();
     card?.remove();
     root.removeEventListener("pointerover", pointerOver);
     root.removeEventListener("pointerout", pointerOut);
-  };
+  }
+  return { dismiss, detach };
 }

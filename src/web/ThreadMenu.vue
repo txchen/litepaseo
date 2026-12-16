@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { AUTO_TITLE } from "./auto-title.ts";
+import { computed, inject, ref } from "vue";
 import type { AgentSummary, WorkspaceSummary } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
 import ResultPreview from "./ResultPreview.vue";
 import { useMenu } from "./use-menu.ts";
 
 // The thread actions Paseo's sidebar offers: rename, pin, unread/read, archive.
+const autoTitle = inject(AUTO_TITLE, computed(() => null));
 const props = defineProps<{ thread: WorkspaceSummary; canReopen?: boolean; previewAgent?: AgentSummary; agent?: AgentSummary | null; x: number; y: number }>();
 const emit = defineEmits<{
   close: [];
@@ -42,6 +44,7 @@ const { position } = useMenu(element, { x: props.x, y: props.y }, () => emit("cl
     <button role="menuitem" @click="pick(() => emit('rename', thread))"><Icon name="edit" :size="14" />{{ agent ? "Rename workspace…" : "Rename…" }}</button>
     <button v-if="canReopen" role="menuitem" @click="pick(() => emit('archivedAgents', thread))"><Icon name="archive" :size="14" />Archived agents…</button>
     <button v-if="agent" role="menuitem" @click="pick(() => emit('renameAgent', agent!))"><Icon name="edit" :size="14" />Rename session…</button>
+    <button v-if="agent && autoTitle" type="button" role="menuitem" @click="pick(() => autoTitle?.(agent!))"><Icon name="edit" :size="14" />Auto title session</button>
     <button role="menuitem" @click="pick(() => emit('pin', thread, !thread.pinnedAt))">
       <Icon name="pin" :size="14" />{{ thread.pinnedAt ? "Unpin" : "Pin to top" }}
     </button>

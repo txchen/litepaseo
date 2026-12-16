@@ -224,6 +224,15 @@ try {
       },
     ].filter(row => markdownOverride === null || row.seqStart === 1),
   });
+  const generated = [];
+  let previousTitle = "Board runner";
+  const titleToast = page.locator(".undo-toast", { hasText: "Verify build" });
+  async function dismissTitle(agentId) {
+    await titleToast.getByRole("button", { name: "Dismiss" }).click();
+    assert.ok(generated.at(-1).endsWith("/" + agentId + "/generate-title"));
+    await expect(titleToast).toHaveCount(0);
+  }
+  await page.route("**/api/next-suggestion", route => route.fulfill({ json: { configured: true, baseUrl: "https://example.test/v1", model: "mock", keyHint: "test" } }));
   const latestOpens = [];
   await page.route("**/api/hosts**", async (route) => {
     const p = new URL(route.request().url()).pathname;
@@ -339,6 +348,10 @@ try {
   // Mocked streams end after their events and the client reconnects a second later. After
   // changing what the mocks serve, reconnect at once the way a tab that becomes visible does.
   const resync = (target = page) => target.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.route("**/api/hosts/*/agents/*/generate-title", route => {
+    generated.push(route.request().url());
+    return route.fulfill({ json: { title: "Verify build", previousTitle } });
+  });
   await page.goto(`http://127.0.0.1:${port}`);
   await page.getByLabel("Server access token").fill(readFileSync(join(directory, "token"), "utf8"));
   await page.getByRole("button", { name: "Connect", exact: true }).click();
@@ -810,6 +823,19 @@ try {
   await page.getByRole("menuitem", { name: "Rename session…" }).click();
   await renameSessionDialog.getByRole("button", { name: "Cancel" }).click();
   await renameSessionDialog.waitFor({ state: "detached" });
+  const autoTitleItem = page.getByRole("menuitem", { name: "Auto title session" });
+  await page.getByRole("button", { name: "beta helper", exact: true }).click({ button: "right" });
+  await autoTitleItem.click();
+  await dismissTitle("helper");
+  previousTitle = "x".repeat(201);
+  await page.getByRole("button", { name: "Thread actions" }).click();
+  await autoTitleItem.click();
+  await expect(titleToast).toBeVisible();
+  await expect(titleToast.getByRole("button", { name: "Undo" })).toHaveCount(0);
+  await dismissTitle("helper");
+  previousTitle = "Board runner";
+  assert.equal(generated.length, 2);
+  generated.length = 0;
   await page.getByRole("button", { name: "All 2 sessions" }).click();
   const sessionsPicker = page.getByRole("dialog", { name: "Workspace sessions" });
   await sessionsPicker.getByRole("option", { name: "beta conversation" }).click();
@@ -1111,6 +1137,23 @@ try {
   await boardUI.evaluate(el => el.dispatchEvent(new Event("scroll")));
   await expect(boardMenu).toHaveCount(0);
   await trigger.click();
+  for (const viaMenu of [true, false]) {
+    if (viaMenu) await boardMenu.getByRole("menuitem", { name: /Auto title/ }).click();
+    else {
+      await runner.focus();
+      await page.keyboard.press("t");
+    }
+    const before = renamedAgents.length;
+    await expect.poll(() => generated.length).toBe(viaMenu ? 1 : 2);
+    await page.locator(".undo-toast", { hasText: "Verify build" }).getByText("Undo").click();
+    await expect.poll(() => renamedAgents.length).toBe(before + 1);
+    await expect(runner.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
+    assert.equal(renamedAgents.at(-1).title, "Board runner");
+    assert.ok(generated.at(-1).endsWith("/" + renamedAgents.at(-1).agentId + "/generate-title"));
+  }
+  assert.equal(generated.length, 2);
+  await page.unroute("**/api/next-suggestion");
+  await trigger.click();
   await page.getByRole("menuitem", { name: /Rename/ }).click();
   const boardRename = page.getByRole("dialog", { name: "Rename session" });
   await boardRename.getByLabel("Name", { exact: true }).fill("New board title");
@@ -1163,6 +1206,8 @@ try {
   await page.keyboard.press("]");
   await expect(boardSearch).toHaveValue("]");
   await expect(page.locator(".board-detail")).toHaveCount(0);
+  await page.keyboard.press("t");
+  await expect(boardSearch).toHaveValue("]t");
   await boardSearch.fill("BOARD-FEATURE");
   await expect(runner).toBeVisible();
   await expect(boardCard("Board deny")).toHaveCount(0);
@@ -1295,6 +1340,9 @@ try {
   await runner.focus();
   await page.keyboard.press("]");
   await expect(drawer.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  await drawer.getByRole("button", { name: "Auto title" }).click();
+  await dismissTitle("board-run");
+  assert.equal(generated.length, 3);
   await drawer.getByRole("button", { name: "Rename" }).click();
   await boardRename.getByText("Cancel").focus();
   await page.keyboard.press("]");
@@ -1370,6 +1418,9 @@ try {
   await boardUI.getByLabel("Show archived").check();
   await boardUI.getByRole("button", { name: "Load more", exact: true }).click();
   const oldCard = boardCard("Archived research");
+  await oldCard.focus();
+  await page.keyboard.press("t");
+  await expect(page.locator(".undo-toast")).toHaveCount(0);
   await expect(oldCard).toBeVisible();
   assert.equal(new URL(archiveGets.at(-1)).searchParams.get("cursor"), "more");
   assert.equal(archiveGets.length, 2);
@@ -1382,6 +1433,7 @@ try {
   await expect(oldCard).toBeVisible();
   assert.ok(await laneTabs.evaluate(el => el.scrollWidth > el.clientWidth));
   await page.setViewportSize({ width: 1280, height: 900 });
+  assert.equal(generated.length, 3);
   await oldCard.getByText("Reopen").click();
   await expect(boardUI).toHaveCount(0);
   await kanban.click();
@@ -1497,6 +1549,17 @@ try {
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await page.getByRole("button", { name: "Schedules" }).waitFor();
   assert.deepEqual(errors, []);
+
+  // The real service is unconfigured after sign-in.
+  await kanban.click();
+  await page.getByRole("radio", { name: "Agents", exact: true }).click();
+  await alphaBoardCard.focus();
+  await page.keyboard.press("t");
+  await alphaBoardCard.getByRole("button", { name: "Actions for alpha conversation" }).click();
+  await expect(boardMenu).toBeVisible();
+  await expect(boardMenu.getByText("Auto title")).toHaveCount(0);
+  assert.equal(generated.length, 3);
+  await page.keyboard.press("Escape");
 
   // Brave refuses push until a setting is on; the error names that setting, not the raw one.
   // Headless Chromium denies notifications outright, so permission and push are stubbed here.

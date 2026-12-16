@@ -18,6 +18,10 @@ await new Promise((r) => portServer.close(r));
 const env = { ...process.env, LITEPASEO_DATA_DIR: directory, LITEPASEO_PORT: String(port) };
 const run = (c) => execFileSync(process.execPath, [resolve("dist/server/cli.mjs"), c], { env, encoding: "utf8", timeout: 15000 });
 
+const probeHtml = `<!doctype html>
+<head><title>Probe</title><style>#probe-html{color:rgb(1,2,3)}</style></head>
+<body><button id="probe-html" onclick="this.textContent=[litepaseo.draft('bad'),litepaseo.send('bad')]">Test</button></body>`;
+const probeSvg = '<svg viewBox="0 0 50 50"><circle id="probe-svg" cx="25" cy="25" r="20"/></svg>';
 const TOTAL = 400, LIVE = 200, START = Date.parse("2026-01-05T10:00:00Z");
 // One line of thinking, too long for the row: shown with an ellipsis, it must still open.
 const LONG_THOUGHT = "Considering whether the cache layer should be invalidated per workspace " + "or per agent, ".repeat(12) + "END_OF_THOUGHT";
@@ -74,6 +78,10 @@ const extensionRows = [
     "",
     'Review :codex-file-citation{path="src/server.ts" line="7"} and [local report](docs/report.md) or [the example website](https://example.org/preview).',
     "",
+    '[example.html](example.html) [example.svg](example.svg) [jump HTML](example.html#L2) `blocks.ts:42-43` [shared.ts](shared.ts#L7) [sample.pdf](sample.pdf) [fake.pdf](fake.pdf) [big.pdf](big.pdf) [big.html](big.html) [fixed.svg](fixed.svg)',
+    "",
+    '```html', probeHtml, '```', "",
+    '```svg', probeSvg, '```', "",
     '```markdown',
     '# Preview heading',
     '',
@@ -116,8 +124,13 @@ const sse = (...events) => ({
 let browser;
 try {
   run("start");
-  browser = await chromium.launch({ headless: true });
+  let fullChromium = true;
+  browser = await chromium.launch({ headless: true, channel: "chromium" }).catch(() => {
+    fullChromium = false;
+    return chromium.launch({ headless: true });
+  });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const pdfBytes = await page.pdf();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -227,7 +240,20 @@ try {
       previewRequests.push(route.request().url());
       return route.fulfill({ json: { exists: true, isDirectory: false, size: 2048 } });
     }
+    const requested = url.searchParams.get("path");
+    if (p.endsWith("/fs/pdf") && requested !== "sample.pdf") {
+      const large = requested === "big.pdf";
+      return route.fulfill({ status: large ? 413 : 415, contentType: "text/plain", body: large ? "PDF exceeds 16 MB preview limit" : "Expected a PDF file" });
+    }
+    if (p.endsWith("/fs/pdf")) return route.fulfill({ contentType: "application/pdf", body: pdfBytes,
+      headers: { "Content-Security-Policy": "default-src 'none'; frame-ancestors 'self'", "Content-Disposition": 'inline; filename="sample.pdf"', "X-Content-Type-Options": "nosniff" } });
+    if (p.endsWith("/fs/resolve")) return route.fulfill({ json: requested === "blocks.ts"
+      ? { status: "unique", path: "src/blocks.ts" } : { status: "ambiguous", candidates: ["src/shared.ts", "lib/shared.ts"] } });
     if (p.endsWith("/fs/read")) {
+      if (["blocks.ts", "shared.ts"].includes(requested)) return route.fulfill({ status: 404, json: { error: "Missing" } });
+      if (requested === "big.html") return route.fulfill({ status: 413, json: { error: "Preview exceeds 5 MB" } });
+      if (requested === "fixed.svg") return route.fulfill({ json: { size: 100, text: probeSvg.replace("<svg", '<svg width="800" height="800"') } });
+      if (["example.html", "example.svg"].includes(requested)) return route.fulfill({ json: { size: 100, text: requested.endsWith(".svg") ? probeSvg : probeHtml } });
       fileReads.push(url.searchParams.get("path"));
       if (url.searchParams.get("path").endsWith(".ts")) {
         const text = Array.from({ length: 300 }, (_, i) => `const line${i + 1} = ${i + 1};`).join("\n");
@@ -1705,6 +1731,83 @@ try {
   await hover.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Close docs/report.md" }).click();
 
+  for (const [tag, selector] of [["html", "#probe-html"], ["svg", "#probe-svg"]]) {
+    const block = page.locator(".chat-code").filter({ has: page.locator(".chat-code-header span", { hasText: new RegExp("^" + tag + "$") }) });
+    assert.equal(await block.locator("iframe").count(), 0);
+    await block.getByText("Preview", { exact: true }).click();
+    await block.frameLocator("iframe").locator(selector).waitFor();
+    if (tag === "html") {
+      await page.locator(".assistant-segments .prose a", { hasText: /^example\.html$/ }).click();
+      await page.locator(".file-view iframe").waitFor();
+      await expect(block.locator("iframe")).toHaveCount(0);
+      await page.getByRole("button", { name: "Close example.html", exact: true }).click();
+      await block.frameLocator("iframe").locator(selector).waitFor();
+    }
+    await block.getByText("Raw", { exact: true }).click();
+    await block.locator("pre.code").waitFor();
+  }
+  const openProbe = name => page.locator(".assistant-segments .prose a", { hasText: new RegExp("^" + name + "$") }).click();
+  const closeProbe = async name => page.getByRole("button", { name: "Close " + name, exact: true }).click();
+  const viewer = page.locator(".file-view");
+  for (const name of ["example.html", "example.svg", "fixed.svg"]) {
+    const ext = name.split(".")[1];
+    await openProbe(name);
+    const frame = viewer.frameLocator("iframe");
+    const probe = frame.locator("#probe-" + ext);
+    await probe.waitFor();
+    if (ext === "html") {
+      await expect(probe).toHaveCSS("color", "rgb(1, 2, 3)");
+      assert.equal(await probe.evaluate(() => document.title), "Probe");
+      await probe.click();
+      await expect(probe).toHaveText("false,false");
+      await viewer.getByLabel("Zoom in").click();
+      await expect(frame.locator("html")).toHaveCSS("zoom", "1.25");
+    } else {
+      const svg = frame.locator("main > svg");
+      const width = () => svg.evaluate(el => el.getBoundingClientRect().width);
+      const initial = await width();
+      assert.ok(initial > 0);
+      for (const [label, clicks, ratio] of [["Zoom in", 4, 2], ["Zoom out", 2, 0.5]]) {
+        for (let i = 0; i < clicks; i++) await viewer.getByLabel(label).click();
+        await expect.poll(async () => (await width()) / initial).toBeCloseTo(ratio, 1);
+        await viewer.getByLabel("Reset zoom (100%)").click();
+        await expect.poll(width).toBeCloseTo(initial, 0);
+      }
+    }
+    await viewer.getByText("Source", { exact: true }).click();
+    await viewer.locator(".code-gutter").waitFor();
+    await viewer.getByText("Preview", { exact: true }).click();
+    await frame.locator("#probe-" + ext).waitFor();
+    await closeProbe(name);
+  }
+  await openProbe("jump HTML");
+  await expectLineMark(2, 1);
+  await closeProbe("example.html");
+  await openProbe("blocks.ts:42-43");
+  await expectLineMark(42, 2);
+  await closeProbe("src/blocks.ts");
+  await openProbe("shared.ts");
+  await viewer.getByText("lib/shared.ts").click();
+  await expectLineMark(7, 1);
+  await closeProbe("lib/shared.ts");
+  for (const [name, message] of [["fake.pdf", "Expected a PDF file"], ["big.pdf", "16 MB"], ["big.html", "5 MB"]]) {
+    await openProbe(name);
+    await expect(viewer.locator(".file-error")).toContainText(message);
+    assert.equal(await viewer.locator("iframe, .file-bar-meta, .file-action").count(), 0);
+    await closeProbe(name);
+  }
+  await openProbe("sample.pdf");
+  await viewer.getByText("Open in new tab").waitFor();
+  await viewer.getByLabel("Download file").waitFor();
+  // Full Chromium hosts the PDF plugin under its built-in viewer extension.
+  const pdfFrame = viewer.locator('iframe[title="sample.pdf"]');
+  await pdfFrame.waitFor();
+  const pdfUrl = new URL(await pdfFrame.getAttribute("src"), page.url()).href;
+  if (fullChromium) await expect.poll(() => page.frames().some(f => f.url() === pdfUrl &&
+    f.parentFrame()?.url().startsWith("chrome-extension://") && f.parentFrame()?.parentFrame()?.url() === pdfUrl)).toBe(true);
+  assert.ok(!fileReads.includes("sample.pdf"));
+  await closeProbe("sample.pdf");
+
   // Sandboxed ```app GenUI card: opaque origin, user-activation gate, draft & confirmed send.
   const genuiCard = page.locator(".genui-card").filter({ hasText: "Sandbox Probe" });
   await genuiCard.scrollIntoViewIfNeeded();
@@ -1734,6 +1837,19 @@ try {
   await sendConfirm.getByRole("button", { name: "Cancel" }).click();
   await sendConfirm.waitFor({ state: "detached" });
 
+  // An in-progress final row must never mount a partial HTML or SVG preview.
+  extensionRows.length = 2;
+  status = "running";
+  for (const tag of ["html", "svg"]) {
+    for (const closed of [false, true]) {
+      extensionRows[1] = waveRow(2, { type: "assistant_message", text: "```" + tag + "\n<svg></svg>\n" + (closed ? "```" : "") });
+      await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
+      const fence = page.locator(".chat-code");
+      await fence.locator("pre.code").waitFor();
+      await expect(fence.getByText("Preview", { exact: true })).toHaveCount(closed ? 1 : 0);
+      assert.equal(await fence.locator("iframe").count(), 0);
+    }
+  }
   assert.deepEqual(errors, []);
   console.log("PASS browser conversation: history, queue, rewind, outline, local links, grouped tools, block details, structured cards, code actions and link previews; no page errors");
 } finally {

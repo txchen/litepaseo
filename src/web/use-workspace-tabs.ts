@@ -67,6 +67,15 @@ export function useWorkspaceTabs(owner: Readonly<Ref<string>>, compact: MediaQue
     fileTabs.set(key, entry);
     if (compact.matches) panel.value = null; // phones: show the file, not the tree on top of it
   }
+  function resolveFile(path: string) {
+    const entry = fileTabs.get(owner.value);
+    if (!entry?.active) return;
+    const old = entry.active;
+    fileViews.delete(fileViewKey(owner.value, old));
+    if (entry.paths.includes(path)) entry.paths = entry.paths.filter(p => p !== old);
+    else entry.paths[entry.paths.indexOf(old)] = path;
+    openFile(path, activeJump.value);
+  }
   function closeFile(path: string) {
     const entry = fileTabs.get(owner.value);
     if (!entry) return;
@@ -107,7 +116,7 @@ export function useWorkspaceTabs(owner: Readonly<Ref<string>>, compact: MediaQue
   return {
     panel, togglePanel,
     terminalOpen, terminalActive, openTerminal, closeTerminal, showConversation,
-    openFiles, activeFile, activeJump, openFile, closeFile,
+    openFiles, activeFile, activeJump, openFile, resolveFile, closeFile,
     fileViews, fileViewKey, saveFileView,
     reveal, revealDirectory, openLocalLink,
     clear,

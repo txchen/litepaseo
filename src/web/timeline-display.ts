@@ -577,6 +577,9 @@ export function parseLineRange(text: string | null | undefined): LineRange | und
 }
 const formatLineRange = (range: LineRange) => (range.end ? `${range.line}-${range.end}` : String(range.line));
 
+// Restrict implicit references to standalone source filenames with unambiguous extensions.
+const SOURCE_NAME = /^[a-z_][\w-]*\.(?:vue|tsx?|jsx?|svelte)(?::\d+(?:-\d+)?)?$/i;
+
 /**
  * localLinkPath plus the line it points at: `:12`, `:12:3` (line:column), `:12-20`, `#L12`,
  * `#L12C3`, `#L12-L20`. `~/…` resolves against `home` when it is known.
@@ -590,7 +593,7 @@ export function localLinkTarget(href: string, cwd: string, home?: string | null)
     } catch {
       return null;
     }
-  } else if (!DRIVE.test(target) && /^[a-z][a-z\d+.-]*:/i.test(target)) return null;
+  } else if (!DRIVE.test(target) && /^[a-z][a-z\d+.-]*:/i.test(target) && !/^[^/:\\?#]+\.[a-z\d]+:\d+(?::\d+|-\d+)?$/i.test(target)) return null;
   const hash = /#L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(target);
   let range = hash ? lineRange(hash[1], hash[2]) : undefined;
   target = target.replace(/[?#].*$/, "");
@@ -616,12 +619,22 @@ export function localLinkTarget(href: string, cwd: string, home?: string | null)
 }
 
 /** Applies `fn` outside fenced code blocks and inline code spans, where links are literal. */
-function mapProse(markdown: string, fn: (text: string) => string) {
+function mapProse(markdown: string, fn: (text: string) => string, inline?: (span: string, before: string, after: string) => string) {
   let out = "";
   let fence: string | null = null;
   let prose = "";
   const flush = () => {
-    out += prose.split(/((`+)[\s\S]*?[^`]\2(?!`))/).map((part, i) => (i % 3 === 0 ? fn(part) : i % 3 === 1 ? part : "")).join("");
+    let depth = 0;
+    out += prose.split(/((`+)[\s\S]*?[^`]\2(?!`))/).map((part, i, parts) => {
+      if (i % 3 === 0) {
+        if (inline) for (const bracket of part.match(/[[\]]/g) ?? [])
+          depth = bracket === "[" ? depth + 1 : Math.max(0, depth - 1);
+        return fn(part);
+      }
+      if (depth && i % 3 === 1) return part;
+      if (i % 3 === 2) return "";
+      return inline?.(part, parts[i - 1]!, parts[i + 2]!) ?? part;
+    }).join("");
     prose = "";
   };
   for (const line of markdown.split(/(?<=\n)/)) {
@@ -670,13 +683,20 @@ const resolveIn = (context: FileLinkContext) => ({ cwd: context.cwd || context.w
  * would refuse becomes a click-to-copy path. Web links are kept.
  */
 export function rewriteFileLinks(markdown: string, context: FileLinkContext): string {
-  if (!markdown.includes("](") || !context.session) return markdown;
+  if ((!markdown.includes("](") && !markdown.includes("`")) || !context.session) return markdown;
   const { cwd, home } = resolveIn(context);
   return mapProse(markdown, (text) =>
     text.replace(LINK, (match, label: string, href: string) => {
       const found = localLinkTarget(href, cwd, home);
       return found ? localLink(label.trim() || found.path, found, context) : match;
     }),
+    (span, before, after) => {
+      const name = span.slice(1, -1);
+      if (!SOURCE_NAME.test(name) || /\.js$/i.test(name) || /(?:branch|checkout|switch)\s*$/i.test(before) ||
+        /[^\s(]$/.test(before) || /^[^\s.,;:!?)]/.test(after)) return span;
+      const found = localLinkTarget(name, context.workspace || cwd, home);
+      return found ? localLink(span, found, context) : span;
+    },
   );
 }
 

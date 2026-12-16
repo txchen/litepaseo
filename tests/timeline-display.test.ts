@@ -319,3 +319,22 @@ test("turnFooters attaches to the last displayed row when trailing tool rows are
   assert.deepEqual(footers.get(2)?.metrics, [{ label: "Cost", value: "$0.01" }]);
   assert.deepEqual(footers.get(2)?.messages, [2]);
 });
+
+test("standalone inline source filenames and explicit line links avoid unrelated dotted identifiers", () => {
+  const ctx = { session: "a", cwd: "/repo", workspace: "/repo" };
+  assert.match(rewriteFileLinks("See `FileViewer.vue` and `blocks.ts:42`.", ctx), /file=FileViewer.vue.*file=blocks.ts&line=42/);
+  assert.match(rewriteFileLinks("[blocks](blocks.ts:42)", ctx), /file=blocks.ts&line=42/);
+  for (const text of ["`0.19.3` `gpt-5.4` `example.com` `feature/a.ts`", "branch `foo.ts`", "[`foo.ts`](https://example.com)", "```\n`foo.ts`\n```"])
+    assert.equal(rewriteFileLinks(text, ctx), text);
+});
+
+test("inline file references respect Markdown labels, workspace roots and runtime names", () => {
+  const ctx = { session: "a", cwd: "/repo/docs", workspace: "/repo" };
+  for (const text of ["[see `App.vue` and `CodeBlock.vue` here](https://example.com)",
+    "![see `App.vue` and `CodeBlock.vue` here](image.png)", "`Node.js` `Next.js` `highlight.js` `pdf.js`"])
+    assert.equal(rewriteFileLinks(text, ctx), text);
+  assert.match(rewriteFileLinks("See `FileViewer.vue`.", ctx), /file=FileViewer.vue/);
+  assert.match(rewriteFileLinks("`app.js:5`", ctx), /file=app.js&line=5/);
+  for (const [name, suffix, line] of [["blocks.ts", "42:3", "42"], ["README.md", "10", "10"], ["example.html", "2", "2"]] as const)
+    assert.ok(rewriteFileLinks(`[go](${name}:${suffix})`, ctx).includes(`file=docs%2F${name}&line=${line}`));
+});

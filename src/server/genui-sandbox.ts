@@ -94,6 +94,7 @@ input, select, textarea {
   var root = document.getElementById("lp-genui-root");
   var themeEl = document.getElementById("lp-theme");
   var mounted = false;
+  var preview = false;
   var lastHeight = -1;
   var rafId = 0;
   var lastActionAt = 0;
@@ -103,7 +104,7 @@ input, select, textarea {
   var portPost = port ? port.postMessage.bind(port) : null;
 
   function post(payload) {
-    if (!id || !portPost) return;
+    if (preview || !id || !portPost) return;
     payload.ns = ns;
     payload.id = id;
     portPost(payload);
@@ -150,7 +151,7 @@ input, select, textarea {
   }
 
   function dispatchBridge(kind, text) {
-    if (!isUserActivated()) return false;
+    if (preview || !isUserActivated()) return false;
     var now = nativeNow();
     if (now - lastActionAt < 350) return false;
     var value = typeof text === "string" ? text.trim() : String(text ?? "").trim();
@@ -170,15 +171,41 @@ input, select, textarea {
     writable: false,
   });
 
-  function mount(html, theme) {
+  function setZoom(percent) {
+    // Root zoom shrinks the CSS viewport. Compensate so responsive SVGs also magnify.
+    document.documentElement.style.zoom = percent + "%";
+    if (root !== document.body) root.style.width = percent + "%";
+  }
+
+  function mount(html, theme, options) {
     if (mounted) return;
     mounted = true;
-    applyTheme(theme);
     var parsed = new DOMParser().parseFromString(String(html || ""), "text/html");
+    preview = options.preview === true;
+    if (preview) {
+      document.title = parsed.title;
+      document.getElementById("lp-base").textContent = options.svg
+        ? "body{margin:0;background:white;color:black}main>svg{display:block;margin:auto;max-width:100%;height:auto}"
+        : "body{background:Canvas;color:CanvasText}";
+      document.body.replaceChildren();
+      root = document.body;
+      if (options.svg) {
+        root = document.createElement("main");
+        document.body.appendChild(root);
+      } else {
+        ["class", "id", "style", "dir", "lang"].forEach(function (key) {
+          if (parsed.body.hasAttribute(key)) root.setAttribute(key, parsed.body.getAttribute(key));
+          if (parsed.documentElement.hasAttribute(key)) document.documentElement.setAttribute(key, parsed.documentElement.getAttribute(key));
+        });
+      }
+    }
+    applyTheme(theme);
+    if (preview) setZoom(options.zoom);
     var scripts = [];
     Array.from(parsed.head.children).forEach(function (node) {
       var name = (node.localName || "").toLowerCase();
-      if (name === "style") {
+      if (preview && name === "style") document.head.appendChild(node.cloneNode(true));
+      else if (name === "style") {
         var s = document.createElement("style");
         s.textContent = node.textContent || "";
         document.head.appendChild(s);
@@ -211,10 +238,19 @@ input, select, textarea {
       }
       return copy;
     }
-    Array.from(parsed.body.childNodes).forEach(function (child) {
-      var next = cloneAndCollect(child);
-      if (next) root.appendChild(next);
-    });
+    if (preview) {
+      // Adopt the parsed nodes directly to avoid a second tree for large documents.
+      parsed.body.querySelectorAll("script").forEach(function (script) {
+        scripts.push(script);
+        script.remove();
+      });
+      while (parsed.body.firstChild) root.appendChild(parsed.body.firstChild);
+    } else {
+      Array.from(parsed.body.childNodes).forEach(function (child) {
+        var next = cloneAndCollect(child);
+        if (next) root.appendChild(next);
+      });
+    }
     scripts.forEach(function (oldScript) {
       var el = document.createElement("script");
       Array.from(oldScript.attributes).forEach(function (attr) {
@@ -226,8 +262,9 @@ input, select, textarea {
     Promise.resolve().then(function () {
       document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
       window.dispatchEvent(new Event("load"));
-      scheduleMeasure();
+      if (!preview) scheduleMeasure();
     });
+    if (preview) return;
     if (typeof ResizeObserver === "function") {
       new ResizeObserver(scheduleMeasure).observe(root);
     }
@@ -254,7 +291,8 @@ input, select, textarea {
     port.onmessage = function (event) {
       var data = event.data;
       if (!data || data.ns !== ns || data.id !== id) return;
-      if (data.type === "mount") mount(data.html, data.theme);
+      if (data.type === "mount") mount(data.html, data.theme, data);
+      else if (preview && data.type === "zoom") setZoom(data.zoom);
       else if (data.type === "theme") applyTheme(data.theme);
     };
     port.start();

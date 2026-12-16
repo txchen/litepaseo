@@ -132,7 +132,7 @@ const activeThread = computed(() => {
 /** Files, the terminal and the side panel, per open thread. */
 const tabOwner = computed(() => selectedThread.value ?? selectedKey.value ?? "");
 const tabs = useWorkspaceTabs(tabOwner, compact);
-const { panel, togglePanel, terminalOpen, terminalActive, showConversation, activeFile, activeJump, openFile,
+const { panel, togglePanel, terminalOpen, terminalActive, showConversation, activeFile, activeJump, openFile, resolveFile,
   fileViews, fileViewKey, saveFileView, reveal, revealDirectory, openLocalLink } = tabs;
 /** The open agent's provider subagents (from its timeline stream) and the one being read. */
 const providerSubagents = shallowRef<ProviderSubagent[]>([]);
@@ -1264,6 +1264,7 @@ onUnmounted(() => {
           :view="fileViews.get(fileViewKey(tabOwner, activeFile))"
           :view-key="fileViewKey(tabOwner, activeFile)"
           @view="saveFileView"
+          @resolve="resolveFile"
           @open="openFile"
           @reveal="revealDirectory"
         />

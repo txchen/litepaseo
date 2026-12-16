@@ -302,20 +302,83 @@ export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity
     }
   });
   const isTooLarge = (error: unknown) => /too large|maxBytes|exceeds/i.test(error instanceof Error ? error.message : String(error ?? ""));
+  app.get("/api/hosts/:host/fs/resolve", async (c) => {
+    const cwd = path.parse(c.req.query("cwd"));
+    const file = path.parse(c.req.query("path")).replaceAll("\\", "/");
+    const hostId = c.req.param("host");
+    const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(cwd);
+    const paths = windows ? win32 : posix;
+    const invalid = () => c.json({ error: "Invalid workspace path" }, 400);
+    const withoutDrive = windows ? file.replace(/^[a-z]:\//i, "") : file;
+    if (file.startsWith("//") || withoutDrive.includes(":") || file.split("/").some(part =>
+      /^\.\. *$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part)
+    )) return invalid();
+    const relative = paths.relative(cwd, paths.resolve(cwd, file));
+    if (!relative || paths.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + paths.sep)) return invalid();
+    const { driver } = hosts.get(hostId);
+    const query = relative.replaceAll("\\", "/");
+    try {
+      const { entries } = await driver.listDirectory(cwd, paths.dirname(relative));
+      if (entries.some(e => e.kind !== "directory" && e.name === paths.basename(relative)))
+        return c.json({ status: "exact", path: query });
+    } catch { /* The requested parent may itself be a suffix. */ }
+    const files = (await workspaceFiles(hostId, cwd)).map(p => p.replaceAll("\\", "/"));
+    if (files.includes(query)) return c.json({ status: "exact", path: query });
+    for (const fold of [false, true]) {
+      const suffix = fold ? query.toLowerCase() : query;
+      const candidates = files.filter(p => {
+        const name = fold ? p.toLowerCase() : p;
+        return name === suffix || name.endsWith("/" + suffix);
+      }).slice(0, 12);
+      if (candidates.length === 1) return c.json({ status: "unique", path: candidates[0] });
+      if (candidates.length) return c.json({ status: "ambiguous", candidates });
+    }
+    return c.json({ status: "missing" });
+  });
+
+  app.get("/api/hosts/:host/fs/pdf", async (c) => {
+    const cwd = path.parse(c.req.query("cwd"));
+    const file = path.parse(c.req.query("path"));
+    const limit = 16 * 1024 * 1024;
+    // Allow inline text errors under the same frame policy as the PDF. This avoids
+    // reading the entire file twice over a remote daemon just to validate its header.
+    c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'");
+    c.header("Cache-Control", "private, no-store");
+    c.header("X-Content-Type-Options", "nosniff");
+    const invalid = () => c.text("Expected a PDF file", 415);
+    const large = () => c.text("PDF exceeds 16 MB preview limit", 413);
+    if (!/\.pdf$/i.test(file)) return invalid();
+    try {
+      const result = await hosts.get(c.req.param("host")).driver.readFile(cwd, file, undefined, limit + 1);
+      if (result.size > limit || result.bytes.length > limit) return large();
+      if (Buffer.from(result.bytes.subarray(0, 5)).toString("latin1") !== "%PDF-") return invalid();
+      const name = file.split(/[\\/]/).pop()!.replace(/[^a-z0-9_. -]/gi, "_");
+      return c.body(result.bytes as Uint8Array<ArrayBuffer>, 200, {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `inline; filename="${name}"`,
+      });
+    } catch (error) {
+      return isTooLarge(error) ? large() : c.text("PDF unavailable", 404);
+    }
+  });
+
   app.get("/api/hosts/:host/fs/read", async (c) => {
     const cwd = path.parse(c.req.query("cwd"));
     const file = path.parse(c.req.query("path"));
     const { driver } = hosts.get(c.req.param("host"));
+    const preview = /\.(html?|svg)$/i.test(file);
+    const limit = preview ? 5 * MAX_TEXT_BYTES : MAX_TEXT_BYTES;
     try {
-      const result = await driver.readFile(cwd, file, undefined, MAX_TEXT_BYTES + 1);
-      const text = result.kind === "text" ? new TextDecoder().decode(result.bytes.subarray(0, MAX_TEXT_BYTES)) : undefined;
+      const result = await driver.readFile(cwd, file, undefined, limit + 1);
+      if (preview && (result.size > limit || result.bytes.length > limit)) return c.json({ error: "Preview exceeds 5 MB" }, 413);
+      const text = preview || result.kind === "text" ? new TextDecoder().decode(result.bytes.subarray(0, limit)) : undefined;
       return c.json({
         path: result.path,
         kind: result.kind,
         mime: result.mime,
         size: result.size,
         modifiedAt: result.modifiedAt,
-        ...(text !== undefined ? { text, truncated: result.size > MAX_TEXT_BYTES } : {}),
+        ...(text !== undefined ? { text, truncated: result.size > limit || result.bytes.length > limit } : {}),
       });
     } catch (error) {
       if (isTooLarge(error)) return c.json({ error: "File is too large to preview" }, 413);

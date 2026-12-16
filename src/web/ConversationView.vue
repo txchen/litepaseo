@@ -83,6 +83,7 @@ watch(() => props.context, (value) => {
   if (contextKey(value) !== contextKey(context.value)) context.value = { ...value, subagents };
 }, { immediate: true });
 provide(TIMELINE_CONTEXT, context);
+provide("litepaseo-pane-active", () => props.paneActive !== false);
 // Suggestion rows predict and offer for this conversation, even if another one opened while a
 // prediction was on its way; using one acts on the open composer, as only a visible row can.
 const suggestions = inject(SUGGESTIONS, null);

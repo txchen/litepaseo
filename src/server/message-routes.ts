@@ -68,7 +68,7 @@ export function registerMessageRoutes(app: App, { store, hosts, attachments, sen
     let lastJson = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
     const emitNow = (force = false) => {
-      const summary = hosts.hostQueue.summary(sendQueue.summary());
+      const summary = hosts.directoryQueues(sendQueue.summary());
       const json = JSON.stringify(summary);
       if (!force && json === lastJson) return;
       lastJson = json;
@@ -179,7 +179,7 @@ export function registerMessageRoutes(app: App, { store, hosts, attachments, sen
     if (!nativeOnly(c)) return queueOp(c, () => sendQueue.interrupt(...target(c), c.req.param("id")));
     const [host, agent] = target(c);
     const client = hosts.get(host);
-    const canSteer = messageDeliveryModes(client.directory.facts(agent)?.provider ?? "").includes("steer");
+    const canSteer = messageDeliveryModes(hosts.agentFacts(host, agent)?.provider ?? "").includes("steer");
     if (behavior === "steer" && !canSteer) return c.json({ error: "Steer is unavailable for this provider. Choose Send now with interrupt." }, 409);
     const activeTurnBehavior = behavior ?? (canSteer ? "steer" : "interrupt");
     try {
@@ -207,17 +207,17 @@ export function registerMessageRoutes(app: App, { store, hosts, attachments, sen
       .parse(await c.req.json());
     const [host, agent] = target(c);
     if (input.behavior === "steer") {
-      const provider = hosts.get(host).directory.facts(agent)?.provider;
+      const provider = hosts.agentFacts(host, agent)?.provider;
       if (!provider || !messageDeliveryModes(provider).includes("steer"))
         return c.json({ error: "Steer is unavailable for this provider. Your message was not sent. Choose Queue or Interrupt.", delivery: "not-sent" }, 409);
-      const summary = hosts.agents.get(`${host}:${agent}`);
+      const summary = hosts.findAgent(`${host}:${agent}`);
       const active = summary && summary.status !== "initializing" &&
         (summary.turnActive === true || (summary.turnActive === undefined && summary.status === "running"));
       if (!active)
         return c.json({ error: "There is no active turn to steer. Your message was not sent. Wait for the agent or send a new message.", delivery: "not-sent" }, 409);
     }
     if (input.behavior === "send") {
-      const summary = hosts.agents.get(`${host}:${agent}`);
+      const summary = hosts.findAgent(`${host}:${agent}`);
       const idle = summary && (summary.turnActive === false ||
         (summary.turnActive === undefined && summary.status !== "running" && summary.status !== "initializing"));
       if (!idle)

@@ -1,3 +1,4 @@
+import type { BotManager } from "./bot-manager.ts";
 import { z } from "zod";
 import { serializeRelayConnectionUri } from "@getpaseo/protocol/daemon-endpoints";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
@@ -39,7 +40,7 @@ type DirectoryStream = {
   send: (message: DirectoryMessage) => void;
 };
 
-export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, streamValidity, encodingOf }: RouteContext) {
+export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, streamValidity, encodingOf }: RouteContext, bot: BotManager) {
   const streams = new Set<DirectoryStream>();
   let agentFlush: ReturnType<typeof setTimeout> | undefined;
   let hostFlush: ReturnType<typeof setTimeout> | undefined;
@@ -72,6 +73,12 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
   const broadcast = (message: DirectoryMessage) => {
     for (const stream of streams) stream.send(message);
   };
+  let summaryJson = JSON.stringify(bot.summary());
+  const stopBot = bot.onChange(() => {
+    const summary = bot.summary(), json = JSON.stringify(summary);
+    if (json !== summaryJson) broadcast(summary);
+    summaryJson = json;
+  });
   const deliverEmptyProjects = (stream: DirectoryStream) => {
     const { emptyProjects } = hosts;
     const changes = emptyProjects.changesSince(stream.lastEmptyProjects);
@@ -102,7 +109,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
     stream.last = agents.seq;
   };
   const deliverQueue = (forceBroadcast = false) => {
-    const summary = hosts.hostQueue.summary(sendQueue.summary());
+    const summary = hosts.directoryQueues(sendQueue.summary());
     const json = JSON.stringify(summary);
     let bumped = false;
     for (const stream of streams) {
@@ -152,7 +159,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
     const psince = Number(c.req.query("psince"));
     const presumable = c.req.query("pgeneration") === hosts.emptyProjects.generation && Number.isInteger(psince);
     return eventStream(c.req.raw.signal, (send) => {
-      const initialQueue = hosts.hostQueue.summary(sendQueue.summary());
+      const initialQueue = hosts.directoryQueues(sendQueue.summary());
       const initialQueueJson = JSON.stringify(initialQueue);
       const stream: DirectoryStream = {
         last: resumable ? since : -1,
@@ -163,6 +170,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
       };
       const wantsQueue = c.req.query("queues") === "1";
       send(hostsMessage());
+      send(bot.summary());
       send({ type: "project-pins", pins: projectPins(store) });
       deliverAgents(stream);
       if (wantsQueue || Object.keys(initialQueue).length) {
@@ -247,6 +255,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
     const id = c.req.param("host");
     if (changingPassword.has(id)) return c.json({ error: "Password update in progress." }, 409);
     await hosts.remove(id);
+    await bot.removed(id);
     // What belongs to the host goes with it: a host added again gets a new ID.
     const unpinned = store.transaction(() => {
       store.removeHost(id);
@@ -270,6 +279,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
       clearTimeout(hostFlush);
       clearTimeout(queueFlush);
       agentFlush = hostFlush = queueFlush = undefined;
+      stopBot();
       stopQueue();
       stopHostQueue();
       stopAgents();

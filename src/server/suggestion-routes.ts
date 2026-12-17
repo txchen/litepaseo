@@ -126,7 +126,7 @@ export function registerSuggestionRoutes(app: App, { store, fetch, hosts, pi }: 
     try {
       const title = await generateTitle(config, messages, fetch, signal, piRunner);
       if (signal.aborted) return new Response(null, { status: 499 });
-      const previousTitle = hosts.agents.get(`${host}:${agent}`)?.title ?? "";
+      const previousTitle = hosts.findAgent(`${host}:${agent}`)?.title ?? "";
       await driver.updateAgent(agent, { name: title });
       return c.json({ title, previousTitle });
     } catch (error) {

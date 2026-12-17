@@ -26,6 +26,8 @@ import { ViewingPresence } from "./viewing-presence.ts";
 import { HttpError, type Env, type RouteContext } from "./route-context.ts";
 import { apiAuth, registerAuthRoutes } from "./auth-routes.ts";
 import { instanceName, registerDirectoryRoutes } from "./directory-routes.ts";
+import { BotManager } from "./bot-manager.ts";
+import { registerBotRoutes } from "./bot-routes.ts";
 import { registerAgentRoutes } from "./agent-routes.ts";
 import { registerTimelineRoutes } from "./timeline-routes.ts";
 import { registerMessageRoutes } from "./message-routes.ts";
@@ -78,6 +80,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   const auth = new Auth(store, token);
   const dictationStreams = new DictationStreams(options.fetch, (metrics) => console.info(JSON.stringify({ event: "dictation_complete", ...metrics })));
   const attachments = new Attachments();
+  const botManager = new BotManager(store, hosts);
   const sendQueue = new ServerSendQueue(store, hosts);
   const presence = new ViewingPresence((id) => (store.sessionById(id)?.expires ?? 0) > Date.now());
   const notifier = new Notifier({
@@ -87,6 +90,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
     deviceActive: () => presence.anyActive(),
     viewedSince: (key, at) => presence.viewedSince(key, at),
     replyPreview: (agent, previous) => notificationPreview(hosts.get(agent.hostId).driver, agent.id, previous.turnStartedAt, agent.attention ? undefined : agent.activityAt),
+    isBot: key => !!hosts.botAgents.get(key),
     hostLabel: (id) => hosts.label(id) || store.hosts().find((h) => h.id === id)?.label || "",
   });
   const stopNotifying = hosts.onTransition((previous, next) => notifier.transition(previous, next));
@@ -150,7 +154,8 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
 
   app.get("/api/health", (c) => c.json({ ok: true, version: VERSION, waiting: notifier.waitingCount }));
   registerAuthRoutes(app, ctx, { notifier, presence, localOrigin: options.localOrigin, instanceName: () => instanceName(store) });
-  const directory = registerDirectoryRoutes(app, ctx);
+  const directory = registerDirectoryRoutes(app, ctx, botManager);
+  registerBotRoutes(app, ctx, botManager);
   registerAgentRoutes(app, ctx);
   registerTimelineRoutes(app, ctx);
   registerMessageRoutes(app, ctx);
@@ -200,6 +205,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
     openStreams: directory.openStreams,
     dispose: () => {
       directory.dispose();
+      botManager.dispose();
       stopHostSettings();
       stopNotifying();
       usage.dispose();

@@ -2,6 +2,7 @@ import type { Context, Hono } from "hono";
 import { z } from "zod";
 import type { Auth } from "./auth.ts";
 import type { Attachments } from "./attachments.ts";
+import type { BotEntry } from "./host-directory.ts";
 import type { Hosts } from "./hosts.ts";
 import type { PiRunner } from "./pi-cli.ts";
 import type { ServerSendQueue } from "./send-queue.ts";
@@ -28,6 +29,11 @@ export interface RouteContext {
   streamValidity: (c: Ctx) => () => boolean;
   /** How a live stream to this request is compressed. */
   encodingOf: (c: Ctx) => StreamEncoding;
+}
+
+export function isBotTarget({ hosts, store }: RouteContext, hostId: string, entry: BotEntry) {
+  const id = entry.workspaceId;
+  return hosts.isBotEntry(hostId, entry) || !!(id && (hosts.botWorkspaces.get(`${hostId}:${id}`) || store.botThread(id)?.hostId === hostId));
 }
 
 /** A path on a host (a cwd, a workspace file, a repository root): bounded, without NUL bytes. */

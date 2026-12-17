@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { BoardCard as Card, CardComment } from "../shared/wire.ts";
+import type { BoardCard as Card, CardComment, BotConfig, BotThread } from "../shared/wire.ts";
 export type { Card, CardComment };
 export interface Host {
   id: string;
@@ -40,6 +40,22 @@ const toSession = (r: Record<string, unknown>): LoginSession => ({
   lastSeen: Number(r.last_seen),
   expires: Number(r.expires),
 });
+export interface BotAgentToken {
+  agentId: string;
+  workspaceId: string;
+  hostId: string;
+  authMode: "cookie" | "paseo_id_only";
+  cookieSecret: string | null;
+  createdAt: number;
+  revokedAt: number | null;
+}
+const toBotThread = (row: Record<string, unknown>): BotThread => ({
+  workspaceId: String(row.workspace_id), hostId: String(row.host_id), title: String(row.title), pinned: !!row.pinned,
+  createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
+  archivedAt: row.archived_at === null ? null : Number(row.archived_at),
+  deletedAt: row.deleted_at === null ? null : Number(row.deleted_at),
+});
+
 export class Store {
   db: DatabaseSync;
   constructor(directory: string) {
@@ -161,6 +177,60 @@ export class Store {
     if (sessionId)
       return this.db.prepare("DELETE FROM push_subscriptions WHERE endpoint=? AND session_id=?").run(endpoint, sessionId).changes > 0;
     return this.db.prepare("DELETE FROM push_subscriptions WHERE endpoint=?").run(endpoint).changes > 0;
+  }
+  botConfig(): BotConfig | null {
+    return JSON.parse(this.setting("bot_config") ?? "null");
+  }
+  setBotConfig(config: BotConfig) {
+    this.setSetting("bot_config", JSON.stringify(config));
+  }
+  botThread(workspaceId: string) {
+    const row = this.db.prepare("SELECT * FROM bot_threads WHERE workspace_id=?").get(workspaceId);
+    return row ? toBotThread(row) : null;
+  }
+  botThreads(hostId: string) {
+    return this.db.prepare("SELECT * FROM bot_threads WHERE host_id=?").all(hostId).map(toBotThread);
+  }
+  archivedBotThreads(hostId: string, limit: number, offset: number) {
+    const rows = this.db.prepare(`SELECT * FROM bot_threads WHERE host_id=? AND archived_at IS NOT NULL AND deleted_at IS NULL
+      ORDER BY archived_at DESC,workspace_id LIMIT ? OFFSET ?`).all(hostId, limit + 1, offset);
+    return { items: rows.slice(0, limit).map(toBotThread), nextOffset: rows.length > limit ? offset + limit : null };
+  }
+  saveBotThread(t: BotThread) {
+    this.db.prepare(`INSERT INTO bot_threads(workspace_id,host_id,title,pinned,created_at,updated_at,archived_at,deleted_at)
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET title=excluded.title,pinned=excluded.pinned,
+      updated_at=excluded.updated_at,archived_at=excluded.archived_at,deleted_at=excluded.deleted_at`)
+      .run(t.workspaceId, t.hostId, t.title, Number(t.pinned), t.createdAt, t.updatedAt, t.archivedAt, t.deletedAt);
+  }
+  botAgentToken(agentId: string): BotAgentToken | null {
+    const row = this.db.prepare(`SELECT agent_id AS agentId,workspace_id AS workspaceId,host_id AS hostId,auth_mode AS authMode,
+      cookie_secret AS cookieSecret,created_at AS createdAt,revoked_at AS revokedAt FROM bot_agent_tokens WHERE agent_id=?`).get(agentId);
+    return row ? row as unknown as BotAgentToken : null;
+  }
+  enrollBotAgent(hostId: string, workspaceId: string, agentId: string, cookie: string) {
+    this.db.prepare("INSERT INTO bot_agent_tokens VALUES(?,?,?,'cookie',?,?,NULL)").run(agentId, workspaceId, hostId, cookie, Date.now());
+  }
+  revokeBotAgent(hostId: string, agentId: string) {
+    this.db.prepare("UPDATE bot_agent_tokens SET revoked_at=? WHERE host_id=? AND agent_id=? AND revoked_at IS NULL")
+      .run(Date.now(), hostId, agentId);
+  }
+  botArchiveTime(hostId: string, workspaceId: string) {
+    // An archive must not share its restore marker with a tab closed in the same millisecond.
+    const row = this.db.prepare("SELECT MAX(revoked_at) AS latest FROM bot_agent_tokens WHERE host_id=? AND workspace_id=?").get(hostId, workspaceId);
+    return Math.max(Date.now(), Number(row?.latest ?? 0) + 1);
+  }
+  revokeBotAgents(hostId: string, workspaceId?: string, revokedAt = Date.now()) {
+    if (workspaceId === undefined) {
+      this.db.prepare("UPDATE bot_agent_tokens SET revoked_at=COALESCE(revoked_at,?), cookie_secret=NULL WHERE host_id=?")
+        .run(revokedAt, hostId);
+      return;
+    }
+    this.db.prepare("UPDATE bot_agent_tokens SET revoked_at=? WHERE host_id=? AND workspace_id=? AND revoked_at IS NULL")
+      .run(revokedAt, hostId, workspaceId);
+  }
+  restoreBotAgents(hostId: string, workspaceId: string, archivedAt: number) {
+    this.db.prepare("UPDATE bot_agent_tokens SET revoked_at=NULL WHERE host_id=? AND workspace_id=? AND revoked_at=? AND auth_mode='cookie' AND cookie_secret IS NOT NULL")
+      .run(hostId, workspaceId, archivedAt);
   }
   hosts(): Host[] {
     return this.db.prepare("SELECT * FROM hosts").all() as unknown as Host[];

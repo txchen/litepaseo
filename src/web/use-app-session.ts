@@ -4,9 +4,10 @@ import { registerServiceWorker } from "./pwa.ts";
 import { parseFileLink, type FileLink } from "./timeline-display.ts";
 import { useApi } from "./use-api.ts";
 
-export function useAppSession({ onEnter, onSignedOut, openSession }: {
+export function useAppSession({ onEnter, onSignedOut, openSession, openBot }: {
   onEnter: () => void;
   onSignedOut: (reason: "user" | "ended") => void;
+  openBot: (workspaceId: string) => void;
   openSession: (key: string, link?: Exclude<FileLink, { kind: "copy" }> | null) => void;
 }) {
   const instanceName = ref("");
@@ -55,6 +56,7 @@ export function useAppSession({ onEnter, onSignedOut, openSession }: {
       await enter();
     });
   }
+  let pendingBot: string | null = null;
   let pendingNotificationSession: string | null = null;
   async function enter() {
     authenticated.value = true;
@@ -70,16 +72,29 @@ export function useAppSession({ onEnter, onSignedOut, openSession }: {
     void registerServiceWorker();
     // A notification tap opens /?session=<key>; select it once and clean the address.
     // A file link opened in a new tab adds &file= (or &dir=): open it once the session is shown.
-    const wanted = new URLSearchParams(location.search).get("session") || pendingNotificationSession;
+    const search = new URLSearchParams(location.search);
+    const bot = pendingBot || search.get("bot");
+    const wanted = pendingNotificationSession || search.get("session");
+    pendingBot = null;
     pendingNotificationSession = null;
-    if (wanted) {
+    if (bot) {
+      if (location.search) history.replaceState(history.state, "", "/");
+      openBot(bot);
+    } else if (wanted) {
       const linked = parseFileLink("/" + location.search);
       if (location.search) history.replaceState(history.state, "", "/");
       openSession(wanted, linked && linked.kind !== "copy" ? linked : null);
     }
   }
   function onServiceWorkerMessage(event: MessageEvent) {
+    if (event.data?.type === "open-bot" && event.data.workspaceId) {
+      pendingNotificationSession = null;
+      if (authenticated.value) openBot(event.data.workspaceId);
+      else pendingBot = event.data.workspaceId;
+      return;
+    }
     if (event.data?.type !== "open-session") return;
+    pendingBot = null;
     const key = String(event.data.key || "");
     if (!key) return;
     if (authenticated.value) openSession(key);

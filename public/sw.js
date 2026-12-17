@@ -40,6 +40,7 @@ self.addEventListener("notificationclick", (event) => {
   }
   // Only ever open this console: a notification must not be able to send the reader elsewhere.
   if (url.origin !== self.location.origin) url = new URL("/", self.location.origin);
+  const bot = url.searchParams.get("bot");
   const key = url.searchParams.get("session");
   event.waitUntil(
     (async () => {
@@ -47,7 +48,8 @@ self.addEventListener("notificationclick", (event) => {
       for (const client of windows) {
         if (new URL(client.url).origin !== url.origin) continue;
         await client.focus();
-        if (key) client.postMessage({ type: "open-session", key });
+        if (bot) client.postMessage({ type: "open-bot", workspaceId: bot });
+        else if (key) client.postMessage({ type: "open-session", key });
         return;
       }
       await self.clients.openWindow(url.href);

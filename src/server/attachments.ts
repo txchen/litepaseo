@@ -72,7 +72,7 @@ export class Attachments {
     // The live directory already carries provider and capabilities: no daemon round trip.
     // Only an agent outside the active directory (e.g. just archived) is fetched.
     let facts: { provider?: string; capabilities?: { supportsImages?: boolean; supportsToolInvocations?: boolean } | null } | undefined =
-      client.directory.facts(agent);
+      hosts.agentFacts(host, agent);
     if (!facts) {
       const ref = client.api.agents.ref(agent);
       await ref.refresh();

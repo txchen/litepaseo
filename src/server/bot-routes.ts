@@ -1,0 +1,108 @@
+import { z } from "zod";
+import type { BotMessage } from "../shared/wire.ts";
+import type { BotManager } from "./bot-manager.ts";
+import { hostPath, HttpError, type App, type RouteContext } from "./route-context.ts";
+import { eventStream } from "./sse.ts";
+import type { VersionedCollection } from "./versioned-collection.ts";
+
+const name = z.string().trim().min(1).max(200);
+const launch = z.object({
+  provider: name, model: z.string().trim().min(1).max(300), modeId: name.optional(), thinkingOptionId: name.optional(),
+  providerOptions: z.record(z.string(), z.unknown()).optional(), enableGenUi: z.boolean().optional(),
+});
+const create = z.object({ title: name.default("New thread"), initialPrompt: z.string().max(100_000).optional() });
+
+function optionalJson(text: string): unknown {
+  try { return JSON.parse(text || "{}"); }
+  catch (error) {
+    if (error instanceof SyntaxError) throw new HttpError(400, "Invalid JSON");
+    throw error;
+  }
+}
+
+function cursor<T>(collection: VersionedCollection<T>, generation?: string, since?: string) {
+  let last = generation === collection.generation && Number.isInteger(Number(since)) ? Number(since) : -1;
+  return () => {
+    const changes = collection.changesSince(last);
+    last = collection.seq;
+    if (changes?.length === 0) return null;
+    return { generation: collection.generation, seq: last, ...(changes ? { changes } : { snapshot: collection.snapshot() }) };
+  };
+}
+
+export function registerBotRoutes(app: App, { store, hosts, streamValidity, encodingOf }: RouteContext, bot: BotManager) {
+  app.get("/api/bot", c => c.json(bot.state()));
+  app.post("/api/bot/enable", async c => {
+    const input = launch.extend({ hostId: name, botCwd: hostPath.default("~/.litepaseo-bot"), existing: z.boolean().default(false) }).strict().parse(await c.req.json());
+    const thread = await bot.exclusive("config", () => bot.enable(input));
+    return c.json({ ...bot.state(), thread });
+  });
+  app.post("/api/bot/disable", async c => {
+    await bot.exclusive("config", () => bot.disable());
+    return c.json(bot.state());
+  });
+  app.patch("/api/bot/config", async c => {
+    const optionalId = name.nullable().transform(value => value ?? undefined).optional();
+    const input = launch.partial().extend({ modeId: optionalId, thinkingOptionId: optionalId }).strict().parse(await c.req.json());
+    await bot.exclusive("config", async () => bot.patch(input));
+    return c.json(bot.state());
+  });
+  app.post("/api/bot/repair", async c => {
+    await bot.exclusive("config", () => bot.repair());
+    return c.json(bot.state());
+  });
+  app.post("/api/bot/sync-projects", async c => {
+    await bot.sync();
+    return c.json({ ok: true });
+  });
+  app.post("/api/bot/threads", async c => {
+    const { title, initialPrompt } = create.parse(optionalJson(await c.req.text()));
+    return c.json(await bot.newThread(title, initialPrompt), 201);
+  });
+  app.get("/api/bot/threads/archived", c => {
+    const { limit, offset } = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().nonnegative().default(0) }).parse(c.req.query());
+    return c.json(store.archivedBotThreads(bot.enabled().hostId, limit, offset));
+  });
+  app.post("/api/bot/threads/:ws/agents", async c => {
+    const ws = c.req.param("ws");
+    const { initialPrompt } = create.parse(optionalJson(await c.req.text()));
+    return c.json(await bot.exclusive(ws, () => bot.addAgent(ws, initialPrompt)), 201);
+  });
+  const update = (ws: string, change: Parameters<BotManager["update"]>[1]) => bot.exclusive(ws, () => bot.update(ws, change));
+  app.post("/api/bot/threads/:ws/title", async c => c.json(await update(c.req.param("ws"), z.object({ title: name }).parse(await c.req.json()))));
+  app.post("/api/bot/threads/:ws/pin", async c => c.json(await update(c.req.param("ws"), z.object({ pinned: z.boolean() }).parse(await c.req.json()))));
+  app.post("/api/bot/threads/:ws/archive", async c => c.json(await update(c.req.param("ws"), "archive")));
+  app.post("/api/bot/threads/:ws/restore", async c => c.json(await update(c.req.param("ws"), "restore")));
+  app.delete("/api/bot/threads/:ws", async c => c.json(await update(c.req.param("ws"), "delete")));
+  app.get("/api/bot/files", async c => c.json(await bot.repo().list(hostPath.parse(c.req.query("path") ?? "."), c.req.query("includeLocal") === "1")));
+  app.get("/api/bot/file", async c => c.json(await bot.repo().read(hostPath.parse(c.req.query("path")), c.req.query("includeLocal") === "1")));
+  app.put("/api/bot/file", async c => {
+    const input = z.object({ path: hostPath, content: z.string(), expectedModifiedAt: name, expectedRevision: name.optional() }).parse(await c.req.json());
+    return c.json(await bot.repo().write(input.path, input.content, { modifiedAt: input.expectedModifiedAt, revision: input.expectedRevision }));
+  });
+  app.post("/api/bot/files", async c => {
+    const { path, kind } = z.object({ path: hostPath, kind: z.enum(["file", "directory"]) }).parse(await c.req.json());
+    await bot.repo().create(path, kind);
+    return c.json({ ok: true }, 201);
+  });
+  app.get("/api/bot/git/commits", async c => c.json(await bot.repo().commits()));
+  app.get("/api/bot/git/diff", async c => c.json(await bot.repo().diff(z.string().regex(/^[a-f\d]{4,80}$/i).parse(c.req.query("sha")), hostPath.parse(c.req.query("path")))));
+  app.get("/api/bot/stream", c => eventStream(c.req.raw.signal, send => {
+    const threads = cursor(bot.threads, c.req.query("tgeneration"), c.req.query("tsince"));
+    const agents = cursor(hosts.botAgents, c.req.query("generation"), c.req.query("since"));
+    let stateJson = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      timer = undefined;
+      const state = bot.state(), json = JSON.stringify(state);
+      if (json !== stateJson) send({ type: "state", state } satisfies BotMessage);
+      stateJson = json;
+      const t = threads(), a = agents();
+      if (t) send({ type: "threads", ...t } satisfies BotMessage);
+      if (a) send({ type: "agents", ...a } satisfies BotMessage);
+    };
+    const stop = bot.onChange(() => { timer ??= setTimeout(flush, 50); });
+    flush();
+    return () => { clearTimeout(timer); stop(); };
+  }, streamValidity(c), encodingOf(c)));
+}

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { UnknownHostError } from "./hosts.ts";
 import { IconCache } from "./media.ts";
 import { importProjectIcon, MAX_ICON_BYTES } from "./project-icon-import.ts";
-import { customIcons, errorMessage, hostPath, type App, type Ctx, type RouteContext } from "./route-context.ts";
+import { customIcons, errorMessage, hostPath, HttpError, isBotTarget, type App, type Ctx, type RouteContext } from "./route-context.ts";
 import type { ArchivedWorkspaceSummary, ProjectConfigState } from "../shared/wire.ts";
 
 const configErrors: Record<string, [string, 404 | 409 | 422 | 502]> = {
@@ -20,7 +20,8 @@ const configState = (
   ...(payload.hasUncommittedWorktreeSetupChanges ? { uncommittedSetup: true } : {}),
 });
 
-export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) {
+export function registerProjectRoutes(app: App, ctx: RouteContext) {
+  const { hosts, fetch } = ctx;
   const projectIcons = new IconCache();
   /**
    * A project's icon, cached briefly per host. With `project`, the daemon's effective icon (a
@@ -53,7 +54,9 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
 
   /** Removes the project from the daemon; its threads are archived (history stays on the host). */
   app.delete("/api/hosts/:host/projects/:project", async (c) => {
-    const result = await hosts.get(c.req.param("host")).driver.removeProject(c.req.param("project"));
+    const { host, project } = c.req.param();
+    if (hosts.isBotEntry(host, { projectId: project })) throw new HttpError(409, "Cannot remove the Bot project.");
+    const result = await hosts.get(host).driver.removeProject(project);
     return c.json({ ok: true, removedWorkspaceIds: result.removedWorkspaceIds });
   });
   /**
@@ -138,7 +141,11 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     return c.json(configState(payload));
   });
 
-  const workspace = (c: Ctx) => ({ driver: hosts.get(c.req.param("host")!).driver, id: c.req.param("workspace")! });
+  const workspace = (c: Ctx) => {
+    const host = c.req.param("host")!, id = c.req.param("workspace")!;
+    if (isBotTarget(ctx, host, { workspaceId: id })) throw new HttpError(409, "Manage Bot threads from Bot.");
+    return { driver: hosts.get(host).driver, id };
+  };
   /** Rename; null resets to the name derived from the branch or directory. */
   app.post("/api/hosts/:host/workspaces/:workspace/title", async (c) => {
     const { title } = z.object({ title: z.string().trim().max(200).nullable() }).parse(await c.req.json());
@@ -252,7 +259,7 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     try {
       if (driver.getLastServerInfoMessage?.()?.features?.workspaceArchiveList) {
         const { workspaces } = await driver.listArchivedWorkspaces({ limit: 100, query: q?.trim() || undefined });
-        return c.json(workspaces.map(ws => ({
+        return c.json(workspaces.filter(ws => !hosts.isBotEntry(hostId, ws)).map(ws => ({
           hostId, id: ws.workspaceId, workspaceId: ws.workspaceId,
           name: ws.name, project: ws.projectName, branch: ws.branch,
           archivedAt: ws.archivedAt, provider: ws.agents[0]?.provider ?? "",
@@ -272,7 +279,7 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
         const entries = res.entries ?? [];
         for (const entry of entries) {
           const agent = entry.agent;
-          if (!agent?.archivedAt) continue;
+          if (!agent?.archivedAt || hosts.isBotEntry(hostId, agent) || (entry.project && hosts.isBotEntry(hostId, entry.project))) continue;
           const dedupeKey = agent.workspaceId || agent.id;
           if (seen.has(dedupeKey)) continue;
           seen.add(dedupeKey);
@@ -317,7 +324,9 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
         sort: [{ key: "archived_at", direction: "desc" }],
         page: { limit: 100, ...(cursor ? { cursor } : {}) },
       });
-      const items = res.entries.flatMap(({ agent, project }) => agent.archivedAt && agent.workspaceId && (!workspaceId || agent.workspaceId === workspaceId) ? [{
+      const items = res.entries.flatMap(({ agent, project }) =>
+        agent.archivedAt && agent.workspaceId && (!workspaceId || agent.workspaceId === workspaceId) &&
+        !hosts.isBotEntry(hostId, agent) && !(project && hosts.isBotEntry(hostId, project)) ? [{
         hostId, workspaceId: agent.workspaceId, id: agent.id, name: agent.title || agent.provider,
         provider: agent.provider, project: project?.projectName || agent.provider, branch: null, archivedAt: agent.archivedAt,
         resumable: !!agent.persistence?.sessionId,
@@ -332,15 +341,15 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
   });
 
   app.post("/api/hosts/:host/workspaces/:workspace/archived-agents/:agent/restore", async (c) => {
-    const { host, workspace, agent: id } = c.req.param();
-    const { driver } = hosts.get(host);
+    const { host, agent: id } = c.req.param();
+    const { driver, id: ws } = workspace(c);
     if (!driver.getLastServerInfoMessage?.()?.features?.archivedAgentsFilter)
       return c.json({ error: "This host does not support archived agent search." }, 409);
     try {
       // Never accept a provider persistence handle from the browser.
       const record = await driver.fetchAgent(id);
       const agent = record?.agent;
-      if (!agent?.archivedAt || agent.workspaceId !== workspace || !agent.persistence?.sessionId)
+      if (!agent?.archivedAt || agent.workspaceId !== ws || !agent.persistence?.sessionId)
         return c.json({ error: "Archived session unavailable or not resumable." }, 409);
       const resumed = await driver.resumeAgent(agent.persistence);
       return c.json({ key: `${host}:${resumed.id}` });
@@ -354,7 +363,7 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     if (typeof driver.listProjectSuggestions !== "function") return c.json({ suggestions: [] });
     try {
       const res = await driver.listProjectSuggestions();
-      return c.json({ suggestions: res.suggestions ?? [] });
+      return c.json({ suggestions: (res.suggestions ?? []).filter(p => !hosts.isBotEntry(c.req.param("host"), p)) });
     } catch (error) {
       return c.json({ error: errorMessage(error, "Could not load project suggestions.") }, 502);
     }

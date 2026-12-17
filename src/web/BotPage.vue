@@ -1,0 +1,278 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, provide, ref, shallowRef, watch } from "vue";
+import type { AgentBackgroundWorkItem, AgentSummary, BotLaunch, BotMessage, BotState, BotThread, Change, HostState, RewindMode } from "../shared/wire.ts";
+import BotKnowledgePanel from "./BotKnowledgePanel.vue";
+import BotOnboarding from "./BotOnboarding.vue";
+import BotThreadList from "./BotThreadList.vue";
+import ChatHeader from "./ChatHeader.vue";
+import ComposerDock from "./ComposerDock.vue";
+import ConversationView from "./ConversationView.vue";
+import Icon from "./Icon.vue";
+import { confirmAction } from "./confirm.ts";
+import { openStream } from "./event-stream.ts";
+import { loadMarkstream } from "./markstream-loader.ts";
+import { TIMELINE_CONTEXT, parseFileLink, type TimelineContext } from "./timeline-display.ts";
+import { agentPath, type Api } from "./use-api.ts";
+import type { Composer } from "./use-composer.ts";
+import { useWorkspaceTabs } from "./use-workspace-tabs.ts";
+
+const props = defineProps<{
+  api: Api; busy: boolean; action: (fn: () => Promise<void>) => Promise<void>;
+  hosts: HostState[]; composer: Composer; suggestionsReady: boolean; visible: boolean; isCompact: boolean;
+  onAddToChat: (key: string, text: string) => void; onSendToChat: (key: string, text: string) => void;
+}>();
+const emit = defineEmits<{
+  view: [agent: AgentSummary | null]; ready: [key: string | null]; back: []; error: [message: string]; unauthorized: [];
+  timelineClick: [event: MouseEvent]; renameAgent: [a: AgentSummary]; closeAgent: [a: AgentSummary]; agentMenu: [a: AgentSummary, event: MouseEvent];
+}>();
+const link = defineModel<string | null>("link", { required: true });
+const state = shallowRef<BotState>();
+const config = computed(() => state.value?.config);
+const host = computed(() => props.hosts.find(h => h.id === config.value?.hostId));
+const settings = ref(false), live = ref(false);
+const threadId = ref<string | null>(null), agentKey = ref<string | null>(null);
+const dock = ref<InstanceType<typeof ComposerDock> | null>(null);
+const conversation = ref<InstanceType<typeof ConversationView> | null>(null);
+const knowledge = ref<InstanceType<typeof BotKnowledgePanel> | null>(null);
+const tabs = useWorkspaceTabs(computed(() => threadId.value ?? ""), matchMedia("(max-width: 760px)"));
+const footerModel = shallowRef<{ key: string; modelId?: string | null; label: string } | null>(null);
+const backgroundWork = shallowRef<AgentBackgroundWorkItem[]>([]);
+
+function collection<T>(key: (item: T) => string) {
+  const map = new Map<string, T>();
+  const list = shallowRef<T[]>([]);
+  let generation = "", seq = -1;
+  return {
+    list,
+    cursor: (prefix = "") => `${prefix}generation=${encodeURIComponent(generation)}&${prefix}since=${seq}`,
+    apply(data: { generation: string; seq: number; snapshot?: T[]; changes?: Change<T>[] }) {
+      if (data.snapshot) {
+        map.clear();
+        for (const item of data.snapshot) map.set(key(item), item);
+      }
+      for (const change of data.changes ?? []) {
+        if (change.value) map.set(change.key, change.value);
+        else map.delete(change.key);
+      }
+      generation = data.generation;
+      seq = data.seq;
+      list.value = [...map.values()];
+    },
+  };
+}
+const threads = collection<BotThread>(t => t.workspaceId);
+const agents = collection<AgentSummary>(a => a.key);
+const stream = openStream({
+  url: () => `/api/bot/stream?${threads.cursor("t")}&${agents.cursor()}`,
+  onState(status) {
+    live.value = status === "live";
+    if (status === "unauthorized") emit("unauthorized");
+  },
+  onMessage(raw) {
+    const data = raw as BotMessage;
+    if (data.type === "state") state.value = data.state;
+    else if (data.type === "threads") threads.apply(data);
+    else agents.apply(data);
+  },
+});
+const thread = computed(() => threads.list.value.find(t => t.workspaceId === threadId.value));
+const members = computed(() => agents.list.value.filter(a => a.workspaceId === thread.value?.workspaceId).sort((a,b) => b.activityAt - a.activityAt));
+const active = computed(() => members.value.find(a => a.key === agentKey.value) ?? members.value[0] ?? null);
+defineExpose({ dock, conversation, agentCount: computed(() => members.value.length) });
+const panel = ref(!props.isCompact && innerWidth >= 1180);
+const openedKnowledge = ref(panel.value);
+watch(panel, value => { if (value) openedKnowledge.value = true; });
+const chat = ref(false);
+const showing = computed(() => props.visible && config.value?.enabled && !settings.value && (!props.isCompact || (chat.value && !panel.value)));
+const viewed = computed(() => showing.value ? active.value : null);
+watch(viewed, value => emit("view", value), { immediate: true });
+const readyKey = ref<string | null>(null);
+watch([showing, readyKey], ([visible, key]) => emit("ready", visible ? key : null));
+watch(settings, open => { if (open) readyKey.value = null; });
+watch(() => active.value?.key, key => {
+  if (key && !agentKey.value) agentKey.value = key;
+  backgroundWork.value = [];
+  footerModel.value = null;
+  readyKey.value = null;
+});
+function push(pane: "chat" | "knowledge" | "settings") {
+  if (props.isCompact) history.pushState({ litepaseoDetail: true, botPane: pane }, "");
+}
+function pop() {
+  if (!props.isCompact) return;
+  const pane = history.state?.botPane;
+  panel.value = pane === "knowledge";
+  settings.value = pane === "settings";
+  chat.value = pane === "chat";
+}
+window.addEventListener("popstate", pop);
+watch(() => props.isCompact, compact => {
+  panel.value = !compact && innerWidth >= 1180;
+  chat.value = !compact;
+});
+function select(id: string) {
+  settings.value = false;
+  if (id !== threadId.value) agentKey.value = null;
+  threadId.value = id;
+  if (!chat.value) push("chat");
+  chat.value = true;
+  if (props.isCompact) panel.value = false;
+  void loadMarkstream();
+}
+function back() {
+  if (props.isCompact && history.state?.botPane) history.back();
+  else if (settings.value) settings.value = false;
+  else emit("back");
+}
+watch([link, threads.list], ([id, list]) => {
+  if (id && list.some(t => t.workspaceId === id)) {
+    select(id);
+    link.value = null;
+  } else if (!props.isCompact && !thread.value && list.length) select(list[0].workspaceId);
+}, { immediate: true });
+function toggleKnowledge() {
+  if (panel.value && props.isCompact) return back();
+  if (!panel.value) push("knowledge");
+  panel.value = !panel.value;
+}
+function timelineClick(event: MouseEvent) {
+  const anchor = (event.target as HTMLElement)?.closest("a");
+  const file = parseFileLink(anchor?.getAttribute("href"));
+  if (!file || file.kind === "copy") return emit("timelineClick", event);
+  event.preventDefault();
+  if (!panel.value) toggleKnowledge();
+  void nextTick(() => knowledge.value?.open(file.path, file.kind === "reveal"));
+}
+const rewinding = ref(false);
+function rewind(messageId: string, text: string, mode: RewindMode) {
+  const a = viewed.value;
+  if (!a || rewinding.value) return;
+  void props.action(async () => {
+    rewinding.value = true;
+    try {
+      await props.api(agentPath(a) + "/rewind", "POST", { messageId, mode }, 120_000);
+      if (mode !== "files" && viewed.value?.key === a.key && !props.composer.prompt.value.trim()) {
+        props.composer.prompt.value = text;
+        void nextTick(props.composer.autosize);
+      }
+    } finally { rewinding.value = false; }
+  });
+}
+const context = computed<TimelineContext>(() => {
+  const a = active.value;
+  return { base: a ? "/api" + agentPath(a) : "", cwd: a?.cwd ?? "", workspace: config.value?.botCwd,
+    session: a?.key, localHost: !!host.value?.local, rewindModes: a?.rewind, rewinding, rewind };
+});
+provide(TIMELINE_CONTEXT, context);
+
+function save({ hostId, botCwd, existing, ...launch }: BotLaunch & { hostId: string; botCwd: string; existing: boolean }) {
+  void props.action(async () => {
+    if (config.value?.enabled) {
+      state.value = await props.api("/bot/config", "PATCH", {
+        ...launch, modeId: launch.modeId ?? null, thinkingOptionId: launch.thinkingOptionId ?? null,
+      });
+      back();
+    } else {
+      const result = await props.api("/bot/enable", "POST", { ...launch, hostId, botCwd, existing }, 180_000);
+      state.value = result;
+      select(result.thread.workspaceId);
+    }
+  });
+}
+async function manage(op: "repair" | "disable") {
+  const disable = op === "disable";
+  if (!await confirmAction({ title: disable ? "Disable Bot?" : "Repair knowledge files?",
+    message: disable ? "Threads and knowledge files are kept." : "Restore missing presets and sync projects.md without replacing your notes.",
+    confirmLabel: disable ? "Disable" : "Repair", danger: disable })) return;
+  await props.action(async () => {
+    state.value = await props.api(`/bot/${op}`, "POST", {}, 180_000);
+    back();
+  });
+}
+function create(agent = false) {
+  void props.action(async () => {
+    const id = threadId.value;
+    const result = await props.api(agent ? `/bot/threads/${id}/agents` : "/bot/threads", "POST", {}, 180_000);
+    if (!agent) select(result.workspaceId);
+    else if (threadId.value === id) agentKey.value = result.key;
+  });
+}
+const menu = shallowRef<BotThread | null>(null);
+const title = ref("");
+function actions(t: BotThread) { menu.value = t; title.value = t.title; }
+async function update(t: BotThread, op: "pin" | "title" | "archive" | "restore" | "delete") {
+  const remove = op === "delete" || op === "archive";
+  const label = op === "delete" ? "Delete" : "Archive";
+  if (remove && !await confirmAction({ title: `${label} “${t.title}”?`, confirmLabel: label, danger: op === "delete",
+    message: op === "delete" ? "This thread will also be hidden from Archived. The host keeps its history." : "You can restore it from Archived." })) return;
+  await props.action(async () => {
+    const path = `/bot/threads/${t.workspaceId}`;
+    const body = op === "pin" ? { pinned: !t.pinned } : op === "title" ? { title: title.value.trim() } : {};
+    await props.api(op === "delete" ? path : `${path}/${op}`, op === "delete" ? "DELETE" : "POST", body, 120_000);
+    menu.value = null;
+    if (op === "restore") select(t.workspaceId);
+    if (remove && t.workspaceId === threadId.value && chat.value && props.isCompact) back();
+  });
+}
+onUnmounted(() => {
+  stream.close();
+  window.removeEventListener("popstate", pop);
+  emit("view", null);
+  emit("ready", null);
+});
+</script>
+
+<template>
+  <section v-if="!state" class="empty"><span class="spinner"></span><p>Connecting to Bot…</p></section>
+  <BotOnboarding v-else-if="!config?.enabled || settings" :key="String(config?.enabled)" :state="state" :api="api" :busy="busy" @back="back" @save="save" @repair="manage('repair')" @disable="manage('disable')" />
+  <div v-else class="chat-split bot-page">
+    <BotThreadList v-show="!isCompact || (!chat && !panel)" :api="api" :threads="threads.list.value" :agents="agents.list.value" :selected="threadId" :busy="busy"
+      @back="back" @new="create()" @select="select" @menu="actions" @error="emit('error', $event)" @restore="update($event, 'restore')"
+      @settings="settings = true; push('settings')" @knowledge="toggleKnowledge" />
+    <section v-show="!isCompact || (chat && !panel)" class="chat">
+      <template v-if="thread && active">
+        <ChatHeader mode="bot" :agent="active" :thread="{ name: thread.title, pinnedAt: thread.pinned ? thread.updatedAt : 0, branch: null }"
+          :host-label="host?.label" show-host :parent="null" :subagents="null" :agents="members" :selected-key="active.key" :tabs="tabs"
+          @back="back" @select-agent="agentKey = $event" @new-agent="create(true)" @menu="actions(thread)" @knowledge="toggleKnowledge"
+          @rename-agent="emit('renameAgent', $event)" @close-agent="emit('closeAgent', $event)" @agent-menu="(a,e) => emit('agentMenu', a, e)" />
+        <ConversationView ref="conversation" :key="active.key" :agent="active" :pane-active="!!showing" :timeline-visible="!!showing"
+          :api="api" :context="context" :host-label="host?.label ?? ''" :settled="live && host?.state === 'connected' && !active.turnActive"
+          :footer-model="footerModel" :suggestions-ready="suggestionsReady" :optimistic="composer.optimistic"
+          :on-add-to-chat="onAddToChat" :on-send-to-chat="onSendToChat" @ready="readyKey = $event" @timeline-click="timelineClick"
+          @background-work="(key, list) => key === active?.key && (backgroundWork = list)" @suggestion="composer.offerSuggestion"
+          @error="emit('error', $event)" @unauthorized="emit('unauthorized')" />
+        <ComposerDock v-if="showing" ref="dock" :composer="composer" :agent="active" :api="api" :busy="busy" :host-connected="host?.state === 'connected'"
+          :background-work="backgroundWork" :has-gen-ui="() => conversation?.hasGenUiHistory() ?? false"
+          @model="({ agentKey: key, modelId, label }) => footerModel = { key, modelId, label }" />
+      </template>
+      <div v-else class="empty">
+        <button class="icon-btn back" aria-label="Back to threads" @click="back"><Icon name="back" :size="16" /></button>
+        <p>{{ host?.state !== 'connected' ? 'Bot host offline' : thread ? 'Waiting for an agent…' : 'Start a Bot thread' }}</p>
+        <button class="btn" :disabled="busy || host?.state !== 'connected'" @click="create(!!thread)">{{ thread ? 'New agent' : 'New thread' }}</button>
+      </div>
+    </section>
+    <BotKnowledgePanel v-if="openedKnowledge" v-show="panel" ref="knowledge" :api="api" @close="toggleKnowledge" />
+    <div v-if="menu" class="overlay" @mousedown.self="menu = null" @keydown.esc="menu = null">
+      <form class="sheet sheet-small" role="dialog" aria-label="Bot thread actions" @submit.prevent="update(menu!, 'title')">
+        <header class="sheet-head"><h2>Thread actions</h2><button type="button" class="icon-btn" aria-label="Close" @click="menu = null"><Icon name="close" :size="16" /></button></header>
+        <div class="sheet-body"><label class="field"><span>Title</span><input v-model="title" maxlength="200" required /></label></div>
+        <footer class="sheet-foot">
+          <button type="button" class="btn btn-ghost" :disabled="busy" @click="update(menu, 'delete')">Delete</button>
+          <button type="button" class="btn" :disabled="busy" @click="update(menu, 'archive')">Archive</button>
+          <button type="button" class="btn" :disabled="busy" @click="update(menu, 'pin')">{{ menu.pinned ? 'Unpin' : 'Pin' }}</button>
+          <button class="btn btn-primary" :disabled="busy || !title.trim()">Rename</button>
+        </footer>
+      </form>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.bot-page { container-type: inline-size; }
+.sheet-foot { flex-wrap: wrap; }
+@media (min-width: 761px) {
+  @container (max-width: 900px) {
+    .knowledge { position: absolute; inset: 0 0 0 auto; z-index: 3; width: 60%; }
+  }
+}
+</style>

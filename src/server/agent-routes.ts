@@ -5,7 +5,7 @@ import { AgentPermissionResponseSchema, AgentProviderSwitchRequestSchema } from 
 import { UnknownHostError } from "./hosts.ts";
 import { withGenUiSystemPrompt } from "../shared/genui-prompt.ts";
 import { saveMessageImages } from "./message-images.ts";
-import { attachmentOwner, errorMessage, hostPath, type App, type RouteContext } from "./route-context.ts";
+import { attachmentOwner, errorMessage, hostPath, isBotTarget, type App, type RouteContext } from "./route-context.ts";
 import type {
   AgentConfigChange,
   AgentConfigOptions,
@@ -18,7 +18,8 @@ import type {
   SlashCommandOption,
 } from "../shared/wire.ts";
 
-export function registerAgentRoutes(app: App, { store, hosts, attachments }: RouteContext) {
+export function registerAgentRoutes(app: App, ctx: RouteContext) {
+  const { store, hosts, attachments } = ctx;
   app.get("/api/hosts/:host/providers", async (c) => {
     const snapshot = await hosts.get(c.req.param("host")).api.providers.snapshot();
     const providers: ProviderOption[] = snapshot.entries
@@ -51,7 +52,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
   });
   app.get("/api/hosts/:host/projects", async (c) => {
     const result = await hosts.get(c.req.param("host")).api.projects.list();
-    const projects: ProjectOption[] = result.projects.map((p) => ({
+    const projects: ProjectOption[] = result.projects.filter(p => !hosts.isBotEntry(c.req.param("host"), p)).map((p) => ({
       key: p.projectKey ?? p.projectId,
       name: p.projectCustomName || p.projectDisplayName,
       rootPath: p.projectRootPath,
@@ -124,6 +125,8 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
       .parse(await c.req.json()) satisfies CreateSessionRequest;
     const hostId = c.req.param("host");
     const { api, driver } = hosts.get(hostId);
+    if (isBotTarget(ctx, hostId, input))
+      return c.json({ error: "Create Bot agents from the Bot thread.", delivery: "not-sent" }, 409);
     if (input.toolPolicy && driver.getLastServerInfoMessage?.()?.features?.toolPolicyEvaluation !== true)
       return c.json({ error: "This host cannot enforce tool policies.", delivery: "not-sent" }, 409);
     let prepared: { images: { data: string; mimeType: string }[]; attachments: unknown[] } = { images: [], attachments: [] };
@@ -309,7 +312,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
         limit,
       });
       const out: ImportableSessionsResponse = {
-        entries: (res.entries ?? []).map((e) => ({
+        entries: (res.entries ?? []).filter(e => !hosts.isBotEntry(c.req.param("host"), e)).map((e) => ({
           providerId: e.providerId,
           providerLabel: e.providerLabel,
           providerHandleId: e.providerHandleId,
@@ -342,6 +345,8 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
       .parse(await c.req.json());
     const hostId = c.req.param("host");
     const { driver } = hosts.get(hostId);
+    if (isBotTarget(ctx, hostId, input))
+      return c.json({ error: "Create Bot agents from the Bot thread.", delivery: "not-sent" }, 409);
     if (typeof driver.importAgent !== "function")
       return c.json({ error: "This host does not support importing CLI sessions." }, 409);
     try {
@@ -361,7 +366,7 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
   /** What the open agent can switch to. Modes/features come from the live directory (no round trip). */
   app.get("/api/hosts/:host/agents/:agent/config", async (c) => {
     const client = hosts.get(c.req.param("host"));
-    const facts = client.directory.facts(c.req.param("agent"));
+    const facts = hosts.agentFacts(c.req.param("host"), c.req.param("agent"));
     if (!facts) return c.json({ error: "Unknown agent" }, 404);
     const snapshot = await client.api.providers.snapshot();
     const entry = snapshot.entries.find((p) => p.provider === facts.provider);
@@ -477,7 +482,9 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     return c.json({ ok: true });
   });
   app.post("/api/hosts/:host/agents/:agent/archive", async (c) => {
-    await hosts.get(c.req.param("host")).api.agents.ref(c.req.param("agent")).archive();
+    const { host, agent } = c.req.param();
+    await hosts.get(host).api.agents.ref(agent).archive();
+    store.revokeBotAgent(host, agent);
     return c.json({ ok: true });
   });
 

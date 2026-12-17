@@ -183,7 +183,7 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
     const host = c.req.param("host"), agent = c.req.param("agent");
     const image = verifiedUploadedImage(host, agent, c.req.query("token") ?? "");
     if (!image) return c.notFound();
-    const target = imageReadTarget(image.path, hosts.agents.get(`${host}:${agent}`)?.cwd);
+    const target = imageReadTarget(image.path, hosts.findAgent(`${host}:${agent}`)?.cwd);
     if (!target) return c.notFound();
     try {
       const file = await hosts.get(host).driver.readFile(target.root, target.path, undefined, MAX_IMAGE_BYTES);
@@ -217,7 +217,7 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
     const mime = svgPreview ? "image/svg+xml" : imageMime(path);
     if (!mime) return c.json({ error: "Not an image" }, 415);
     const { driver } = hosts.get(hostId);
-    const cwd = hosts.agents.get(`${hostId}:${c.req.param("agent")}`)?.cwd;
+    const cwd = hosts.findAgent(`${hostId}:${c.req.param("agent")}`)?.cwd;
     let bytes: Uint8Array | null = null;
     if (isMaterializedImagePath(path)) {
       const host = store.hosts().find((h) => h.id === hostId);
@@ -273,7 +273,7 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
       .object({ messageId: z.string().min(1).max(500), mode: z.enum(["conversation", "files", "both"]) })
       .parse(await c.req.json());
     const client = hosts.get(c.req.param("host"));
-    const facts = client.directory.facts(c.req.param("agent"));
+    const facts = hosts.agentFacts(c.req.param("host"), c.req.param("agent"));
     if (!facts) return c.json({ error: "Unknown agent" }, 404);
     if (!rewindModes(facts.capabilities).includes(mode))
       return c.json({ error: "This agent cannot rewind that way." }, 400);

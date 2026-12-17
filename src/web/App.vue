@@ -46,6 +46,7 @@ import { applyTheme, theme } from "./theme.ts";
 import { useSessionNavigation } from "./session-navigation.ts";
 import { clearPreviews } from "./ResultPreview.vue";
 import type { CommandAction } from "./CommandCenter.vue";
+const BotPage = defineAsyncComponent(() => import("./BotPage.vue"));
 const KanbanPage = defineAsyncComponent(() => import("./KanbanPage.vue"));
 const HostSettings = defineAsyncComponent(() => import("./HostSettings.vue"));
 const FileViewer = defineAsyncComponent(() => import("./FileViewer.vue"));
@@ -96,12 +97,16 @@ const {
     }
     closeDirectory();
   },
+  openBot(workspaceId) {
+    botLink.value = workspaceId;
+    openTab("bot");
+  },
   openSession(key, link) {
     if (link !== undefined) pendingLink.value = link;
     select(key);
   },
 });
-const { hosts, directory, agentDirectory, directoryState, serverVersion, openDirectory, closeDirectory } =
+const { botSummary, hosts, directory, agentDirectory, directoryState, serverVersion, openDirectory, closeDirectory } =
   useDirectoryStream(instanceName, () => signOut("ended"));
 
 const selectedThread = ref<string | null>(null),
@@ -139,15 +144,29 @@ function openSubagent(id: string | null) {
   panel.value = "subagents";
 }
 
+const botLink = ref<string | null>(null);
+const botPage = ref<InstanceType<typeof BotPage> | null>(null);
+const botAgent = shallowRef<AgentSummary | null>(null);
+const botReady = ref<string | null>(null);
+watch(tab, next => {
+  if (next !== "bot") {
+    botAgent.value = null;
+    botReady.value = null;
+    botLink.value = null;
+  }
+});
+const composing = computed(() => tab.value === "bot" ? botAgent.value : active.value);
+const composingKey = computed(() => tab.value === "bot" ? botAgent.value?.key ?? null : selectedKey.value);
+const currentView = () => tab.value === "bot" ? botPage.value?.conversation : conversation.value;
 const composer = useComposer({
-  active,
-  selectedKey,
+  active: composing,
+  selectedKey: composingKey,
   authenticated,
   api,
   action,
   busy,
-  showLatest: () => conversation.value?.showLatest(),
-  baselineSeqEnd: () => conversation.value?.latestSeqEnd() ?? -1,
+  showLatest: () => currentView()?.showLatest(),
+  baselineSeqEnd: () => currentView()?.latestSeqEnd() ?? -1,
 });
 const { prompt, autosize, queueSummary, offerSuggestion, clearNativeSuggestions, dictationReady, showNotice } = composer;
 function applySuggestionsState(state: { suggestions: boolean; autoTitle: boolean; reset?: boolean }) {
@@ -156,11 +175,11 @@ function applySuggestionsState(state: { suggestions: boolean; autoTitle: boolean
   if (!state.suggestions || state.reset) clearNativeSuggestions();
 }
 function addTimelineTextToChat(key: string, text: string) {
-  if (key !== selectedKey.value || !chatPaneVisible.value || activeFile.value || terminalActive.value || !text) return;
+  if (key !== composingKey.value || (!visibleBot.value && !timelineVisible.value) || !text) return;
   prompt.value = prompt.value.trim() ? `${prompt.value}\n\n${text}` : text;
   showNotice("Added to chat.");
   void nextTick(() => {
-    if (key !== selectedKey.value) return;
+    if (key !== composingKey.value) return;
     autosize();
     const textarea = composer.element.value;
     textarea?.focus({ preventScroll: true });
@@ -168,7 +187,7 @@ function addTimelineTextToChat(key: string, text: string) {
   });
 }
 function sendTimelineTextToChat(key: string, text: string) {
-  if (key !== selectedKey.value || !chatPaneVisible.value || activeFile.value || terminalActive.value || !text) return;
+  if (key !== composingKey.value || (!visibleBot.value && !timelineVisible.value) || !text) return;
   void composer.sendText(text, false);
 }
 async function jumpSearch(seq: number, epoch: string) {
@@ -323,9 +342,9 @@ watch([active, workspaceCwd, activeHostLocal], ([a, workspace, localHost]) => {
 provide(TIMELINE_CONTEXT, timelineContext);
 const lightbox = ref<{ images: GalleryImage[]; index: number } | null>(null);
 function quoteImage(path: string) {
-  if (!selectedKey.value) return;
-  showConversation();
-  addTimelineTextToChat(selectedKey.value, path);
+  if (!composingKey.value) return;
+  if (tab.value !== "bot") showConversation();
+  addTimelineTextToChat(composingKey.value, path);
 }
 const timelineImage = ".file-view .file-image, .file-view .file-markdown img, .row-assistant .prose img, .row-user .user-images img, .row-user .system-notice-card .prose img, .tool-thumbnail img";
 function onTimelineClick(event: MouseEvent) {
@@ -481,7 +500,7 @@ const newSession = ref<{
 
 const commandCenterOpen = ref(false), startRecent = ref(false);
 watch(commandCenterOpen, open => { if (!open) startRecent.value = false; });
-const commandControls = computed(() => newSession.value ? newSessionRef.value : composerDock.value);
+const commandControls = computed(() => tab.value === "bot" ? botPage.value?.dock : newSession.value ? newSessionRef.value : composerDock.value);
 const commandPicker = computed(() => commandControls.value?.pickerContext());
 function previewAgent(key: string) {
   agentDirectory.version.value;
@@ -562,8 +581,8 @@ const commandActions = computed<CommandAction[]>(() => {
     })) },
   ];
   const profiles = profileActions.value;
-  if (profiles.length) list.push({ id: "profiles", label: "Apply profile", icon: "sliders", children: profiles });
-  if (!newSession.value && active.value) {
+  if (tab.value !== "bot" && profiles.length) list.push({ id: "profiles", label: "Apply profile", icon: "sliders", children: profiles });
+  if (tab.value !== "bot" && !newSession.value && active.value) {
     const a = active.value;
     const t = activeThread.value;
     if (a.workspaceId) {
@@ -625,14 +644,14 @@ function onGlobalKey(event: KeyboardEvent) {
   }
   // Page shortcuts must not act behind a modal dialog.
   if (dialogOpen()) return;
-  if (mod && (event.key === "/" || event.key === "?" || event.code === "Slash") && tab.value === "chat" && (active.value || newSession.value)) {
+  if (mod && (event.key === "/" || event.key === "?" || event.code === "Slash") && ((tab.value === "chat" && (active.value || newSession.value)) || (tab.value === "bot" && botAgent.value))) {
     event.preventDefault();
     if (newSession.value) {
       if (event.shiftKey) newSessionRef.value?.cycleThinking();
       else newSessionRef.value?.focusModel();
     } else {
-      if (event.shiftKey) composerDock.value?.cycleThinking();
-      else composerDock.value?.focusModel();
+      if (event.shiftKey) commandControls.value?.cycleThinking();
+      else commandControls.value?.focusModel();
     }
     return;
   }
@@ -858,12 +877,15 @@ const {
   projectPinned, applyProjectPins, pinProject, projectMenu, projectSettings, settingsProject, openProjectMenu, removeProject,
 } = useThreadActions({ api, action, directory, selectedThread, selectedKey, activeThread, readyKey, viewingConversation, hostLabels, closeDetail });
 
+const visibleBot = computed(() => tab.value === "bot" && (!isCompact.value || detailOpen.value) ? botAgent.value : null);
 let readSent = "";
 watch(
-  () => (viewingConversation.value && active.value && active.value.unread && readyKey.value === active.value.key ? active.value : null),
+  () => visibleBot.value
+    ? (pageForeground.value && visibleBot.value.unread && botReady.value === visibleBot.value.key ? visibleBot.value : null)
+    : (viewingConversation.value && active.value && active.value.unread && readyKey.value === active.value.key ? active.value : null),
   (a) => {
     if (!a) {
-      if (!active.value?.unread) readSent = "";
+      if (!composing.value?.unread) readSent = "";
       return;
     }
     const marker = `${a.key}@${a.activityAt}`;
@@ -901,21 +923,19 @@ const timelineVisible = computed(
   () => tab.value === "chat" && (!isCompact.value || detailOpen.value) && !activeFile.value && !terminalActive.value,
 );
 const chatPaneVisible = computed(
-  () =>
-    tab.value === "chat" &&
-    (!isCompact.value || detailOpen.value) &&
-    ((!activeFile.value && !terminalActive.value) || panel.value === "subagents"),
+  () => timelineVisible.value || (tab.value === "chat" && (!isCompact.value || detailOpen.value) && panel.value === "subagents"),
 );
 const reloadPage = () => location.reload();
 
-trackViewingPresence(() => authenticated.value && tab.value === "chat" &&
-  (!isCompact.value || detailOpen.value) && !activeFile.value && !terminalActive.value
-  ? active.value?.key ?? null : null, () => authenticated.value);
+trackViewingPresence(() => {
+  if (!authenticated.value) return null;
+  return timelineVisible.value ? active.value?.key ?? null : visibleBot.value?.key ?? null;
+}, () => authenticated.value);
 
 void loadAuth();
 const waiting = computed(() => {
   agentDirectory.version.value;
-  return agentDirectory.waiting;
+  return agentDirectory.waiting + (botSummary.value?.counts.needs_input ?? 0);
 });
 watch(waiting, (count) => setBadge(count));
 watch([waiting, instanceName], ([count, name]) => {
@@ -925,9 +945,9 @@ watch([waiting, instanceName], ([count, name]) => {
 // The tab icon carries a status dot (Paseo's favicon states): needs you > working > unread.
 const tabState = computed(() => {
   agentDirectory.version.value;
-  if (agentDirectory.waiting) return "attention";
-  if (agentDirectory.allLaneSize("running")) return "running";
-  if (agentDirectory.allLaneSize("review")) return "unread";
+  if (waiting.value) return "attention";
+  if (agentDirectory.allLaneSize("running") || botSummary.value?.counts.running) return "running";
+  if (agentDirectory.allLaneSize("review") || botSummary.value?.counts.review) return "unread";
   return "";
 });
 watch(tabState, (state) => setFavicon(state), { immediate: true });
@@ -982,6 +1002,7 @@ onUnmounted(() => {
       :usage-loading="usageLoading"
       :directory-state="directoryState"
       :tab="tab"
+      :bot-summary="botSummary"
       @select="selectThread"
       @read="markThreadRead"
       @new="startNew"
@@ -1048,6 +1069,16 @@ onUnmounted(() => {
       <HostsPage v-else-if="tab === 'hosts'" :hosts="hosts" :api="api" :action="action" :busy="busy" @back="closeDetail" @settings="(h) => (settingsHost = h)" />
 
       <SchedulesPage v-else-if="tab === 'schedules'" :hosts="hosts" :api="api" @back="closeDetail" @open-agent="select" />
+
+      <BotPage
+        v-else-if="tab === 'bot'"
+        ref="botPage" v-model:link="botLink" :api="api" :action="action" :busy="busy" :hosts="hosts"
+        :is-compact="isCompact" :visible="!isCompact || detailOpen" :suggestions-ready="suggestionsReady" :composer="composer"
+        :on-add-to-chat="addTimelineTextToChat" :on-send-to-chat="sendTimelineTextToChat"
+        @view="botAgent = $event" @ready="botReady = $event" @back="closeDetail" @timeline-click="onTimelineClick"
+        @error="error = $event" @unauthorized="signOut('ended')" @rename-agent="renamingAgent = $event"
+        @close-agent="closeAgent" @agent-menu="openAgentTabMenu"
+      />
 
       <!-- Kanban -->
       <KanbanPage
@@ -1311,14 +1342,14 @@ onUnmounted(() => {
     <AgentTabMenu
       v-if="agentTabMenu"
       :agent="agentTabMenu.agent"
-      :can-close="threadAgents.length > 1"
+      :can-close="(tab === 'bot' ? botPage?.agentCount ?? 0 : threadAgents.length) > 1"
       :x="agentTabMenu.x"
       :y="agentTabMenu.y"
       @close="agentTabMenu = null"
       @rename="(a) => (renamingAgent = a)"
       @close-agent="closeAgent"
     />
-    <ImagePreview v-if="lightbox" :on-add-to-chat="active ? quoteImage : undefined" v-model:index="lightbox.index" :images="lightbox.images" @close="lightbox = null" />
+    <ImagePreview v-if="lightbox" :on-add-to-chat="composing ? quoteImage : undefined" v-model:index="lightbox.index" :images="lightbox.images" @close="lightbox = null" />
     <RenameThread v-if="renaming" :thread="renaming" :busy="busy" @close="renaming = null" @save="renameThread" />
     <RenameAgent v-if="renamingAgent" :agent="renamingAgent" :busy="busy" @close="renamingAgent = null" @save="renameAgent" />
     <div v-if="navigation.choices.value.length" class="overlay cc-overlay" @mousedown.self="navigation.cancel()">

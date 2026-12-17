@@ -51,19 +51,24 @@ export async function restore(source: string, directory: string) {
     mkdirSync(stage, { mode: 0o700 });
     ownsStage = true;
     const manifest = JSON.parse(readFileSync(join(source, "manifest.json"), "utf8"));
-    if (manifest.format !== 1 || manifest.schema !== SCHEMA_VERSION)
+    if (manifest.format !== 1 || !Number.isInteger(manifest.schema) || manifest.schema < 1 || manifest.schema > SCHEMA_VERSION)
       throw new Error("Unsupported backup format or schema version.");
     for (const file of FILES) {
       copyFileSync(join(source, file), join(stage, file), constants.COPYFILE_EXCL);
       chmodSync(join(stage, file), 0o600);
       if (manifest.files?.[file] !== digest(join(stage, file))) throw new Error(`Backup checksum failed: ${file}`);
     }
-    const db = new DatabaseSync(join(stage, FILES[0]), { readOnly: true });
+    const db = new DatabaseSync(join(stage, FILES[0]));
     try {
-      if (schemaVersion(db) !== SCHEMA_VERSION || db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
+      if (schemaVersion(db) !== manifest.schema || db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
         throw new Error("Backup database failed validation.");
       for (const table of ["hosts", "board", "settings", "sessions", "push_subscriptions"])
         db.prepare(`SELECT * FROM ${table} LIMIT 0`).all();
+      if (manifest.schema >= 2) {
+        for (const table of ["bot_threads", "bot_agent_tokens", "bot_bridge_requests", "bot_dispatches", "bot_schedules", "bot_schedule_runs"])
+          db.prepare(`SELECT * FROM ${table} LIMIT 0`).all();
+        db.exec("UPDATE bot_schedules SET status='paused',pause_reason='restored_from_backup' WHERE status='active'");
+      }
     } finally { db.close(); }
     // Generated tokens are 64 hex digits; `litepaseo token set` admits chosen printable ones.
     if (!/^[\x21-\x7e]{1,200}$/.test(readFileSync(join(stage, "token"), "utf8").trim())) throw new Error("Invalid backup access token.");

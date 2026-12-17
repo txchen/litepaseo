@@ -271,7 +271,7 @@ test("Pi CLI provider powers next-suggestion and generate-title routes with inde
   const app = new Hono<Env>();
   registerSuggestionRoutes(app, {
     store,
-    hosts: { get: () => ({ driver }), agents: new Map([["h:a", { title: "Old" }]]) },
+    hosts: { get: () => ({ driver }), findAgent: (key: string) => key === "h:a" ? { title: "Old" } : undefined },
     pi: fakePi,
   } as unknown as RouteContext);
 

@@ -4,9 +4,9 @@ import { connectionProblem } from "./diagnostics.ts";
 import { createLeanHostClient } from "@getpaseo/client/node/lean";
 import { createPaseoApi } from "@getpaseo/client";
 import type { Host } from "./store.ts";
-import type { AgentState, AgentSummary, EmptyProjectSummary, WorkspaceSummary, HostDiagnostic, TimelineOp } from "../shared/wire.ts";
+import type { BotConfig, AgentState, AgentSummary, EmptyProjectSummary, WorkspaceSummary, HostDiagnostic, TimelineOp } from "../shared/wire.ts";
 import { VersionedCollection } from "./versioned-collection.ts";
-import { deriveWorkspaceAgentState, HostDirectory, HostWorkspaces, type DirectoryDriver, type ProjectUpdatePayload, type Transition } from "./host-directory.ts";
+import { deriveWorkspaceAgentState, HostDirectory, HostWorkspaces, type BotEntry, type DirectoryDriver, type ProjectUpdatePayload, type Transition } from "./host-directory.ts";
 import { TimelineView, type TimelineDriver, type TimelineResume } from "./timeline-view.ts";
 import { HostSubagents, type SubagentDriver } from "./subagents.ts";
 import { HostBackgroundWork, type BackgroundWorkDriver } from "./background-work.ts";
@@ -15,7 +15,7 @@ import { HostLiveness, forceReconnect, type LivenessDriver } from "./host-livene
 import { VERSION } from "./version.ts";
 import { logEvent } from "./log-event.ts";
 
-type Driver = ReturnType<typeof createLeanHostClient>;
+export type Driver = ReturnType<typeof createLeanHostClient>;
 
 export class UnknownHostError extends Error {
   constructor() {
@@ -54,8 +54,54 @@ export class TimelineTimeoutError extends Error {
   }
 }
 
+export const normalizeBotPath = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+
 export class Hosts {
-  readonly hostQueue = new HostQueueWatcher(host => this.clients.get(host)?.driver, (host, agent) => this.agents.get(`${host}:${agent}`)?.workspaceId ?? undefined);
+  readonly botAgents = new VersionedCollection<AgentSummary>();
+  readonly botWorkspaces = new VersionedCollection<WorkspaceSummary>();
+  private bot: BotConfig | null = null;
+  private botThreads = new Set<string>();
+
+  findAgent(key: string) { return this.agents.get(key) ?? this.botAgents.get(key); }
+  directoryQueues(local: Parameters<HostQueueWatcher["summary"]>[0]) {
+    const summary = this.hostQueue.summary(local);
+    if (this.bot) for (const key of Object.keys(summary)) {
+      if (key.startsWith(`${this.bot.hostId}:`) && !this.agents.get(key) && !this.workspaces.get(key)) delete summary[key];
+    }
+    return summary;
+  }
+  agentFacts(hostId: string, agentId: string) {
+    // Both partitions share one mirror (including retained provider facts).
+    return this.get(hostId).directory.facts(agentId);
+  }
+  isBotEntry(hostId: string, entry: BotEntry) {
+    if (entry.metadata?.litepaseoBot === true) return true;
+    if (!this.bot || this.bot.hostId !== hostId) return false;
+    if (entry.workspaceId && this.botThreads.has(entry.workspaceId)) return true;
+    if (this.bot.projectId && (entry.projectId === this.bot.projectId || entry.projectKey === this.bot.projectId)) return true;
+    const cwd = normalizeBotPath(this.bot.botCwd);
+    return [entry.projectRootPath, entry.workspaceDirectory, entry.rootPath, entry.cwd].some(path => path && normalizeBotPath(path) === cwd);
+  }
+  registerBotThread(id: string) { this.botThreads.add(id); }
+  syncBotConfig(config: BotConfig) { this.bot = config; }
+  async configureBot(config: BotConfig | null, workspaceIds: string[]) {
+    const previous = this.bot;
+    this.bot = config;
+    const threads = new Set(workspaceIds);
+    this.botThreads = threads;
+    const ids = new Set([previous?.hostId, config?.hostId]);
+    for (const id of ids) {
+      const client = id && this.clients.get(id);
+      if (!client) continue;
+      const { directory, workspaces } = client;
+      await Promise.all([directory.dispose(), workspaces.dispose()]);
+      if (this.clients.get(id) !== client || this.botThreads !== threads) continue;
+      if ((client.driver as unknown as DirectoryDriver).observeWorkspaces) workspaces.start();
+      directory.start();
+    }
+  }
+
+  readonly hostQueue = new HostQueueWatcher(host => this.clients.get(host)?.driver, (host, agent) => this.findAgent(`${host}:${agent}`)?.workspaceId ?? undefined);
   readonly agents = new VersionedCollection<AgentSummary>();
   readonly workspaces = new VersionedCollection<WorkspaceSummary>();
   readonly emptyProjects = new VersionedCollection<EmptyProjectSummary>();
@@ -98,6 +144,10 @@ export class Hosts {
       const bucket = agentsByWorkspace.get(workspaceId);
       return bucket ? deriveWorkspaceAgentState(bucket, driver.getLastServerInfoMessage?.()?.serverId) : null;
     };
+    const partition = {
+      enabled: () => this.bot?.hostId === hostId && this.bot.enabled,
+      matches: (entry: BotEntry) => this.isBotEntry(hostId, entry),
+    };
     const workspaces = new HostWorkspaces(
       hostId,
       driver as unknown as DirectoryDriver,
@@ -105,6 +155,8 @@ export class Hosts {
       () => this.emit(this.agentListeners),
       this.emptyProjects,
       workspaceAgentState,
+      { ...partition, collection: this.botWorkspaces },
+      id => directory.reconcileWorkspace(id),
     );
     const directory = new HostDirectory(
       hostId,
@@ -150,6 +202,11 @@ export class Hosts {
         notifyListeners(this.transitionListeners, previous, next);
       },
       () => this.emit(this.hostListeners),
+      {
+        ...partition, collection: this.botAgents,
+        matches: entry => partition.matches(entry) || !!(entry.workspaceId && this.botWorkspaces.get(`${hostId}:${entry.workspaceId}`)),
+        visible: id => !!this.workspaces.get(`${hostId}:${id}`),
+      },
     );
     const update = (state: ReturnType<Driver["getConnectionState"]>) => {
       const previous = this.diagnostics.get(hostId) ?? {};
@@ -334,7 +391,7 @@ export class Hosts {
         // Which layer a slow open spent its time in; no conversation content.
         logEvent("timeline_slow", { hostId, agentId, ...(subagentId ? { subagentId } : {}), connectionAtStart: connection ?? null, ...report });
       });
-      const agent = subagentId ? undefined : this.agents.get(key);
+      const agent = subagentId ? undefined : this.findAgent(key);
       const running = subagentId
         ? client.subagents.statusOf(agentId, subagentId) === "running"
         : !!(agent && (agent.turnActive === true || agent.state === "running" || agent.status === "running" || agent.status === "initializing"));

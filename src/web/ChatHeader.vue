@@ -13,7 +13,8 @@ import type { WorkspaceTabs } from "./use-workspace-tabs.ts";
  */
 const props = defineProps<{
   agent: AgentSummary;
-  thread: WorkspaceSummary | null;
+  thread: Pick<WorkspaceSummary, "name" | "pinnedAt" | "branch"> | null;
+  mode?: "bot";
   /** The agent's host, named when there is more than one host. */
   hostLabel: string | undefined;
   showHost: boolean;
@@ -42,6 +43,7 @@ const emit = defineEmits<{
   recent: [];
   menu: [event: MouseEvent];
   newAgent: [];
+  knowledge: [];
 }>();
 const statsOpen = ref(false);
 const tabsEl = ref<HTMLElement | null>(null);
@@ -148,47 +150,52 @@ onUnmounted(cancelHold);
       <span v-if="subagents.tone !== 'idle'" class="status-dot" :class="'is-' + subagents.tone"></span>
       <Icon v-else name="bot" :size="14" /><span>{{ subagents.label }}</span>
     </button>
-    <button
-      class="icon-btn head-tool head-tool-wide"
-      :class="{ chosen: panel === 'changes' }"
-      :aria-pressed="panel === 'changes'"
-      aria-label="Changes"
-      title="Workspace changes"
-      @click="togglePanel('changes')"
-    >
-      <Icon name="file" :size="16" />
-    </button>
-    <button
-      class="icon-btn head-tool head-tool-wide"
-      :class="{ chosen: panel === 'search' }"
-      :aria-pressed="panel === 'search'"
-      aria-label="Search conversation"
-      title="Search conversation"
-      @click="togglePanel('search')"
-    >
-      <Icon name="search" :size="16" />
-    </button>
-    <button
-      class="icon-btn head-tool"
-      :class="{ chosen: panel === 'files' }"
-      :aria-pressed="panel === 'files'"
-      aria-label="Files"
-      title="Files"
-      @click="togglePanel('files')"
-    >
+    <button v-if="mode === 'bot'" class="icon-btn" aria-label="Knowledge" title="Knowledge" @click="emit('knowledge')">
       <Icon name="folder" :size="16" />
     </button>
-    <button
-      class="icon-btn head-tool"
-      :class="{ chosen: terminalActive }"
-      :aria-pressed="terminalActive"
-      aria-label="Terminal"
-      title="Terminal"
-      @click="openTerminal()"
-    >
-      <Icon name="terminal" :size="16" />
-    </button>
-    <ScriptsMenu v-if="agent.workspaceId && api" :host-id="agent.hostId" :workspace-id="agent.workspaceId" :api="api" />
+    <template v-else>
+      <button
+        class="icon-btn head-tool head-tool-wide"
+        :class="{ chosen: panel === 'changes' }"
+        :aria-pressed="panel === 'changes'"
+        aria-label="Changes"
+        title="Workspace changes"
+        @click="togglePanel('changes')"
+      >
+        <Icon name="file" :size="16" />
+      </button>
+      <button
+        class="icon-btn head-tool head-tool-wide"
+        :class="{ chosen: panel === 'search' }"
+        :aria-pressed="panel === 'search'"
+        aria-label="Search conversation"
+        title="Search conversation"
+        @click="togglePanel('search')"
+      >
+        <Icon name="search" :size="16" />
+      </button>
+      <button
+        class="icon-btn head-tool"
+        :class="{ chosen: panel === 'files' }"
+        :aria-pressed="panel === 'files'"
+        aria-label="Files"
+        title="Files"
+        @click="togglePanel('files')"
+      >
+        <Icon name="folder" :size="16" />
+      </button>
+      <button
+        class="icon-btn head-tool"
+        :class="{ chosen: terminalActive }"
+        :aria-pressed="terminalActive"
+        aria-label="Terminal"
+        title="Terminal"
+        @click="openTerminal()"
+      >
+        <Icon name="terminal" :size="16" />
+      </button>
+      <ScriptsMenu v-if="agent.workspaceId && api" :host-id="agent.hostId" :workspace-id="agent.workspaceId" :api="api" />
+    </template>
     <button
       v-if="agent.workspaceId"
       class="icon-btn head-tool"
@@ -202,7 +209,7 @@ onUnmounted(cancelHold);
       v-if="thread"
       class="icon-btn head-tool"
       aria-label="Thread actions"
-      title="Rename, pin, mark unread, archive"
+      :title="mode === 'bot' ? 'Rename, pin, archive, delete' : 'Rename, pin, mark unread, archive'"
       @click="emit('menu', $event)"
     >
       <Icon name="more" :size="16" />

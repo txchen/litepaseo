@@ -97,6 +97,7 @@ export class Notifier {
   private readonly isViewing: (key: string) => boolean;
   private readonly deviceActive: () => boolean;
   private readonly viewedSince: (key: string, at: number) => boolean;
+  private readonly isBot: (key: string) => boolean;
   private readonly hostLabel: (hostId: string) => string;
   private readonly waiting = new Set<string>();
   private readonly recent = new Map<string, number>();
@@ -116,6 +117,7 @@ export class Notifier {
     deviceActive?: () => boolean;
     /** The conversation was on a foreground screen at or after `at`. */
     viewedSince?: (key: string, at: number) => boolean;
+    isBot?: (key: string) => boolean;
     hostLabel: (hostId: string) => string;
     now?: () => number;
     schedule?: (run: () => void, ms: number) => () => void;
@@ -126,6 +128,7 @@ export class Notifier {
     this.isViewing = options.isViewing;
     this.deviceActive = options.deviceActive ?? (() => false);
     this.viewedSince = options.viewedSince ?? ((key) => options.isViewing(key));
+    this.isBot = options.isBot ?? (() => false);
     this.hostLabel = options.hostLabel;
     this.now = options.now ?? Date.now;
     this.schedule =
@@ -322,6 +325,9 @@ export class Notifier {
     const host = this.hostLabel(hostId);
     const target = entries.find((e) => e.kind === "attention") ?? newest;
     const base = { tag, url: `/?session=${encodeURIComponent(target.agent.key)}`, kind: target.kind, badge: this.waiting.size };
+    if (target.agent.workspaceId && this.isBot(target.agent.key)) {
+      return { ...base, title: "Bot", url: `/?bot=${encodeURIComponent(target.agent.workspaceId)}`, body: clip(target.detail, 240) };
+    }
     if (entries.length === 1) {
       const what = newest.kind === "attention" ? "needs your input" : newest.kind === "turn-failed" ? "turn failed" : "turn finished";
       return { ...base, title: `${project} · ${what}`, body: `${newest.detail} — ${host}`.slice(0, 240) };

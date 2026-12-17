@@ -1,0 +1,273 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { buildBotSystemPrompt } from "../shared/bot-prompt.ts";
+import { laneOf, type AgentSummary, type BotConfig, type BotLaunch, type BotState, type BotSummary, type BotThread } from "../shared/wire.ts";
+import { BotRepo, resolveBotHome, type ProjectSource } from "./bot-repo.ts";
+import { normalizeBotPath, type Hosts } from "./hosts.ts";
+import { notifyListeners } from "./listeners.ts";
+import { HttpError } from "./route-context.ts";
+import type { Store } from "./store.ts";
+import { VersionedCollection } from "./versioned-collection.ts";
+
+const required = ["backgroundWorkspaces", "entityMetadata", "creationLifecycle", "workspaceFileEditing", "fsEntryOps", "nonAgentMessageQueue"] as const;
+const metadata = { litepaseoBot: true, botId: "default" };
+
+export class BotManager {
+  readonly threads = new VersionedCollection<BotThread>();
+  private config: BotConfig | null;
+  private readonly store: Store;
+  private readonly hosts: Hosts;
+  private readonly listeners = new Set<() => void>();
+  private readonly stops: (() => void)[];
+  private readonly lanes = new Map<string, ReturnType<typeof laneOf>>();
+  private readonly counts = { needs_input: 0, running: 0, review: 0 };
+  private readonly pending = new Set<string>();
+  private disposed = false;
+
+  constructor(store: Store, hosts: Hosts) {
+    this.store = store;
+    this.hosts = hosts;
+    for (const [key] of store.settingsWithPrefix("bot-creation:")) store.setSetting(key, null);
+    this.config = store.botConfig();
+    this.stops = [hosts.onHostsChanged(() => this.changed()), hosts.onTransition((prev, next) => {
+      const key = (next ?? prev!).key;
+      const before = this.lanes.get(key);
+      if (before && before !== "done") this.counts[before]--;
+      this.lanes.delete(key);
+      if (next && hosts.botAgents.get(key)) this.count(next);
+      else if (!before) return;
+      this.changed();
+    })];
+    if (this.config) void this.activate(this.config);
+  }
+  private count(agent: AgentSummary) {
+    const lane = laneOf(agent.state);
+    this.lanes.set(agent.key, lane);
+    if (lane !== "done") this.counts[lane]++;
+  }
+  private changed() { notifyListeners(this.listeners); }
+  onChange(fn: () => void) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+  dispose() {
+    this.disposed = true;
+    for (const stop of this.stops) stop();
+    this.listeners.clear();
+  }
+  private problem(hostId: string) {
+    if (this.hosts.state(hostId) !== "connected") return "Host offline";
+    const info = this.hosts.get(hostId).driver.getLastServerInfoMessage?.();
+    const version = info?.version ?? "";
+    const [major, minor, patch] = version.replace(/^v/, "").split(".").map(x => parseInt(x, 10));
+    if (version !== "main" && !(major > 0 || (major === 0 && (minor > 21 || (minor === 21 && patch >= 6)))))
+      return "Upgrade Paseo to 0.21.6 or later.";
+    const missing = required.filter(k => info?.features?.[k] !== true);
+    return missing.length ? `Upgrade Paseo: missing ${missing.join(", ")}.` : null;
+  }
+  state(): BotState {
+    return { config: this.config, hosts: this.store.hosts().map(({ id, label }) => ({ id, label, problem: this.problem(id) })) };
+  }
+  summary(): BotSummary {
+    const enabled = !!this.config?.enabled;
+    const problem = this.config?.enabled && this.problem(this.config.hostId);
+    return { type: "bot-summary", enabled, counts: { ...this.counts }, alerts: problem ? [problem] : [] };
+  }
+  private async activate(config: BotConfig) {
+    this.config = config;
+    for (const t of this.threads.snapshot()) this.threads.delete(t.workspaceId);
+    const records = this.store.botThreads(config.hostId);
+    if (config.enabled) for (const t of records) if (!t.archivedAt && !t.deletedAt) this.threads.set(t.workspaceId, t);
+    await this.hosts.configureBot(config, records.map(t => t.workspaceId));
+    this.changed();
+  }
+  private current(config: BotConfig | null) {
+    if (this.disposed || this.config !== config) throw new HttpError(409, "Bot configuration changed. Refresh and retry.");
+  }
+  enabled() {
+    if (!this.config?.enabled) throw new HttpError(409, "Enable Bot first.");
+    return this.config;
+  }
+  private driver(hostId: string) {
+    const problem = this.problem(hostId);
+    if (problem) throw new HttpError(409, problem);
+    return this.hosts.get(hostId).driver;
+  }
+  repo() {
+    const { hostId, botCwd } = this.enabled();
+    return new BotRepo(this.driver(hostId), botCwd);
+  }
+  async exclusive<T>(key: string, fn: () => Promise<T>) {
+    if (this.pending.has(key)) throw new HttpError(409, "A Bot operation is already in progress.");
+    this.pending.add(key);
+    try { return await fn(); } finally { this.pending.delete(key); }
+  }
+  async enable({ hostId, botCwd, existing, ...launch }: BotLaunch & { hostId: string; botCwd: string; existing: boolean }) {
+    const before = this.config;
+    if (before?.enabled) throw new HttpError(409, "Bot is already enabled.");
+    const driver = this.driver(hostId);
+    const cwd = await resolveBotHome(driver, botCwd, existing ? "existing" : "new");
+    this.current(before);
+    const repo = new BotRepo(driver, cwd);
+    await repo.seed();
+    this.current(before);
+    const config: BotConfig = { ...launch, hostId, botCwd: cwd, enabled: true, configGeneration: (before?.configGeneration ?? 0) + 1 };
+    await this.sync(repo, config);
+    this.current(before);
+    if (this.driver(hostId) !== driver) throw new HttpError(409, "Host reconnected. Retry onboarding.");
+    this.store.setBotConfig(config);
+    await this.activate(config);
+    this.current(config);
+    return this.threads.snapshot()[0] ?? await this.newThread("New thread");
+  }
+  async disable(reason = "bot_disabled") {
+    const before = this.config;
+    if (!before?.enabled) return;
+    const config = { ...before, enabled: false, configGeneration: before.configGeneration + 1 };
+    this.store.transaction(() => {
+      this.store.setBotConfig(config);
+      this.store.revokeBotAgents(config.hostId);
+      this.store.db.prepare("UPDATE bot_schedules SET status='paused',pause_reason=? WHERE status='active'").run(reason);
+    });
+    await this.activate(config);
+  }
+  async removed(hostId: string) {
+    if (this.config?.hostId === hostId) await this.disable("bot_host_removed");
+  }
+  patch(input: Partial<BotLaunch>) {
+    const config = this.enabled();
+    this.config = { ...config, ...input, configGeneration: config.configGeneration + 1 };
+    this.store.setBotConfig(this.config);
+    this.hosts.syncBotConfig(this.config);
+    this.changed();
+  }
+  async repair() {
+    const config = this.enabled();
+    const repo = this.repo();
+    await resolveBotHome(this.driver(config.hostId), config.botCwd, "repair");
+    await repo.seed();
+    this.current(config);
+    await this.sync(repo, config);
+    this.current(config);
+    this.store.revokeBotAgents(config.hostId);
+    this.patch({});
+  }
+  async sync(repo = this.repo(), config = this.enabled()) {
+    const before = this.config;
+    let projectId: string | undefined;
+    const sources = await Promise.all(this.store.hosts().map(async ({ id: hostId, label }): Promise<ProjectSource> => {
+      const offline = { hostId, label, projects: null };
+      if (this.hosts.state(hostId) !== "connected") return offline;
+      try {
+        const { projects } = await this.hosts.get(hostId).api.projects.list();
+        return { hostId, label, projects: projects.flatMap(p => {
+          if (hostId === config.hostId && (p.projectId === config.projectId || normalizeBotPath(p.projectRootPath) === normalizeBotPath(config.botCwd))) {
+            projectId = p.projectId;
+            return [];
+          }
+          return [{ projectId: p.projectId, name: p.projectCustomName || p.projectDisplayName, path: p.projectRootPath }];
+        }) };
+      } catch { return offline; }
+    }));
+    this.current(before);
+    if (projectId && projectId !== config.projectId) {
+      config.projectId = projectId;
+      // Onboarding persists and activates its candidate only after seeding and sync succeed.
+      if (config === before) {
+        this.store.setBotConfig(config);
+        this.hosts.syncBotConfig(config);
+        this.changed();
+      }
+    }
+    await repo.sync(sources);
+  }
+  private launch(config: BotConfig, initialPrompt?: string) {
+    const { provider, model, modeId, thinkingOptionId, providerOptions } = config;
+    const agentId = randomUUID();
+    const cookie = randomBytes(32).toString("hex");
+    const agent = { agentId, provider, model, modeId, thinkingOptionId, providerOptions: providerOptions ?? {}, cwd: config.botCwd,
+      metadata, systemPrompt: buildBotSystemPrompt(config), env: { LITEPASEO_BOT_COOKIE: cookie }, initialPrompt };
+    return { agent, cookie };
+  }
+  async newThread(title: string, initialPrompt?: string) {
+    const config = this.enabled();
+    const { hostId, botCwd } = config;
+    const workspaceId = `wks_${randomBytes(8).toString("hex")}`;
+    const { agent, cookie } = this.launch(config, initialPrompt);
+    const driver = this.driver(hostId);
+    // Persist the creation identity before the RPC. An uncertain outcome must never enroll a different agent.
+    const creationKey = `bot-creation:${workspaceId}`;
+    this.store.setSetting(creationKey, agent.agentId);
+    let thread: BotThread;
+    try {
+      const result = await driver.createWorkspace({ workspaceId, idempotencyKey: agent.agentId, background: true, title, metadata,
+        source: { kind: "directory", path: botCwd }, agent });
+      this.current(config);
+      if (result.error || result.workspace?.id !== workspaceId || result.agent?.id !== agent.agentId)
+        throw new HttpError(409, result.error || "Bot thread creation failed.");
+      const now = Date.now();
+      thread = { workspaceId, hostId, title, pinned: false, createdAt: now, updatedAt: now, archivedAt: null, deletedAt: null };
+      this.store.transaction(() => {
+        config.projectId = result.workspace!.projectId;
+        this.store.setBotConfig(config);
+        this.store.saveBotThread(thread);
+        this.store.enrollBotAgent(hostId, workspaceId, agent.agentId, cookie);
+      });
+    } finally {
+      this.store.setSetting(creationKey, null);
+    }
+    this.hosts.syncBotConfig(config);
+    this.hosts.registerBotThread(workspaceId);
+    this.threads.set(workspaceId, thread);
+    this.changed();
+    return thread;
+  }
+  private thread(id: string, archived = false) {
+    const config = this.enabled();
+    const thread = this.store.botThread(id);
+    if (!thread || thread.hostId !== config.hostId || thread.deletedAt || !!thread.archivedAt !== archived)
+      throw new HttpError(404, "Bot thread not found.");
+    return thread;
+  }
+  async addAgent(workspaceId: string, initialPrompt?: string) {
+    const config = this.enabled();
+    const { hostId } = this.thread(workspaceId);
+    const { agent, cookie } = this.launch(config, initialPrompt);
+    const created = await this.driver(hostId).createAgent({ ...agent, workspaceId, idempotencyKey: agent.agentId });
+    this.current(config);
+    if (created.id !== agent.agentId) throw new HttpError(409, "Unexpected Bot agent identity.");
+    this.store.enrollBotAgent(hostId, workspaceId, agent.agentId, cookie);
+    return { id: created.id, key: `${hostId}:${created.id}` };
+  }
+  async update(id: string, action: { title: string } | { pinned: boolean } | "archive" | "delete" | "restore") {
+    const config = this.enabled();
+    const t = this.thread(id, action === "restore");
+    const archivedAt = t.archivedAt;
+    const driver = this.driver(t.hostId);
+    if (action === "restore") {
+      await driver.restoreWorkspace(id);
+      t.archivedAt = null;
+    } else if (action === "archive" || action === "delete") {
+      const result = await driver.archiveWorkspace(id);
+      if (result.canceled || result.error) throw new HttpError(409, result.error || "Archive canceled.");
+      t.archivedAt = this.store.botArchiveTime(t.hostId, id);
+      if (action === "delete") t.deletedAt = t.archivedAt;
+    } else if ("title" in action) {
+      await driver.setWorkspaceTitle(id, action.title);
+      t.title = action.title;
+    } else {
+      if (driver.getLastServerInfoMessage()?.features?.workspacePinning) await driver.setWorkspacePinned(id, action.pinned);
+      t.pinned = action.pinned;
+    }
+    this.current(config);
+    t.updatedAt = Date.now();
+    this.store.transaction(() => {
+      this.store.saveBotThread(t);
+      if (t.archivedAt) this.store.revokeBotAgents(t.hostId, id, t.archivedAt);
+      else if (action === "restore" && archivedAt !== null) this.store.restoreBotAgents(t.hostId, id, archivedAt);
+    });
+    if (t.archivedAt) this.threads.delete(id);
+    else this.threads.set(id, t);
+    this.changed();
+    return t;
+  }
+}

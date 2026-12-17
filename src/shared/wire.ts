@@ -17,6 +17,14 @@ export interface Permission {
  * looked at), done. `initializing` counts as running: work in flight, not a finished task.
  */
 export type AgentState = "needs_input" | "running" | "waiting" | "failed" | "unread" | "done";
+export const AGENT_STATE_PRIORITY: Record<AgentState, number> = {
+  needs_input: 0,
+  failed: 1,
+  running: 2,
+  waiting: 3,
+  unread: 4,
+  done: 5,
+};
 export type Lane = "needs_input" | "running" | "review" | "done";
 export const LANES: Lane[] = ["needs_input", "running", "review", "done"];
 export const laneOf = (state: AgentState): Lane =>
@@ -155,7 +163,48 @@ export interface Change<T> {
   value: T | null;
 }
 
+export interface BotLaunch {
+  provider: string;
+  model: string;
+  thinkingOptionId?: string;
+  modeId?: string;
+  providerOptions?: Record<string, unknown>;
+  enableGenUi?: boolean;
+}
+export interface BotConfig extends BotLaunch {
+  enabled: boolean;
+  configGeneration: number;
+  hostId: string;
+  botCwd: string;
+  projectId?: string;
+}
+export interface BotThread {
+  workspaceId: string;
+  hostId: string;
+  title: string;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+  archivedAt: number | null;
+  deletedAt: number | null;
+}
+export interface BotSummary {
+  type: "bot-summary";
+  enabled: boolean;
+  counts: Record<"needs_input" | "running" | "review", number>;
+  alerts: string[];
+}
+export interface BotState {
+  config: BotConfig | null;
+  hosts: { id: string; label: string; problem: string | null }[];
+}
+export type BotMessage =
+  | { type: "state"; state: BotState }
+  | { type: "agents"; generation: string; seq: number; snapshot?: AgentSummary[]; changes?: Change<AgentSummary>[] }
+  | { type: "threads"; generation: string; seq: number; snapshot?: BotThread[]; changes?: Change<BotThread>[] };
+
 export type DirectoryMessage =
+  | BotSummary
   | { type: "project-pins"; pins: Record<string, number> }
   | { type: "queue-summary"; version: number; summary: Record<string, { count: number; paused: boolean }> }
   | { type: "snapshot"; generation: string; seq: number; agents: AgentSummary[] }

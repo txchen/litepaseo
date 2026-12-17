@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -22,7 +23,7 @@ test("legacy migration backs up committed data and rolls back a failed migration
     old.close();
     const migrated = new Store(f.root);
     assert.equal(migrated.hosts()[0].connection, "secret");
-    assert.equal(migrated.db.prepare("PRAGMA user_version").get()!.user_version, 1);
+    assert.equal(migrated.db.prepare("PRAGMA user_version").get()!.user_version, 2);
     migrated.close();
     const backups = readdirSync(f.root).filter(n => n.startsWith("pre-migration"));
     assert.equal(backups.length, 1);
@@ -67,6 +68,10 @@ test("live WAL backup restores all persisted data with private permissions; corr
     store.addSession({ id: "s", secretHash: "hash", label: "phone", created: 0, lastSeen: 0, expires: 1e15 });
     store.savePushSubscription({ endpoint: "https://push.example/1", sessionId: "s", p256dh: "key", auth: "auth", prefs: { attention: true, turns: true }, created: 0 });
     store.saveBoard(0, [{ id: "card", title: "Saved", column: "Todo", hostId: null, agentId: null }]);
+    store.saveBotThread({ workspaceId: "w", hostId: "h", title: "Notes", pinned: true, createdAt: 10, updatedAt: 12, archivedAt: null, deletedAt: null });
+    store.enrollBotAgent("h", "w", "a", "cookie");
+    store.db.exec(`INSERT INTO bot_schedules(id,name,cron,timezone,prompt,target_mode,created_at,updated_at,status,pause_reason)
+      VALUES('1','Daily','0 0 * * *','UTC','test','new',0,0,'active',NULL),('2','Weekly','0 0 * * 0','UTC','test','new',0,0,'paused','manual')`);
     backup(home, archive);
     assert.throws(() => backup(home, archive), /exist/i);
     await restore(archive, target);
@@ -77,6 +82,11 @@ test("live WAL backup restores all persisted data with private permissions; corr
     assert.deepEqual(restored.pushSubscriptions(), store.pushSubscriptions());
     assert.equal(restored.setting("totp_secret"), "private-totp-key");
     assert.equal(restored.setting("vapid"), "private-push-key");
+    assert.deepEqual(restored.botThread("w"), store.botThread("w"));
+    assert.deepEqual(restored.botAgentToken("a"), store.botAgentToken("a"));
+    assert.deepEqual(restored.db.prepare("SELECT * FROM bot_schedules ORDER BY id").all().map(r => [r.status, r.pause_reason]),
+      [["paused", "restored_from_backup"], ["paused", "manual"]]);
+    assert.equal(store.db.prepare("SELECT status FROM bot_schedules WHERE id='1'").get()!.status, "active");
     restored.close();
     assert.equal(readFileSync(join(target, "token"), "utf8"), "a".repeat(64));
     assert.equal(statSync(target).mode & 0o777, 0o700);
@@ -92,4 +102,42 @@ test("live WAL backup restores all persisted data with private permissions; corr
     try { await assert.rejects(restore(archive, locked), /EADDRINUSE/); }
     finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   } finally { store.close(); f.cleanup(); }
+});
+
+test("restore validates the advertised schema and leaves v1 migration to Store startup", async () => {
+  const f = fixture();
+  try {
+    const home = join(f.root, "home"), archive = join(f.root, "backup"), target = join(f.root, "restored");
+    const store = new Store(home);
+    store.addHost("v1", "ws://example.invalid");
+    store.close();
+    writeFileSync(join(home, "token"), "legacy");
+    backup(home, archive);
+    const path = join(archive, "litepaseo.sqlite"), manifestPath = join(archive, "manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    const db = new DatabaseSync(path);
+    for (const row of db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'bot_%'").all())
+      db.exec(`DROP TABLE ${row.name}`);
+    db.close();
+    const publish = (schema: number) => {
+      manifest.schema = schema;
+      manifest.files["litepaseo.sqlite"] = createHash("sha256").update(readFileSync(path)).digest("hex");
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+    };
+    publish(2);
+    await assert.rejects(restore(archive, target), /no such table/);
+    publish(1);
+    await assert.rejects(restore(archive, target), /failed validation/);
+    const legacy = new DatabaseSync(path);
+    legacy.exec("PRAGMA user_version=1");
+    legacy.close();
+    publish(1);
+    await restore(archive, target);
+    const restored = new Store(target);
+    assert.equal(restored.hosts()[0].label, "v1");
+    assert.equal(restored.db.prepare("PRAGMA user_version").get()?.user_version, 2);
+    assert.equal(restored.db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name LIKE 'bot_%'").get()?.n, 6);
+    assert.ok(readdirSync(target).some(n => n.startsWith("pre-migration-v1-")));
+    restored.close();
+  } finally { f.cleanup(); }
 });

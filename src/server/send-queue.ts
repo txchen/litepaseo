@@ -80,7 +80,7 @@ export class ServerSendQueue {
   summary() {
     const result: Record<string, { count: number; paused: boolean }> = {};
     for (const e of this.entries) {
-      const a = this.hosts.agents.get(this.key(e));
+      const a = this.hosts.findAgent(this.key(e));
       const key = a?.workspaceId ? `${e.host}:${a.workspaceId}` : this.key(e);
       const item = result[key] ??= { count: 0, paused: false };
       item.count++; item.paused ||= !!(e.paused || e.error);
@@ -195,7 +195,7 @@ export class ServerSendQueue {
       const key = this.key(e);
       if (seen.has(key)) continue;
       seen.add(key);
-      const a = this.hosts.agents.get(key);
+      const a = this.hosts.findAgent(key);
       const client = this.hosts.clients.get(e.host);
       if (!a || client?.driver.getConnectionState().status !== "connected" || client.directory?.synced === false) continue;
       const idle = a.turnActive === false || (a.turnActive === undefined && a.status !== "running" && a.status !== "initializing");
@@ -208,7 +208,7 @@ export class ServerSendQueue {
   }
   private async dispatch(e: Entry, behavior: "steer" | "interrupt") {
     const key = this.key(e);
-    this.inflight.add(key); this.awaitTurn(key, this.hosts.agents.get(key)?.activityAt ?? 0);
+    this.inflight.add(key); this.awaitTurn(key, this.hosts.findAgent(key)?.activityAt ?? 0);
     e.sending = true; delete e.error;
     try { this.save(); } catch (error) {
       // Without a durable "sending" mark a restart could send it twice: do not send at all.

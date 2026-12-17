@@ -2,7 +2,7 @@ import { messageDeliveryModes } from "./message-delivery.ts";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { deriveAgentStateBucket, getAgentWaitingOn } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels, PARENT_SERVER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import type { AgentState, AgentSummary, EmptyProjectSummary, Permission, RewindMode, WorkspaceSummary } from "../shared/wire.ts";
+import { AGENT_STATE_PRIORITY, type AgentState, type AgentSummary, type EmptyProjectSummary, type Permission, type RewindMode, type WorkspaceSummary } from "../shared/wire.ts";
 import type { VersionedCollection } from "./versioned-collection.ts";
 import {
   HostMirror,
@@ -143,7 +143,7 @@ const agentAdapter: Adapter<AgentSnapshotPayload, Placement, ActivityMemo, Agent
       : { kind: "remove", id: u.agentId, generation: u.generation, seq: u.seq };
   },
   id: (agent) => agent.id,
-  excluded: (agent) => !!agent.archivedAt || !!agent.internal,
+  excluded: (agent, bot) => !!agent.archivedAt || !!agent.internal || (!bot && !!agent.background),
   summarize: (hostId, agent, project, previous) => {
     const memo = deriveActivity(
       {
@@ -172,8 +172,26 @@ export interface AgentFacts {
   features: NonNullable<AgentSnapshotPayload["features"]>;
 }
 
+interface BotPartition<T> {
+  enabled: () => boolean;
+  matches: (entry: BotEntry) => boolean;
+  collection: VersionedCollection<T>;
+}
+export interface BotEntry {
+  workspaceId?: string | null;
+  projectId?: string | null;
+  projectKey?: string | null;
+  projectRootPath?: string;
+  workspaceDirectory?: string;
+  rootPath?: string;
+  cwd?: string | null;
+  metadata?: Record<string, unknown> | null;
+}
+
 /** One daemon's active agents. */
 export class HostDirectory extends HostMirror<AgentSnapshotPayload, Placement, ActivityMemo, AgentSummary> {
+  private readonly bot?: BotPartition<AgentSummary> & { visible: (workspaceId: string) => boolean };
+  private readonly byWorkspace = new Map<string, Set<string>>();
   constructor(
     hostId: string,
     driver: DirectoryDriver,
@@ -181,8 +199,34 @@ export class HostDirectory extends HostMirror<AgentSnapshotPayload, Placement, A
     changed: () => void,
     transition?: Transition<AgentSummary>,
     onSynced?: () => void,
+    bot?: HostDirectory["bot"],
   ) {
     super(agentAdapter, hostId, driver, collection, changed, transition, onSynced);
+    this.bot = bot;
+  }
+  protected override includeBackground() { return !!this.bot?.enabled(); }
+  protected override destination(agent: AgentSnapshotPayload) {
+    if (this.bot?.matches(agent)) return this.bot.enabled() ? this.bot.collection : null;
+    // Paseo can omit agent.background on a background workspace. Wait for the workspace mirror.
+    if (agent.workspaceId && this.bot?.enabled() && !this.bot.visible(agent.workspaceId)) return null;
+    return this.collection;
+  }
+  protected override memberChanged(previous?: AgentSnapshotPayload, next?: AgentSnapshotPayload) {
+    if (!this.includeBackground() || previous?.workspaceId === next?.workspaceId) return;
+    if (previous?.workspaceId) {
+      const ids = this.byWorkspace.get(previous.workspaceId);
+      ids?.delete(previous.id);
+      if (!ids?.size) this.byWorkspace.delete(previous.workspaceId);
+    }
+    if (next?.workspaceId) {
+      let ids = this.byWorkspace.get(next.workspaceId);
+      if (!ids) this.byWorkspace.set(next.workspaceId, (ids = new Set()));
+      ids.add(next.id);
+    }
+  }
+  protected override onDisposed() { this.byWorkspace.clear(); }
+  reconcileWorkspace(id: string) {
+    for (const agentId of this.byWorkspace.get(id) ?? []) this.refresh(agentId);
   }
   /** Provider and capabilities from the live directory; undefined if the agent is not listed. */
   facts(agentId: string) {
@@ -205,6 +249,7 @@ export interface WorkspaceDescriptor {
   pinnedAt?: string | null;
   internal?: boolean;
   background?: boolean;
+  metadata?: Record<string, unknown>;
   archivingAt?: string | null;
   status: "needs_input" | "failed" | "running" | "waiting" | "attention" | "done";
   statusEnteredAt?: string | null;
@@ -308,7 +353,7 @@ const workspaceAdapter: Adapter<WorkspaceDescriptor, undefined, ActivityMemo, Wo
       : { kind: "remove", id: u.id, generation: u.generation, seq: u.seq };
   },
   id: (ws) => ws.id,
-  excluded: (ws) => !!ws.archivingAt || !!ws.internal || !!ws.background,
+  excluded: (ws, bot) => !!ws.archivingAt || !!ws.internal || (!bot && !!ws.background),
   summarize: (hostId, ws, _extra, previous) => {
     const memo = deriveActivity(
       {
@@ -327,15 +372,6 @@ const workspaceAdapter: Adapter<WorkspaceDescriptor, undefined, ActivityMemo, Wo
         : time(ws.activityAt) || memo.activityAt || time(ws.createdAt);
     return { summary: summarizeWorkspace(hostId, ws, activity), memo: { ...memo, activityAt: activity } };
   },
-};
-
-const AGENT_STATE_PRIORITY: Record<AgentState, number> = {
-  needs_input: 0,
-  failed: 1,
-  running: 2,
-  waiting: 3,
-  unread: 4,
-  done: 5,
 };
 
 /**
@@ -386,6 +422,7 @@ export function deriveWorkspaceAgentState(
 
 /** One daemon's workspaces (Paseo's threads) and projects with zero active workspaces. */
 export class HostWorkspaces extends HostMirror<WorkspaceDescriptor, undefined, ActivityMemo, WorkspaceSummary> {
+  private readonly bot?: BotPartition<WorkspaceSummary>;
   private readonly emptyProjects?: VersionedCollection<EmptyProjectSummary>;
   private readonly fallbackState?: (workspaceId: string) => AgentState | null;
   private readonly activeByProject = new Map<string, Set<string>>();
@@ -398,10 +435,22 @@ export class HostWorkspaces extends HostMirror<WorkspaceDescriptor, undefined, A
     changed: () => void,
     emptyProjects?: VersionedCollection<EmptyProjectSummary>,
     fallbackState?: (workspaceId: string) => AgentState | null,
+    bot?: BotPartition<WorkspaceSummary>,
+    onMembership?: (id: string) => void,
   ) {
-    super(workspaceAdapter, hostId, driver, collection, changed, (previous, next) => this.trackProject(previous, next));
+    super(workspaceAdapter, hostId, driver, collection, changed, (previous, next) => {
+      this.trackProject(previous, next);
+      if (!previous || !next) onMembership?.((next ?? previous!).id);
+    });
+    this.bot = bot;
     this.emptyProjects = emptyProjects;
     this.fallbackState = fallbackState;
+  }
+
+  protected override includeBackground() { return !!this.bot?.enabled(); }
+  protected override destination(ws: WorkspaceDescriptor) {
+    if (!this.bot?.matches({ ...ws, workspaceId: ws.id })) return this.collection;
+    return this.bot.enabled() ? this.bot.collection : null;
   }
 
   /** Re-evaluates one workspace's effective state when its agents change. */
@@ -439,6 +488,7 @@ export class HostWorkspaces extends HostMirror<WorkspaceDescriptor, undefined, A
 
   private upsertEmpty(descriptor: EmptyProjectDescriptor) {
     if (!this.emptyProjects || this.activeByProject.has(descriptor.projectId)) return;
+    if (this.bot?.matches(descriptor)) return this.removeEmpty(descriptor.projectId);
     const summary = summarizeEmptyProject(this.hostId, descriptor);
     const fingerprint = JSON.stringify(summary);
     const existing = this.emptyMembers.get(descriptor.projectId);

@@ -49,12 +49,13 @@ export interface MirrorAdapter<Raw, Extra, Memo, S extends { key: string }> {
   entry(entry: unknown): { raw: Raw; seq?: number; extra?: Extra };
   update(payload: unknown): MirrorUpsert<Raw, Extra> | MirrorRemove;
   id(raw: Raw): string;
-  excluded(raw: Raw): boolean;
+  excluded(raw: Raw, backgroundAllowed: boolean): boolean;
   summarize(hostId: string, raw: Raw, extra: Extra | undefined, previous?: Memo): { summary: S; memo: Memo };
   retain?(raw: Raw): unknown;
 }
 
 interface Member<Raw, Extra, Memo, S> {
+  destination: VersionedCollection<S> | null;
   raw: Raw;
   fingerprint: string;
   version?: number;
@@ -80,7 +81,7 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
   private readonly adapter: MirrorAdapter<Raw, Extra, Memo, S>;
   protected readonly hostId: string;
   private readonly driver: DirectoryDriver;
-  private readonly collection: VersionedCollection<S>;
+  protected readonly collection: VersionedCollection<S>;
   protected readonly changed: () => void;
   private readonly transition: Transition<S>;
   private readonly onSynced: () => void;
@@ -109,7 +110,8 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
   }
 
   protected retained(id: string): unknown {
-    return this.members.get(id)?.retained;
+    const member = this.members.get(id);
+    return member?.destination ? member.retained : undefined;
   }
 
   start() {
@@ -119,10 +121,10 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
 
   dispose() {
     const released = this.close();
+    this.cursor = undefined;
     this.stopStatus?.();
     for (const [id, member] of this.members) {
-      this.collection.delete(this.key(id));
-      this.transition(member.summary, null);
+      if (member.destination?.delete(this.key(id))) this.transition(member.summary, null);
     }
     if (this.members.size) this.changed();
     this.members.clear();
@@ -130,6 +132,9 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
     return released;
   }
 
+  protected includeBackground() { return false; }
+  protected destination(_raw: Raw): VersionedCollection<S> | null { return this.collection; }
+  protected memberChanged(_previous?: Raw, _next?: Raw) {}
   protected onSnapshotProcessed(_payload: DirectoryPayload, _full: boolean) {}
   protected onRawUpdate(_payload: unknown) {}
   protected onDisposed() {}
@@ -140,17 +145,7 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
   protected refresh(id: string) {
     const member = this.members.get(id);
     if (!member) return;
-    const { summary: base, memo } = this.adapter.summarize(this.hostId, member.raw, member.extra, member.memo);
-    const summary = this.postSummarize(member.raw, base);
-    const fingerprint = JSON.stringify(summary);
-    member.memo = memo;
-    if (member.fingerprint === fingerprint) return;
-    const previous = member.summary;
-    member.fingerprint = fingerprint;
-    member.summary = summary;
-    this.collection.set(summary.key, summary);
-    this.changed();
-    this.transition(previous, summary);
+    this.upsert(member.raw, member.version, true, member.extra);
   }
 
   private key(id: string) {
@@ -163,11 +158,15 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
     } else this.close();
   }
 
+  private query() {
+    return this.includeBackground() ? { ...this.adapter.base, includeBackground: true } : this.adapter.base;
+  }
+
   private open() {
     clearTimeout(this.retry);
     const token = ++this.token;
     const sync = this.driver.getLastServerInfoMessage()?.features?.directorySync === true;
-    const { base } = this.adapter;
+    const base = this.query();
     const subscription = this.adapter.observe(
       this.driver,
       sync ? { ...base, sync: this.cursor ?? {} } : { ...base, page: { limit: PAGE } },
@@ -234,7 +233,7 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
       entries = [...entries];
       let next = payload.pageInfo.nextCursor;
       while (next) {
-        const page = await this.adapter.fetch(this.driver, { ...this.adapter.base, page: { limit: PAGE, cursor: next } });
+        const page = await this.adapter.fetch(this.driver, { ...this.query(), page: { limit: PAGE, cursor: next } });
         if (token !== this.token) return;
         entries.push(...page.entries);
         next = page.pageInfo.hasMore ? page.pageInfo.nextCursor : null;
@@ -285,7 +284,8 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
 
   private upsert(raw: Raw, version?: number, force = false, extra?: Extra): boolean {
     const id = this.adapter.id(raw);
-    if (this.adapter.excluded(raw)) return this.remove(id, version, force);
+    const destination = this.destination(raw);
+    if (this.adapter.excluded(raw, !!destination && destination !== this.collection)) return this.remove(id, version, force);
     const member = this.members.get(id);
     if (!force && member?.version !== undefined && version !== undefined && version < member.version)
       return false;
@@ -295,15 +295,20 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
     const summary = this.postSummarize(raw, base);
     const fingerprint = JSON.stringify(summary);
     // A versionless update keeps the version guard of the last versioned one.
-    const next: Member<Raw, Extra, Memo, S> = { raw, fingerprint, version: version ?? member?.version, extra: kept, memo, summary, retained: this.adapter.retain?.(raw) };
+    const next: Member<Raw, Extra, Memo, S> = { raw, destination, fingerprint, version: version ?? member?.version, extra: kept, memo, summary, retained: this.adapter.retain?.(raw) };
     this.members.set(id, next);
-    if (member?.fingerprint === fingerprint) {
+    this.memberChanged(member?.raw, raw);
+    if (member?.destination === destination && member.fingerprint === fingerprint) {
       next.summary = member.summary;
       return true;
     }
-    this.collection.set(summary.key, summary);
-    this.changed();
-    this.transition(member?.summary ?? null, summary);
+    if (member?.destination !== destination) member?.destination?.delete(summary.key);
+    destination?.set(summary.key, summary);
+    if (destination || member?.destination) {
+      this.changed();
+      if (member?.destination && member.destination !== destination) this.transition(member.summary, null);
+      if (destination) this.transition(member?.destination === destination ? member.summary : null, summary);
+    }
     return true;
   }
 
@@ -313,7 +318,9 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
     if (!force && member.version !== undefined && version !== undefined && version < member.version)
       return false;
     this.members.delete(id);
-    this.collection.delete(this.key(id));
+    this.memberChanged(member.raw);
+    if (!member.destination) return true;
+    member.destination.delete(this.key(id));
     this.changed();
     this.transition(member.summary, null);
     return true;

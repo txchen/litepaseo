@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import type { HostState, WorkspaceSummary } from "../shared/wire.ts";
+import type { BotSummary, HostState, WorkspaceSummary } from "../shared/wire.ts";
 import type { DirectoryStore, ProjectGroup } from "./directory-store.ts";
 import type { StreamState } from "./event-stream.ts";
 import Icon from "./Icon.vue";
@@ -8,7 +8,7 @@ import SessionList from "./SessionList.vue";
 import { cycleTheme, theme } from "./theme.ts";
 import UsagePanel, { type UsageReport } from "./UsagePanel.vue";
 
-export type Tab = "chat" | "board" | "hosts" | "settings" | "schedules";
+export type Tab = "bot" | "chat" | "board" | "hosts" | "settings" | "schedules";
 
 /**
  * The sidebar, as in Paseo: search and the few pages, the workspace list with its grouping and
@@ -29,6 +29,7 @@ const props = defineProps<{
   usageLoading: boolean;
   directoryState: StreamState;
   tab: Tab;
+  botSummary?: BotSummary;
 }>();
 const query = defineModel<string>("query", { required: true });
 const hideDone = defineModel<boolean>("hideDone", { required: true });
@@ -136,6 +137,15 @@ defineExpose({
         <span v-if="countSummary" class="board-counts" aria-hidden="true">
           <template v-for="(count, lane) in counts" :key="lane">
             <span v-if="count" class="count" :class="lane">{{ count }}</span>
+          </template>
+        </span>
+      </button>
+      <button class="side-row" aria-label="Bot" :class="{ chosen: tab === 'bot' }" @click="emit('openTab', 'bot')">
+        <Icon name="bot" :size="15" />Bot
+        <span v-if="botSummary?.enabled" class="board-counts">
+          <span v-if="botSummary.alerts.length" :title="botSummary.alerts.join(', ')"><Icon name="alert" :size="14" /></span>
+          <template v-for="(count, lane) in botSummary.counts" :key="lane">
+            <span v-if="count" class="count" :class="lane" :title="lane.replace('_', ' ')">{{ count }}</span>
           </template>
         </span>
       </button>

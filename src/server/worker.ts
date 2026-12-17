@@ -24,13 +24,13 @@ export async function runWorker(directory: string, webRoot: string) {
   if (!existsSync(tokenPath)) writeFileSync(tokenPath, generateToken(), { mode: 0o600, flag: "wx" });
   const store = new Store(directory), hosts = new Hosts();
   seedLocalHost(store, process.env.LITEPASEO_AUTO_LOCAL_HOST);
-  for (const host of store.hosts()) {
-    try { hosts.add(host); } catch { console.error("Could not initialize host", host.id); }
-  }
   const config = effectiveConfig(store, process.env);
   const port = Number(config.port.value), hostname = config.bind.value;
   let localOrigin: string | undefined;
   const app = createApp(store, hosts, tokenFile(tokenPath), webRoot, { localOrigin: () => localOrigin, pushSubject: config["push-subject"].value, compression: config.compression.value !== "off" });
+  for (const host of store.hosts()) {
+    try { hosts.add(host); } catch { console.error("Could not initialize host", host.id); }
+  }
   const server = serve({ fetch: app.fetch, port, hostname });
   app.dictationStreams.attach(server as import("node:http").Server);
   let stopping = false;

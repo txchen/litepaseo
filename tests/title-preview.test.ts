@@ -40,7 +40,7 @@ test("generate-title validates settings and context, retries legacy token field 
   };
   let calls = 0;
   registerSuggestionRoutes(app, {
-    store, hosts: { get: () => ({ driver }), agents: new Map([["h:a", { title: "Old" }]]) },
+    store, hosts: { get: () => ({ driver }), findAgent: (key: string) => key === "h:a" ? { title: "Old" } : undefined },
     fetch: async (url: string, init: { body: string }) => {
       assert.equal(url, "https://example.test/v1/chat/completions");
       const body = JSON.parse(init.body);

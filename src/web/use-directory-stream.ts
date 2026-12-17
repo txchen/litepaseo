@@ -1,5 +1,5 @@
 import { onUnmounted, ref, shallowRef, type Ref } from "vue";
-import type { AgentSummary, DirectoryMessage, HostState, WorkspaceSummary } from "../shared/wire.ts";
+import type { AgentSummary, BotSummary, DirectoryMessage, HostState, WorkspaceSummary } from "../shared/wire.ts";
 import { DirectoryStore, comparePinnedFirst } from "./directory-store.ts";
 import { openStream, type StreamState } from "./event-stream.ts";
 import { safeGetItem, safeSetItem } from "./safe-storage.ts";
@@ -14,6 +14,7 @@ function readJson<T>(key: string, fallback: T): T {
 }
 
 export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: () => void) {
+  const botSummary = shallowRef<BotSummary>();
   const hosts = shallowRef<HostState[]>([]);
   const directory = new DirectoryStore<WorkspaceSummary>({
     collapsed: readJson<string[]>("litepaseo-collapsed-projects", []),
@@ -45,7 +46,8 @@ export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: ()
       },
       onMessage: (data) => {
         const message = data as DirectoryMessage;
-        if (message.type === "project-pins") applyProjectPins(message.pins);
+        if (message.type === "bot-summary") botSummary.value = message;
+        else if (message.type === "project-pins") applyProjectPins(message.pins);
         else if (message.type === "queue-summary") composer.applyQueueSummary(message.summary, message.version);
         else if (message.type === "hosts") {
           hosts.value = message.hosts;
@@ -70,5 +72,5 @@ export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: ()
     directoryStream = null;
   }
   onUnmounted(closeDirectory);
-  return { hosts, directory, agentDirectory, directoryState, serverVersion, openDirectory, closeDirectory };
+  return { botSummary, hosts, directory, agentDirectory, directoryState, serverVersion, openDirectory, closeDirectory };
 }

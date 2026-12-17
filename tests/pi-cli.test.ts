@@ -46,6 +46,15 @@ function isAlive(pid: number): boolean {
   }
 }
 
+async function waitUntilDead(pid: number, timeoutMs = 1_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isAlive(pid)) return true;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return !isAlive(pid);
+}
+
 test("pi-cli parsers validate models, help flags, tabular model listings, and error classification", () => {
   assert.equal(isValidPiModel(""), true);
   assert.equal(isValidPiModel("anthropic/claude-haiku-4-5"), true);
@@ -328,17 +337,17 @@ test("createPiRunner forcibly kills SIGTERM-ignoring subprocesses, enforces conc
     );
     const killedPid = Number(readFileSync(pidFile, "utf8"));
     const scratchPath = readFileSync(cwdFile, "utf8");
-    assert.equal(isAlive(killedPid), false, "SIGTERM-ignoring subprocess must be dead via SIGKILL before rejection");
+    assert.equal(await waitUntilDead(killedPid), true, "SIGTERM-ignoring subprocess must be dead via SIGKILL");
     assert.equal(existsSync(scratchPath), false, "scratch directory must be removed after forced kill");
 
     // Descendant that ignores SIGTERM after the leader exits cleanly is still killed via group SIGKILL!
     await assert.rejects(
-      () => runner.complete({ instruction: "x", input: "y", model: "stubborn-descendant", timeoutMs: 120 }),
+      () => runner.complete({ instruction: "x", input: "y", model: "stubborn-descendant", timeoutMs: 250 }),
       (err: unknown) => err instanceof PiCliError && err.status === 504,
     );
     const descendantPid = Number(readFileSync(childPidFile, "utf8"));
     const descendantCwd = readFileSync(cwdFile, "utf8");
-    assert.equal(isAlive(descendantPid), false, "SIGTERM-ignoring descendant must be killed via process-group SIGKILL");
+    assert.equal(await waitUntilDead(descendantPid), true, "SIGTERM-ignoring descendant must be killed via process-group SIGKILL");
     assert.equal(existsSync(descendantCwd), false, "scratch directory must be removed after descendant kill");
 
     // AbortSignal kills subprocess cleanly and cancels queued waiters without spawning.

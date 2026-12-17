@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { CONFIG_KEYS } from "./config.ts";
 
 interface ServiceOptions { platform: string; home: string; directory: string; node: string; cli: string; env: NodeJS.ProcessEnv; uid: number }
-const SERVICE_ENV_KEYS = ["PATH", ...Object.values(CONFIG_KEYS).map((entry) => entry.env), "LITEPASEO_LOG_BYTES", "LITEPASEO_LOG_ARCHIVES"];
+const SERVICE_ENV_KEYS = ["PATH", ...Object.values(CONFIG_KEYS).map((entry) => entry.env), "LITEPASEO_LOG_BYTES", "LITEPASEO_LOG_ARCHIVES", "LITEPASEO_PI_PATH"];
 const checked = (value: string) => { if (/[\x00-\x1f\x7f]/.test(value)) throw new Error("Service configuration cannot contain control characters."); return value; };
 const quote = (value: string) => '"' + checked(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%") + '"';
 const xml = (value: string) => checked(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");

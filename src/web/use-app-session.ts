@@ -17,9 +17,14 @@ export function useAppSession({ onEnter, onSignedOut, openSession }: {
   const { api, action, busy, error } = useApi({ authenticated, onUnauthorized: () => signOut("ended") });
   const board = ref<Board>({ revision: 0, cards: [] });
   const suggestionsReady = ref(false);
+  const autoTitleReady = ref(false);
   watch(authenticated, (ok) => {
-    if (!ok) { suggestionsReady.value = false; return; }
-    void api("/next-suggestion").then((s) => { suggestionsReady.value = !!s?.configured; }).catch(() => {});
+    if (!ok) { suggestionsReady.value = false; autoTitleReady.value = false; return; }
+    void api("/next-suggestion").then((s) => {
+      const configured = !!s?.configured;
+      suggestionsReady.value = configured && s?.autoSuggestions !== false;
+      autoTitleReady.value = configured && s?.autoTitle !== false;
+    }).catch(() => {});
   }, { immediate: true });
 
   /**
@@ -82,5 +87,5 @@ export function useAppSession({ onEnter, onSignedOut, openSession }: {
   }
   navigator.serviceWorker?.addEventListener("message", onServiceWorkerMessage);
   onUnmounted(() => navigator.serviceWorker?.removeEventListener("message", onServiceWorkerMessage));
-  return { authInfo, authenticated, instanceName, instanceLabel, board, suggestionsReady, api, action, busy, error, loadAuth, login, signOut };
+  return { authInfo, authenticated, instanceName, instanceLabel, board, suggestionsReady, autoTitleReady, api, action, busy, error, loadAuth, login, signOut };
 }

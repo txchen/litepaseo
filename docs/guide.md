@@ -11,7 +11,7 @@ Detailed setup, feature configuration, security, and CLI reference for LitePaseo
 - [Navigation and search](#navigation-and-search)
 - [Host settings](#host-settings)
 - [Voice input](#voice-input)
-- [Next message suggestions](#next-message-suggestions)
+- [AI helper (suggestions & auto-title)](#ai-helper-suggestions--auto-title)
 - [Instance name](#instance-name)
 - [Everyday commands & autostart](#everyday-commands--autostart)
 - [Configuration](#configuration)
@@ -95,9 +95,19 @@ LitePaseo uses a Realtime transcription connection when supported; file-only ser
 
 List every language you speak, such as `zh, en` when mixing languages. Under **Vocabulary**, add names and terms the model should spell correctly. `gpt-transcribe` receives these as `languages[]` and `keywords[]`; Whisper-style models (`whisper-1`, `gpt-4o(-mini)-transcribe`, Groq, local Whisper servers) receive a single `language` (when exactly one is listed) and vocabulary as a `prompt`. If a model rejects the language field, LitePaseo retries once with the other format.
 
-## Next message suggestions
+## AI helper (suggestions & auto-title)
 
-Set up one OpenAI-compatible chat endpoint in **Settings → Next message suggestions** to predict an editable follow-up prompt after completed turns across all connected hosts—without installing any daemon plugin. Press `Tab` in an empty composer to accept a suggestion, and use **Test** in Settings to verify the endpoint. API keys are origin-bound and stay on the LitePaseo server.
+Configure an AI helper in **Settings → AI helper** to power two features across all connected hosts without installing any daemon plugin:
+
+- **Next-message suggestions**: predicts an editable follow-up prompt after completed turns (`Tab` in an empty composer to accept).
+- **Auto-title sessions**: generates a short session title on demand from a thread menu.
+
+Each feature can be toggled independently once configured. Two backends are supported:
+
+- **OpenAI-compatible API**: set a base URL, API key, and model (API keys are origin-bound and stay on the LitePaseo server).
+- **Local Pi CLI**: reuses providers already logged into `pi` on the LitePaseo server without entering an API key. LitePaseo detects available models via `pi --list-models` and runs `pi -p` isolated in an empty temporary directory with tools, extensions, sessions, and thinking disabled. Choose a fast, lightweight model (such as Haiku, Flash, or mini) to keep latency and quota usage low. If `pi` is outside `PATH`, set `LITEPASEO_PI_PATH` (preserved by `litepaseo service install`).
+
+Use **Test** in Settings to verify either backend.
 
 ## Instance name
 

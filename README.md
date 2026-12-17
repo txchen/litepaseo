@@ -56,7 +56,7 @@ Browser streams carry only changed rows (or clean resets), idle conversations st
 - **Rich reading & structured cards**: instant switching with preserved scroll anchors, selection quote bar, Markdown table GFM/PNG export, zoomable image gallery, grouped tool calls with **Block Details**, live Todo checklists, and read-only subagent views.
 - **Model Picker, provider switching & native queues**: searchable cross-provider model picker (`Cmd/Ctrl+/`), one-tap Agent Profiles, **mid-chat provider switching** on Paseo 0.19, host-native persistent message queues (with server fallback), Steer/Interrupt, and Rewind.
 - **Git, files, terminals & tunnels**: full diff/commit/PR **Changes** panel with inline review comments, searchable **Files** viewer, xterm terminals, and `paseo.json` script runner with public HTTPS tunnel sharing.
-- **Host settings, usage & mobile PWA**: full Host Settings (Agent tools, providers, profiles, Plugin Gallery & Scorecards, Tailscale, connected devices), cross-host usage & quota forecasts, installable PWA with per-device Web Push, plus centralized **Voice input** and **Next message suggestions**.
+- **Host settings, usage & mobile PWA**: full Host Settings (Agent tools, providers, profiles, Plugin Gallery & Scorecards, Tailscale, connected devices), cross-host usage & quota forecasts, installable PWA with per-device Web Push, plus centralized **Voice input** and **AI helper** (next-message suggestions & auto-title via OpenAI-compatible API or local Pi CLI).
 
 <details>
 <summary><strong>Full feature breakdown</strong></summary>
@@ -121,7 +121,7 @@ LitePaseo server (Node.js + Hono + SQLite)
 
 ## Documentation
 
-- **[Full Guide](docs/guide.md)** — Interactive UI, Host Settings, Voice input, Next message suggestions, Push notifications, CLI & configuration.
+- **[Full Guide](docs/guide.md)** — Interactive UI, Host Settings, Voice input, AI helper (suggestions & auto-title), Push notifications, CLI & configuration.
 - **[Troubleshooting](docs/troubleshooting.md)** — slow timeline diagnostics, proxy SSE buffering, Web Push fixes, and Paseo 0.19 relay E2EE errors.
 - **[Cloudflare Access Setup](docs/cloudflare-access.md)** — securing remote and mobile access.
 - **[Provider Message Delivery](docs/provider-message-delivery.md)** — Queue, Steer, and Interrupt support by provider.

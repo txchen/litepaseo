@@ -74,7 +74,7 @@ const { width: panelWidth, setWidth: setPanelWidth, startResize: startPanelResiz
   useResizableWidth("litepaseo-panel-width", { min: 280, max: 900, initial: 420, direction: -1 }, resizing);
 
 const {
-  authInfo, authenticated, instanceName, instanceLabel, board, suggestionsReady,
+  authInfo, authenticated, instanceName, instanceLabel, board, suggestionsReady, autoTitleReady,
   api, action, busy, error, loadAuth, login, signOut,
 } = useAppSession({
   onEnter() {
@@ -149,7 +149,12 @@ const composer = useComposer({
   showLatest: () => conversation.value?.showLatest(),
   baselineSeqEnd: () => conversation.value?.latestSeqEnd() ?? -1,
 });
-const { prompt, autosize, queueSummary, offerSuggestion, dictationReady, showNotice } = composer;
+const { prompt, autosize, queueSummary, offerSuggestion, clearNativeSuggestions, dictationReady, showNotice } = composer;
+function applySuggestionsState(state: { suggestions: boolean; autoTitle: boolean; reset?: boolean }) {
+  suggestionsReady.value = state.suggestions;
+  autoTitleReady.value = state.autoTitle;
+  if (!state.suggestions || state.reset) clearNativeSuggestions();
+}
 function addTimelineTextToChat(key: string, text: string) {
   if (key !== selectedKey.value || !chatPaneVisible.value || activeFile.value || terminalActive.value || !text) return;
   prompt.value = prompt.value.trim() ? `${prompt.value}\n\n${text}` : text;
@@ -697,7 +702,7 @@ function clearTitle() {
   clearTimeout(titleTimer);
   titleNotice.value = undefined;
 }
-provide(AUTO_TITLE, computed(() => suggestionsReady.value ? autoTitle : null));
+provide(AUTO_TITLE, computed(() => autoTitleReady.value ? autoTitle : null));
 function autoTitle(agent: AgentSummary) {
   if (busy.value || titleNotice.value?.pending) return;
   clearTitle();
@@ -706,7 +711,7 @@ function autoTitle(agent: AgentSummary) {
   void action(async () => {
     try {
       const base = path(agent);
-      const { title, previousTitle } = await api(base + "/generate-title", "POST", undefined, 25_000);
+      const { title, previousTitle } = await api(base + "/generate-title", "POST", undefined, 30_000);
       if (titleNotice.value !== pending) return;
       const prev = previousTitle?.trim() ?? "";
       const undo = () => {
@@ -1035,7 +1040,7 @@ onUnmounted(() => {
         @signed-out="signOut('user')"
         @totp-changed="(on) => authInfo && (authInfo.totp = on)"
         @dictation-changed="(on) => (dictationReady = on)"
-        @suggestions-changed="(on) => (suggestionsReady = on)"
+        :on-suggestions-changed="applySuggestionsState"
       />
 
       <!-- Hosts -->

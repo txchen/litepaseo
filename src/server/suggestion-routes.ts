@@ -8,8 +8,10 @@ import {
   type SuggestionMessage,
   nextSuggestionConfig,
   nextSuggestionSettings,
+  resolveNextSuggestionUpdate,
   saveNextSuggestion,
 } from "./next-suggestion.ts";
+import { createPiRunner } from "./pi-cli.ts";
 import { errorMessage, type App, type RouteContext } from "./route-context.ts";
 
 const PredictRequest = z.object({
@@ -25,13 +27,42 @@ const PredictRequest = z.object({
     .max(20),
 });
 
-export function registerSuggestionRoutes(app: App, { store, fetch, hosts }: RouteContext) {
+export function registerSuggestionRoutes(app: App, { store, fetch, hosts, pi }: RouteContext) {
   const cache = new NextSuggestionCache();
+  const piRunner = pi ?? createPiRunner();
+  let settingsRevision = 0;
 
   app.get("/api/next-suggestion", (c) => c.json(nextSuggestionSettings(store)));
+  app.get("/api/next-suggestion/pi", async (c) => c.json(await piRunner.detect()));
   app.put("/api/next-suggestion", async (c) => {
     try {
-      const saved = saveNextSuggestion(store, await c.req.json());
+      const body = await c.req.json();
+      const revisionBefore = settingsRevision;
+      const savedBefore = nextSuggestionConfig(store);
+      const candidate = resolveNextSuggestionUpdate(savedBefore, body);
+
+      if (candidate.provider === "pi") {
+        const wantsActive = candidate.autoSuggestions || candidate.autoTitle;
+        const isOnlyDisabling =
+          savedBefore?.provider === "pi" &&
+          savedBefore.model === candidate.model &&
+          (!candidate.autoSuggestions || savedBefore.autoSuggestions) &&
+          (!candidate.autoTitle || savedBefore.autoTitle);
+        if (wantsActive && !isOnlyDisabling) {
+          const check = piRunner.checkAvailable
+            ? await piRunner.checkAvailable(candidate.model)
+            : await piRunner.detect();
+          if (!check.available) {
+            return c.json({ error: check.error || "Pi CLI is not available on this server." }, 400);
+          }
+          if (settingsRevision !== revisionBefore) {
+            return c.json({ error: "AI helper settings changed while validating; please try again." }, 409);
+          }
+        }
+      }
+
+      const saved = saveNextSuggestion(store, body);
+      settingsRevision++;
       cache.clear();
       return c.json(saved);
     } catch (error) {
@@ -41,12 +72,14 @@ export function registerSuggestionRoutes(app: App, { store, fetch, hosts }: Rout
   });
   app.delete("/api/next-suggestion", (c) => {
     clearNextSuggestion(store);
+    settingsRevision++;
     cache.clear();
     return c.json(nextSuggestionSettings(store));
   });
   app.post("/api/next-suggestion/test", async (c) => {
     const config = nextSuggestionConfig(store);
-    if (!config) return c.json({ error: "Suggestion service is not configured." }, 409);
+    if (!config) return c.json({ error: "AI helper is not configured." }, 409);
+    const { signal } = c.req.raw;
     try {
       const text = await generateNextSuggestion(
         config,
@@ -55,9 +88,13 @@ export function registerSuggestionRoutes(app: App, { store, fetch, hosts }: Rout
           { role: "assistant", text: "Fixed the test and the build passes." },
         ],
         fetch,
+        piRunner,
+        signal,
       );
+      if (signal.aborted) return new Response(null, { status: 499 });
       return c.json({ ok: true, sample: text || "(empty suggestion)" });
     } catch (error) {
+      if (signal.aborted) return new Response(null, { status: 499 });
       if (error instanceof NextSuggestionError) return c.json({ error: error.message }, error.status);
       throw error;
     }
@@ -65,7 +102,8 @@ export function registerSuggestionRoutes(app: App, { store, fetch, hosts }: Rout
 
   app.post("/api/hosts/:host/agents/:agent/generate-title", async (c) => {
     const config = nextSuggestionConfig(store);
-    if (!config) return c.json({ error: "Configure an OpenAI-compatible endpoint in Settings first." }, 409);
+    if (!config) return c.json({ error: "Configure an AI helper in Settings first." }, 409);
+    if (!config.autoTitle) return c.json({ error: "AI session renaming is turned off in Settings." }, 409);
     const { host, agent } = c.req.param();
     const { driver } = hosts.get(host);
     const { signal } = c.req.raw;
@@ -86,7 +124,7 @@ export function registerSuggestionRoutes(app: App, { store, fetch, hosts }: Rout
     }
     if (!messages.length) return c.json({ error: "No user or assistant text to title." }, 400);
     try {
-      const title = await generateTitle(config, messages, fetch, signal);
+      const title = await generateTitle(config, messages, fetch, signal, piRunner);
       if (signal.aborted) return new Response(null, { status: 499 });
       const previousTitle = hosts.agents.get(`${host}:${agent}`)?.title ?? "";
       await driver.updateAgent(agent, { name: title });
@@ -100,13 +138,20 @@ export function registerSuggestionRoutes(app: App, { store, fetch, hosts }: Rout
 
   app.post("/api/hosts/:host/agents/:agent/next-suggestion", async (c) => {
     const config = nextSuggestionConfig(store);
-    if (!config) return c.json({ status: "disabled", text: "" });
+    if (!config || !config.autoSuggestions) return c.json({ status: "disabled", text: "" });
     const input = PredictRequest.parse(await c.req.json());
     const key = `${c.req.param("host")}:${c.req.param("agent")}:${input.lastSeqEnd}`;
+    const { signal } = c.req.raw;
     try {
-      const text = await cache.getOrRun(key, () => generateNextSuggestion(config, input.messages, fetch));
+      const text = await cache.getOrRun(
+        key,
+        (sharedSignal) => generateNextSuggestion(config, input.messages, fetch, piRunner, sharedSignal),
+        signal,
+      );
+      if (signal.aborted) return new Response(null, { status: 499 });
       return c.json({ status: text ? "ready" : "empty", text });
     } catch (error) {
+      if (signal.aborted) return new Response(null, { status: 499 });
       if (error instanceof NextSuggestionError) return c.json({ error: error.message }, error.status);
       throw error;
     }

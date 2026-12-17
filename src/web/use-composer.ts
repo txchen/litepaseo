@@ -324,10 +324,15 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
 
   // Rows ask through these; each conversation's newest ready one is its Tab completion, kept
   // while the conversation is cached out of view.
-  const suggestions = reactive(new Map<string, { seqStart: number; text: string }>());
-  function offerSuggestion(key: string, seqStart: number, text: string) {
+  const suggestions = reactive(new Map<string, { seqStart: number; text: string; source: "native" | "plugin" }>());
+  function offerSuggestion(key: string, seqStart: number, text: string, source: "native" | "plugin" = "native") {
     const current = suggestions.get(key);
-    if (!current || seqStart >= current.seqStart) suggestions.set(key, { seqStart, text });
+    if (!current || seqStart >= current.seqStart) suggestions.set(key, { seqStart, text, source });
+  }
+  function clearNativeSuggestions() {
+    for (const [key, value] of suggestions) {
+      if (value.source === "native") suggestions.delete(key);
+    }
   }
   provide(SUGGESTIONS, {
     predict: (token) => {
@@ -344,7 +349,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     },
     send: (text) => void sendText(text),
     offer: (seqStart, text) => {
-      if (active.value) offerSuggestion(active.value.key, seqStart, text);
+      if (active.value) offerSuggestion(active.value.key, seqStart, text, "plugin");
     },
   });
   const composerSuggestion = computed(() => {
@@ -531,7 +536,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     queued, queueSummary, applyQueueSummary, resetQueueSync, editingQueued, queuedText, controlQueue, removeQueued, beginEditQueued, editQueued, interruptWith,
     dictationReady, loadDictation, notice, showNotice,
     behavior, running, deliveryModes, deliveryMode,
-    offerSuggestion, composerSuggestion,
+    offerSuggestion, clearNativeSuggestions, composerSuggestion,
     send, sendText, stop, respond,
     signedOut,
   };

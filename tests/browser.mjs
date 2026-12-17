@@ -1625,6 +1625,82 @@ try {
   await expect(failureToggle).not.toBeChecked();
   await pushPage.close();
 
+  // AI helper: editing OpenAI never probes Pi, switching to Pi warns and probes on demand,
+  // and a failed switch toggle rolls back the checkbox to match persisted state.
+  const aiPage = await browser.newPage({ storageState: await page.context().storageState() });
+  aiPage.on("pageerror", (e) => errors.push(e.message));
+  let piProbes = 0;
+  let failNextToggle = false;
+  let aiConfig = {
+    configured: true,
+    provider: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+    keyHint: "…9999",
+    autoSuggestions: true,
+    autoTitle: true,
+  };
+  await aiPage.route("**/api/stream**", (route) => route.fulfill(sse(hostsEvent, workspacesEvent)));
+  await aiPage.route("**/api/next-suggestion/pi", (route) => {
+    piProbes++;
+    return route.fulfill({
+      json: { available: true, version: "1.10.0", models: ["anthropic/claude-haiku-4-5", "openai/gpt-4o-mini"] },
+    });
+  });
+  await aiPage.route("**/api/next-suggestion", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: aiConfig });
+    if (route.request().method() === "PUT") {
+      if (failNextToggle) {
+        failNextToggle = false;
+        return route.fulfill({ status: 400, json: { error: "Pi CLI is temporarily unavailable." } });
+      }
+      const body = route.request().postDataJSON();
+      aiConfig = body.provider === "pi"
+        ? {
+            configured: true,
+            provider: "pi",
+            baseUrl: "",
+            model: body.model ?? "",
+            keyHint: "",
+            autoSuggestions: body.autoSuggestions ?? true,
+            autoTitle: body.autoTitle ?? true,
+          }
+        : {
+            configured: true,
+            provider: "openai",
+            baseUrl: body.baseUrl || "https://api.openai.com/v1",
+            model: body.model || "gpt-4o-mini",
+            keyHint: "…9999",
+            autoSuggestions: body.autoSuggestions ?? true,
+            autoTitle: body.autoTitle ?? true,
+          };
+      return route.fulfill({ json: aiConfig });
+    }
+    return route.continue();
+  });
+  await aiPage.goto(`http://127.0.0.1:${port}`);
+  await aiPage.getByRole("button", { name: "Settings", exact: true }).click();
+  await aiPage.getByText("OpenAI API · gpt-4o-mini").waitFor();
+  await aiPage.getByRole("button", { name: "Edit", exact: true }).last().click();
+  assert.equal(piProbes, 0, "editing OpenAI must not probe local Pi CLI");
+  await aiPage.getByRole("radio", { name: "Local Pi CLI" }).click();
+  await aiPage.getByText("Local Pi CLI v1.10.0 detected on this server.").waitFor();
+  assert.equal(piProbes, 1);
+  await aiPage.getByText("Saving Local Pi CLI will remove your saved OpenAI API key.").waitFor();
+  await aiPage.getByLabel("Model", { exact: true }).selectOption("anthropic/claude-haiku-4-5");
+  await aiPage.getByLabel("Predict next message after completed replies").uncheck();
+  await aiPage.getByRole("button", { name: "Save", exact: true }).click();
+  await aiPage.getByText("Local Pi CLI · anthropic/claude-haiku-4-5").waitFor();
+  const suggSwitch = aiPage.getByRole("checkbox", { name: /Next-message suggestions/ });
+  const titleSwitch = aiPage.getByRole("checkbox", { name: /Auto-title sessions/ });
+  await expect(suggSwitch).not.toBeChecked();
+  await expect(titleSwitch).toBeChecked();
+  failNextToggle = true;
+  await suggSwitch.check();
+  await aiPage.getByText("Pi CLI is temporarily unavailable.").waitFor();
+  await expect(suggSwitch).not.toBeChecked();
+  await aiPage.close();
+
   // Phone: opening a conversation is a history entry; system back returns to the list.
   const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState() });
   phone.on("pageerror", (e) => errors.push(e.message));

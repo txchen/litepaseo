@@ -16,8 +16,9 @@ const props = defineProps<{
   hosts: HostState[];
   totpEnabled: boolean;
   instanceName: string;
+  onSuggestionsChanged?: (state: { suggestions: boolean; autoTitle: boolean; reset?: boolean }) => void;
 }>();
-const emit = defineEmits<{ openHosts: []; openHostSettings: [host: { id: string; label: string }]; instanceChanged: [name: string]; back: []; signedOut: []; totpChanged: [enabled: boolean]; dictationChanged: [configured: boolean]; suggestionsChanged: [configured: boolean] }>();
+const emit = defineEmits<{ openHosts: []; openHostSettings: [host: { id: string; label: string }]; instanceChanged: [name: string]; back: []; signedOut: []; totpChanged: [enabled: boolean]; dictationChanged: [configured: boolean] }>();
 
 const nameDraft = ref(props.instanceName);
 const nameBusy = ref(false), nameError = ref(""), nameSaved = ref(false);
@@ -180,7 +181,7 @@ async function installNow() {
 
       <SettingsNotifications :request="request" />
       <SettingsVoice :request="request" @dictation-changed="emit('dictationChanged', $event)" />
-      <SettingsSuggestions :request="request" @suggestions-changed="emit('suggestionsChanged', $event)" />
+      <SettingsSuggestions :request="request" :on-suggestions-changed="onSuggestionsChanged" />
       <h2 class="section-label">App</h2>
       <div class="card">
         <div class="card-row">

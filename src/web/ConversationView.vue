@@ -55,7 +55,7 @@ const emit = defineEmits<{
   ready: [key: string];
   timelineClick: [event: MouseEvent];
   unauthorized: [];
-  suggestion: [key: string, seqStart: number, text: string];
+  suggestion: [key: string, seqStart: number, text: string, source?: "native" | "plugin"];
 }>();
 
 const base = () => `/hosts/${encodeURIComponent(props.agent.hostId)}/agents/${encodeURIComponent(props.agent.id)}`;
@@ -79,7 +79,7 @@ if (suggestions)
     predict: (token) => props.api(base() + "/suggestion", "POST", { token }, 65_000),
     use: (text) => suggestions.use(text),
     send: (text) => suggestions.send(text),
-    offer: (seqStart, text) => emit("suggestion", props.agent.key, seqStart, text),
+    offer: (seqStart, text) => emit("suggestion", props.agent.key, seqStart, text, "plugin"),
   });
 /** False while the conversation is cached out of view. */
 let inView = true;
@@ -272,8 +272,8 @@ const { nativeSuggestion, nativeSuggestionRisky, scheduleSuggestion, pauseSugges
     return visibleRows.value.map((r) => r.row.value);
   },
   isActivePane,
-  request: (lastSeqEnd, messages) => props.api(base() + "/next-suggestion", "POST", { lastSeqEnd, messages }, 20_000),
-  offer: (seqStart, text) => emit("suggestion", props.agent.key, seqStart, text),
+  request: (lastSeqEnd, messages) => props.api(base() + "/next-suggestion", "POST", { lastSeqEnd, messages }, 30_000),
+  offer: (seqStart, text) => emit("suggestion", props.agent.key, seqStart, text, "native"),
 });
 
 const rememberModel = turnModels();

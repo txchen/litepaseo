@@ -16,6 +16,7 @@ import { registerHostSettings } from "./host-settings.ts";
 import { UnknownHostError, type Hosts } from "./hosts.ts";
 import { notificationPreview } from "./notification-preview.ts";
 import { Notifier, webPushSender, type PushSender } from "./notifier.ts";
+import type { PiRunner } from "./pi-cli.ts";
 import { ServerSendQueue } from "./send-queue.ts";
 import { streamEncoding } from "./sse.ts";
 import type { Store } from "./store.ts";
@@ -45,6 +46,8 @@ export interface AppOptions {
   pushSubject?: string;
   /** Outbound requests (transcription service, project icon import); replaced in tests. */
   fetch?: typeof fetch;
+  /** Local Pi CLI runner for AI helper features; replaced in tests. */
+  pi?: PiRunner;
   /** Override the isolated link preview service in HTTP tests. */
   linkPreview?: ReturnType<typeof createLinkPreview>;
   /** Compress API responses and live streams for browsers that accept it (default on). */
@@ -91,7 +94,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   store.pruneSessions(Date.now());
   const compression = options.compression !== false;
   const ctx: RouteContext = {
-    store, hosts, auth, attachments, sendQueue, fetch: options.fetch,
+    store, hosts, auth, attachments, sendQueue, fetch: options.fetch, pi: options.pi,
     streamValidity: (c) => {
       const session = c.get("session"), bearer = c.get("bearer");
       if (session) return () => auth.stillValid(session.id);

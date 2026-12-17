@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.2
+
+- **Local host setup**: Set `LITEPASEO_AUTO_LOCAL_HOST=127.0.0.1:<port>` to add a `Local` host at startup only when the host list is empty. Existing hosts are never changed.
+- **Local browser sign-in**: Set `LITEPASEO_LOCAL_LOGIN=1` on a `127.0.0.1` bind to enable single-use, 30-second sign-in tickets through the private control socket. Tickets preserve existing sessions and cannot bypass two-factor authentication. Both local options are off by default.
+
 ## 0.20.1
 
 - **On-demand Changes panel diffs**:

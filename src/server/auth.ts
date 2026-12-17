@@ -153,6 +153,51 @@ export class Auth {
     }
   }
 
+  private tickets = new Map<string, { expires: number; requestId?: string }>();
+  private generation = "";
+
+  private syncTickets() {
+    const generation = sha256(JSON.stringify([this.token(), this.store.setting("auth_generation")]));
+    if (generation !== this.generation) this.tickets.clear();
+    this.generation = generation;
+  }
+
+  discardTicket(ticket: string) {
+    this.tickets.delete(sha256(ticket));
+  }
+
+  cancelTicket(requestId: string) {
+    for (const [key, entry] of this.tickets) if (entry.requestId === requestId) this.tickets.delete(key);
+  }
+
+  issueTicket(now = performance.now(), requestId?: string) {
+    this.syncTickets();
+    if (this.totpEnabled()) return { error: "totp_required" } as const;
+    for (const [key, expiry] of this.tickets) if (expiry.expires <= now) this.tickets.delete(key);
+    if (this.tickets.size >= 16) return { error: "busy" } as const;
+    const ticket = randomBytes(32).toString("base64url");
+    this.tickets.set(sha256(ticket), { expires: now + 30_000, requestId });
+    return { ticket, expiresIn: 30 } as const;
+  }
+
+  exchangeTicket(ticket: string, client: string, label: string, monotonic: () => number = () => performance.now()) {
+    return this.store.transaction(() => {
+      this.syncTickets();
+      if (this.totpEnabled()) return { ok: false, status: 403 } as const;
+      const now = Date.now(), retryAfter = this.limited(client, false, now);
+      if (retryAfter) return { ok: false, status: 429, retryAfter } as const;
+      const key = sha256(ticket), expiry = this.tickets.get(key);
+      const valid = expiry !== undefined && expiry.expires > monotonic();
+      this.tickets.delete(key);
+      if (!valid) {
+        this.fail(client, false, now);
+        return { ok: false, status: 401 } as const;
+      }
+      this.tokenFailures.delete(client);
+      return this.createSession(label, now);
+    });
+  }
+
   totpEnabled() {
     return this.store.setting("totp_secret") !== null;
   }
@@ -197,6 +242,10 @@ export class Auth {
       this.resetCodeLimit();
     }
     this.tokenFailures.delete(client);
+    return this.createSession(label, now);
+  }
+
+  private createSession(label: string, now: number) {
     const secret = randomBytes(32).toString("base64url");
     const session: LoginSession = {
       id: randomUUID(),
@@ -207,7 +256,7 @@ export class Auth {
       expires: now + SESSION_TTL_MS,
     };
     this.store.addSession(session);
-    return { ok: true, session, secret };
+    return { ok: true, session, secret } as const;
   }
 
   /** Resolves a session secret; extends it (at most hourly) while it is in use. */

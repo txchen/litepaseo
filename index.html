@@ -6,7 +6,17 @@
     <meta name="theme-color" content="#f6f6f7" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#21252b" media="(prefers-color-scheme: dark)" />
     <!-- Pin a chosen light or dark theme before first paint (no flash). The server admits this script by its hash. -->
-    <script>try{var t=localStorage.getItem("litepaseo-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
+    <script>
+      (() => {
+        const prefix = "#local-ticket=";
+        if (!location.hash.startsWith(prefix)) return;
+        const ticket = location.hash.slice(prefix.length);
+        try {
+          history.replaceState(history.state, "", location.pathname + location.search);
+          window.lpLocalTicket = ticket;
+        } catch { /* Never exchange a ticket that could not be scrubbed. */ }
+      })();
+      try{var t=localStorage.getItem("litepaseo-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />

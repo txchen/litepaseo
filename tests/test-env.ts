@@ -11,6 +11,8 @@ export async function findFreePort(): Promise<number> {
 export function isolatedCliEnv(home: string, options: { port?: number } = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.LITEPASEO_DATA_DIR;
+  delete env.LITEPASEO_AUTO_LOCAL_HOST;
+  delete env.LITEPASEO_LOCAL_LOGIN;
   delete env.LITEPASEO_PORT;
   delete env.LITEPASEO_BIND;
   delete env.LITEPASEO_PUSH_SUBJECT;

@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import { checkBrowserTickets } from "./browser-local-ticket.mjs";
 import { findFreePort, isolatedCliEnv } from "./test-env.ts";
 
 // RFC 6238 TOTP, independent of the server implementation.
@@ -24,6 +25,7 @@ const totp = (secret, step) => {
 const directory = mkdtempSync(join(tmpdir(), "lp-ui-"));
 const port = await findFreePort();
 const env = isolatedCliEnv(directory, { port });
+env.LITEPASEO_LOCAL_LOGIN = "1";
 const run = (c) =>
   execFileSync(process.execPath, [resolve("dist/server/cli.mjs"), c], {
     env,
@@ -34,6 +36,7 @@ let browser;
 try {
   run("start");
   browser = await chromium.launch({ headless: true });
+  await checkBrowserTickets(browser, `http://127.0.0.1:${port}`, directory);
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));

@@ -39,6 +39,7 @@ import { registerLinkPreview, type createLinkPreview } from "./link-preview.ts";
 import { registerGenUiSandbox } from "./genui-sandbox.ts";
 
 export interface AppOptions {
+  localOrigin?: () => string | undefined;
   pushSender?: PushSender;
   /** VAPID subject; Apple's push service requires a mailto: or https: URL. */
   pushSubject?: string;
@@ -110,6 +111,10 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
       `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'`,
     );
   });
+  app.use("/api/local-login", async (c, next) => {
+    c.header("Cache-Control", "no-store");
+    await next();
+  });
   app.use("/api/*", compressJson(compression));
   app.use("/api/*", (c, next) => bodyLimit({
     maxSize: c.req.method !== "POST" ? 1024 * 1024
@@ -141,7 +146,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   });
 
   app.get("/api/health", (c) => c.json({ ok: true, version: VERSION, waiting: notifier.waitingCount }));
-  registerAuthRoutes(app, ctx, { notifier, presence, instanceName: () => instanceName(store) });
+  registerAuthRoutes(app, ctx, { notifier, presence, localOrigin: options.localOrigin, instanceName: () => instanceName(store) });
   const directory = registerDirectoryRoutes(app, ctx);
   registerAgentRoutes(app, ctx);
   registerTimelineRoutes(app, ctx);
@@ -185,6 +190,8 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   app.use("/*", serveStatic({ root: webRoot, precompressed: true }));
 
   return Object.assign(app, {
+    issueTicket: (requestId?: string) => auth.issueTicket(undefined, requestId),
+    cancelTicket: (requestId: string) => auth.cancelTicket(requestId),
     dictationStreams,
     /** Open directory streams; lets tests prove that disconnects release them. */
     openStreams: directory.openStreams,

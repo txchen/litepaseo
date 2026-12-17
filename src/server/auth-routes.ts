@@ -58,8 +58,9 @@ export function apiAuth(auth: Auth): MiddlewareHandler<Env> {
   return async (c, next) => {
     c.header("Cache-Control", "no-store");
     c.set("bearer", null);
+    const publicRoute = PUBLIC_API.has(c.req.path) || (c.req.path === "/api/local-login" && c.req.method === "POST");
     const bearer = /^Bearer (.+)$/.exec(c.req.header("authorization") ?? "")?.[1];
-    if (bearer && !PUBLIC_API.has(c.req.path) && !auth.totpEnabled() && !proxied(c)) {
+    if (bearer && !publicRoute && !auth.totpEnabled() && !proxied(c)) {
       const result = auth.bearer(bearer, clientId(c));
       if (!result.ok) {
         if (result.retryAfter) c.header("Retry-After", String(result.retryAfter));
@@ -74,9 +75,9 @@ export function apiAuth(auth: Auth): MiddlewareHandler<Env> {
     const secret = getCookie(c, SESSION_COOKIE);
     const found = auth.authenticate(secret);
     const session = found?.session ?? null;
-    if (found?.renewed && secret && c.req.path !== "/api/login" && c.req.path !== "/api/logout")
+    if (found?.renewed && secret && c.req.path !== "/api/local-login" && c.req.path !== "/api/login" && c.req.path !== "/api/logout")
       setSessionCookie(c, secret, Math.floor(SESSION_TTL_MS / 1000));
-    if (PUBLIC_API.has(c.req.path)) {
+    if (publicRoute) {
       c.set("session", session);
       return next();
     }
@@ -91,9 +92,33 @@ export function apiAuth(auth: Auth): MiddlewareHandler<Env> {
 export function registerAuthRoutes(
   app: App,
   { store, auth, attachments }: RouteContext,
-  { notifier, presence, instanceName }: { notifier: Notifier; presence: ViewingPresence; instanceName: () => string },
+  { notifier, presence, instanceName, localOrigin }: { localOrigin?: () => string | undefined; notifier: Notifier; presence: ViewingPresence; instanceName: () => string },
 ) {
   app.get("/api/auth", (c) => c.json({ authenticated: !!c.get("session"), totp: auth.totpEnabled(), ...(instanceName() ? { instanceName: instanceName() } : {}) }));
+  app.post("/api/local-login", async (c) => {
+    const origin = localOrigin?.();
+    if (!origin) return c.body(null, 404);
+    const peer = socketAddress(c);
+    if ((peer !== "127.0.0.1" && peer !== "::ffff:127.0.0.1") ||
+        c.req.header("host") !== new URL(origin).host || c.req.header("origin") !== origin ||
+        c.req.header(CSRF_HEADER) !== "1" ||
+        Object.keys(c.req.header()).some(name => /^(?:forwarded$|x-real-ip$|x-forwarded-|cf-)/i.test(name)) ||
+        auth.totpEnabled()) return c.body(null, 403);
+    const json = c.req.header("content-type")?.split(";")[0].trim().toLowerCase() === "application/json";
+    const parsed = z.object({ ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().safeParse(json ? await c.req.json().catch(() => null) : null);
+    if (!parsed.success) return c.body(null, 400);
+    if (c.get("session")) {
+      auth.discardTicket(parsed.data.ticket);
+      return c.body(null, 204);
+    }
+    const result = auth.exchangeTicket(parsed.data.ticket, clientId(c), deviceLabel(c.req.header("user-agent") ?? ""));
+    if (!result.ok) {
+      if (result.retryAfter) c.header("Retry-After", String(result.retryAfter));
+      return c.body(null, result.status);
+    }
+    setSessionCookie(c, result.secret, SESSION_TTL_MS / 1000);
+    return c.body(null, 204);
+  });
   app.post("/api/login", async (c) => {
     const input = z
       .object({ token: z.string().min(1).max(200).optional(), code: z.string().regex(/^\d{6}$/).optional() })

@@ -1,9 +1,11 @@
 import { createServer, connect } from "node:net";
 import { fork, type ChildProcess } from "node:child_process";
-import { existsSync, lstatSync, unlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { acquireRuntimeLock } from "./runtime-lock.ts";
 import { RotatingLog } from "./rotating-log.ts";
+import { ipcNow, TICKET_REPLY_MS } from "./ticket-ipc.ts";
 import { VERSION } from "./version.ts";
 
 /** Called only while holding the runtime lock; timeouts/permission errors are never proof of death. */
@@ -47,6 +49,13 @@ export async function supervise(directory: string, cliPath: string, options: { r
   let server: ReturnType<typeof createServer> | undefined;
   let bound = false;
   try {
+    const localLogin = process.env.LITEPASEO_LOCAL_LOGIN === "1";
+    if (localLogin) {
+      const dir = lstatSync(directory);
+      if (!dir.isDirectory() || dir.uid !== process.getuid?.()) throw new Error("Local login requires a user-owned data directory");
+      chmodSync(directory, 0o700);
+    }
+    const pending = new Map<string, (result: unknown) => void>();
     const log = new RotatingLog(join(directory, "service.log"), Number(process.env.LITEPASEO_LOG_BYTES ?? 5 * 1024 * 1024), Number(process.env.LITEPASEO_LOG_ARCHIVES ?? 3));
     await recoverSocket(path);
     let child: ChildProcess | null = null, stopping = false, ready = false, url = "", restarts = 0;
@@ -83,11 +92,13 @@ export async function supervise(directory: string, cliPath: string, options: { r
       });
       current.on("message", (message: any) => {
         if (child !== current || stopping) return;
+        if (message?.type === "login-ticket") pending.get(message.id)?.(message.result);
         if (message?.type === "ready" && typeof message.url === "string") { ready = served = true; url = message.url; }
         if (message?.type === "fatal" && typeof message.error === "string") reason = message.error.slice(0, 300);
       });
       current.once("error", () => log.write("Worker process failed to start.\n"));
       current.once("close", (code, signal) => {
+        for (const reply of pending.values()) reply({ error: "not_ready" });
         child = null; ready = false; clearTimeout(killTimer);
         if (stopping) return finish();
         const detail = reason || `worker exited (${signal ?? code})`;
@@ -106,12 +117,36 @@ export async function supervise(directory: string, cliPath: string, options: { r
       socket.on("data", chunk => { input += chunk; if (input.length > 64) socket.destroy(); });
       socket.on("end", () => {
         if (input === "status") socket.end(JSON.stringify({ ready, url, version: VERSION, startedAt, pid: process.pid, workerPid: child?.pid ?? null, restarts, ...(lastError ? { lastError } : {}) }) + "\n");
+        else if (input === "login-ticket") {
+          const end = (result: unknown) => socket.end(JSON.stringify(result) + "\n");
+          if (!localLogin) return end({ error: "disabled" });
+          if (!bound || !ready || !child?.connected) return end({ error: "not_ready" });
+          if (pending.size >= 16) return end({ error: "busy" });
+          const worker = child, id = randomUUID(), deadlineMs = ipcNow() + TICKET_REPLY_MS;
+          const cancel = () => {
+            if (worker.connected) worker.send({ type: "cancel-ticket", id }, () => {});
+          };
+          const timeout = () => { cancel(); cleanup(); end({ error: "not_ready" }); };
+          const timer = setTimeout(timeout, TICKET_REPLY_MS);
+          const cleanup = () => { clearTimeout(timer); pending.delete(id); };
+          socket.once("close", () => {
+            if (!socket.writableFinished) cancel();
+            cleanup();
+          });
+          pending.set(id, result => {
+            if (ipcNow() >= deadlineMs) return timeout();
+            cleanup();
+            socket.end(JSON.stringify(result) + "\n", (error?: Error | null) => { if (error) cancel(); });
+          });
+          worker.send({ type: "login-ticket", id, deadlineMs }, error => { if (error) pending.get(id)?.({ error: "not_ready" }); });
+        }
         else if (input === "stop") { socket.end("Stopping\n"); stop(); }
         else socket.end("Unknown command\n");
       });
     });
     await new Promise<void>((resolve, reject) => { server!.once("error", reject); server!.listen(path, resolve); });
     bound = true;
+    if (localLogin) chmodSync(path, 0o600);
     process.once("SIGINT", stop); process.once("SIGTERM", stop);
     launch();
     await done;

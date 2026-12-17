@@ -61,6 +61,13 @@ export class Store {
     return row ? String(row.value) : null;
   }
   setSetting(key: string, value: string | null) {
+    if (key === "totp_secret") return this.transaction(() => {
+      this.writeSetting("auth_generation", randomUUID());
+      this.writeSetting(key, value);
+    });
+    this.writeSetting(key, value);
+  }
+  private writeSetting(key: string, value: string | null) {
     if (value === null) this.db.prepare("DELETE FROM settings WHERE key=?").run(key);
     else this.db.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key, value);
   }
@@ -119,7 +126,10 @@ export class Store {
       this.db.prepare("DELETE FROM push_subscriptions WHERE session_id=?").run(id);
       this.db.prepare("DELETE FROM sessions WHERE id=?").run(id);
     } else {
-      this.db.exec("DELETE FROM push_subscriptions; DELETE FROM sessions;");
+      this.transaction(() => {
+        this.setSetting("auth_generation", randomUUID());
+        this.db.exec("DELETE FROM push_subscriptions; DELETE FROM sessions;");
+      });
     }
   }
   pruneSessions(now: number) {

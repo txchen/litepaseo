@@ -72,6 +72,20 @@ Browser streams carry only changed rows (or clean resets), idle conversations st
 
 ## Install and start
 
+### Desktop app (easiest local setup)
+
+[LitePaseo Desktop](https://github.com/txchen/litepaseo-desktop) is a ~15 MB native launcher for Linux and macOS built with Go and [NSGo](https://nsgo.dev/). Install it in user space—no Electron, `sudo`, or manual `npm install`:
+
+```sh
+curl -fsSL https://github.com/txchen/litepaseo-desktop/releases/latest/download/install.sh | bash
+```
+
+The launcher sets up Node.js 24 and protocol-compatible versions of `litepaseo` and `@getpaseo/cli` automatically. It opens LitePaseo in an `--app` window using your existing Chrome or Chromium and stops the services it started when you quit.
+
+### npm and service (recommended for always-on or multi-device access)
+
+Use this setup to keep LitePaseo running on one machine and access it from a desktop, laptop, or phone. For autostart, run `litepaseo service install`.
+
 ```sh
 npm install --global litepaseo
 litepaseo start

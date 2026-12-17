@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.21.0
+
+- **Local Pi CLI backend for AI helper (suggestions & auto-title)**:
+  - Upgraded **Settings → AI helper** to support both **OpenAI-compatible API** and **Local Pi CLI** (`pi -p`), letting users run next-message suggestions and on-demand AI session renaming without configuring a separate LLM API key.
+  - Explicit opt-in discovery via `GET /api/next-suggestion/pi` probes local `pi` only when selecting or editing Pi, detects available models from `pi --list-models` grouped by provider, and supports custom model names and `LITEPASEO_PI_PATH` (preserved in systemd and macOS LaunchAgent service definitions).
+  - Hardened subprocess execution in `src/server/pi-cli.ts`: fails closed unless mandatory isolation flags (`--print`/`-p`, `--no-session`, `--no-tools`, `--no-extensions`, `--system-prompt`, `--thinking`) are supported, runs in per-call empty temporary directories with `stdin` input, `PI_OFFLINE=1`, `LITEPASEO_*` env stripping, bounded concurrency & queue, process-group `SIGTERM → SIGKILL` cleanup, and categorized redacted errors.
+- **Independent AI helper feature toggles**:
+  - Split **Next-message suggestions** (automatic per-turn predictions) and **Auto-title sessions** (on-demand renaming) into independent switches in Settings, with full backwards compatibility for existing saved OpenAI API configurations and legacy partial updates.
+  - Added shared-cache cancellation when all tabs disconnect or settings change, optimistic switch rollback on failed updates, and native-only suggestion clearing that leaves legacy daemon-plugin suggestions intact.
+
 ## 0.20.2
 
 - **Local host setup**: Set `LITEPASEO_AUTO_LOCAL_HOST=127.0.0.1:<port>` to add a `Local` host at startup only when the host list is empty. Existing hosts are never changed.

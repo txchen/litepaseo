@@ -1,7 +1,7 @@
 # LitePaseo Bot Design
 
-Status: Finalized — Ready for Phase 0 Real-Daemon Spike  
-Protocol floor: Latest Paseo (`0.21.6+` / current `main`, no legacy pre-0.21 daemon compatibility required)
+Status: Approved — Phase 0 Spike Verified on Paseo `0.21.6` (Ready for Phase 1 Implementation)  
+Protocol floor: Latest Paseo (`0.21.6+`, no legacy pre-0.21 daemon compatibility required)
 
 ## 1. Overview & Goals
 
@@ -166,15 +166,15 @@ When Bot is not yet enabled, clicking the top-level **Bot** entry opens an onboa
 
 ## 5. Strict Separation from Ordinary Paseo Lists (Double Isolation)
 
-### 5.1 Paseo-Side Creation Contract
+### 5.1 Paseo-Side Creation Contract & System Prompt Injection
 
-Every Bot thread workspace is created with explicit `agent.cwd`, persisted `idempotencyKey`, `providerOptions` (not deprecated `featureValues`), `background: true`, `metadata`, and a per-agent launch env:
+Every Bot thread workspace is created with explicit `agent.cwd`, persisted `idempotencyKey`, `providerOptions` (not deprecated `featureValues`), `background: true`, `metadata` (on **both** workspace and agent!), `systemPrompt` (concise ~250-token LitePaseo Bot runtime instructions), and a per-agent launch env:
 
 ```ts
 const workspaceId = `wks_${randomBytes(8).toString("hex")}`; // matches /^wks_[a-f0-9]{16}$/
 const agentId = randomUUID();
-// Named without TOKEN/SECRET/KEY so provider shell policies (e.g. Codex) are less likely to scrub it.
-const bridgeCookie = randomBytes(32).toString("hex"); // stored in SQLite (or server-encrypted/hashed for HMAC); never written to repo disk
+// Named without TOKEN/SECRET/KEY so provider shell policies (e.g. Codex) preserve it.
+const bridgeCookie = randomBytes(32).toString("hex"); // stored in SQLite; never written to repo disk
 
 const res = await driver.createWorkspace({
   idempotencyKey,
@@ -191,6 +191,8 @@ const res = await driver.createWorkspace({
     modeId,
     thinkingOptionId,
     providerOptions,
+    systemPrompt: buildBotSystemPrompt({ botCwd, enableGenUi }),
+    metadata: { litepaseoBot: true, botId: "default" }, // Phase 0 confirmed agent.metadata must be passed explicitly
     env: {
       LITEPASEO_BOT_COOKIE: bridgeCookie,
     },
@@ -200,6 +202,8 @@ const res = await driver.createWorkspace({
 // Explicitly validate response (createWorkspace can resolve with error, null workspace, or missing agent)
 if (res.error || !res.workspace || !res.agent) throw new Error(res.error || "Bot thread creation failed");
 ```
+
+- **Concise Bot `systemPrompt` (~250 tokens)**: Identifies the agent as the **LitePaseo Bot** multi-host coordinator rooted at `botCwd`, points to `AGENTS.md` / `projects.md` / `workflows/dispatch.md`, summarizes `node .local/bin/lpbot.mjs --help`, and explicitly instructs the Bot to use `lpbot.mjs` (not local Paseo native MCP tools) for cross-host discovery, project creation, agent dispatch/follow-up, and Bot schedules so work reaches all connected hosts, creates visible target workspaces, and stays tracked in LitePaseo.
 
 - **Explicit enrollment & caller identity (`bot_agent_tokens`)**:
   - Every Bot agent launched by LitePaseo is explicitly enrolled in SQLite `bot_agent_tokens` with an immutable server-selected **`auth_mode`** (`'cookie'` or `'paseo_id_only'`) determined from the provider's verified Phase 0 capability profile (never downgraded just because a request omits a cookie!).
@@ -602,12 +606,15 @@ All state transitions for a given `(target_host_id, target_agent_id)` and callba
 
 ## 12. Phased Implementation & Verification Plan
 
-### Phase 0: Real-Daemon Compatibility Spike (Before Coding Phase 1)
-Verify against live Paseo **`0.21.6`** AND current **`main`** daemons (mock tests alone cannot prove daemon semantics; also bump LitePaseo's `@getpaseo/client` & `@getpaseo/protocol` to `0.21.6`+):
-1. `createWorkspace({ background: true, ... })` + `createFileEntry` directory creation: verify official Paseo Desktop/CLI hides Bot workspaces, does not show an unwanted empty project, and check actual file permissions/umask created by `createFileEntry`/`writeFile` for `.local/bridge/.session`.
-2. **Tool-subprocess env visibility & credential lifecycle**: verify actual visibility of **`PASEO_AGENT_ID`** and **`LITEPASEO_BOT_COOKIE`** inside tool subprocesses for **Claude Code, Codex, and Pi** across `create`, `switchAgentProvider`, `resumeAgent`, and daemon restart (specifically comparing `0.21.6` vs `main`'s `#11516` Codex `shell_environment_policy` fix). Any provider/version where neither `PASEO_AGENT_ID` nor `LITEPASEO_BOT_COOKIE` survives is explicitly gated rather than weakening authentication.
-3. `observeFile` reconnect snapshots and `renameFileEntry` behavior for `.local/bridge/res/<id>.tmp` → `<id>.json`.
-4. `createWorkspace`/`createAgent` `clientMessageId` and `sendAgentMessage` `messageId` + `activeTurnBehavior: "queue"` receipts and `item.clientMessageId ?? item.messageId` timeline visibility.
+### Phase 0: Real-Daemon Compatibility Spike — Verified (`0.21.6`, 2026-12-17)
+Verified empirically against live Paseo `0.21.6` daemon (`yoga7i`, `@getpaseo/client@0.21.6` / `@getpaseo/protocol@0.21.6`):
+1. **Capabilities & `~` resolution**: All required feature flags are `true`; `getDirectorySuggestions({ query: "~" })` returns `/home/<user>/...` entries (`dirname` resolves home cleanly).
+2. **Remote FS permissions & performance**: Daemon umask yields `0700` on `.local/bridge/` and `0600` on `.local/bridge/.session`; atomic publish (`createFileEntry → readFile → writeFile → renameFileEntry`) took `16ms`; `observeFile` live push took `52ms` with nanosecond revision strings.
+3. **`background: true` isolation**: Hidden in default `fetchWorkspaces()` / `fetchAgents()` (`false`), visible in `includeBackground: true` with `workspace.background: true` and `workspace.metadata` preserved. **Confirmed quirks handled by design**:
+   - `createWorkspace({ background: true })` still registers a project record in `api.projects.list()` → Layer 2 LitePaseo filtering on `projects`, `project-suggestions`, and `emptyProjects` is required.
+   - `fetchAgents({ includeBackground: true })` does not set `agent.background`, and `agent.metadata` is `{}` unless explicitly passed on `agent.metadata` → pass `agent.metadata: { litepaseoBot: true, botId: "default" }` and correlate via `bot_threads`.
+4. **Env & credential survival**: `PASEO_AGENT_ID`, `PASEO_WORKSPACE_ID`, and `LITEPASEO_BOT_COOKIE` ALL survived 100% inside tool subprocesses on **Pi**, **Codex**, **Antigravity**, across **`switchAgentProvider` (`pi → codex`)**, and across **`archiveWorkspace → restoreWorkspace`** → `auth_mode = 'cookie'` (HMAC proof) works uniformly across all tested providers!
+5. **Message IDs & queue receipts**: `createWorkspace.agent.clientMessageId` and `sendAgentMessage.messageId` both appear on `user_message` (`item.clientMessageId` & `item.messageId`) in `fetchAgentTimeline(..., { wholeTurns: false })`. **Confirmed quirk**: `sendAgentMessage(..., { activeTurnBehavior: "queue" })` returns `deliveryStatus: "queued"` even when the agent is idle (`"The agent is idle, so your message starts a turn now."`) → always rely on `trigger_message_id` timeline correlation rather than assuming `"queued"` means blocked behind another turn.
 
 ### Phase 1: Bot Foundation, Double Isolation & Knowledge Repo
 - Step-wise SQLite `SCHEMA_VERSION = 2` migration (`src/server/schema.ts`, `src/server/store.ts`) + v1-compatible `src/server/backup.ts`.

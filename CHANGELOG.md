@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.20.1
+
+- **On-demand Changes panel diffs**:
+  - `ChangesPanel` now loads a lightweight file summary list first (`GET /api/hosts/:host/changes?summary=1`) and fetches each file's hunks lazily on expand (`?path=<file>`), backed by a short-lived BFF cache invalidated on commit, push, and base-branch changes.
+  - Stripped unused daemon syntax-highlight `tokens` from `/changes` and `/git/commit-diff` responses, added loading states for both the file list and per-file diffs, switched diff state to `shallowRef`, and raised the diff request timeout to 60s.
+- **Reliability & bug fixes**:
+  - Locked `HostSettings` inputs and save/reload controls while a settings reload is in flight, and guarded provider refreshes against stale out-of-order responses.
+  - Passed local daemon `serverId` into workspace fallback state derivation so cross-host delegated subagents whose parent ID collides with a local agent are not misclassified as local children.
+  - Forwarded `LITEPASEO_COMPRESSION` in generated systemd and macOS LaunchAgent service definitions.
+  - Prevented rejected/stale workspace remove updates from mutating empty-project listings, stopped caching failed root `fs/search` directory reads, guarded archived message search against multi-cursor cycles, and prevented in-flight usage responses from writing back after sign-out.
+- **Engineering cleanup, tests & documentation**:
+  - Modularized large views and server modules (`Settings.vue`, `ConversationView.vue`, `App.vue`, `NewSession.vue`, `HostSettings.vue`, `timeline-display.ts`, `workspace-routes.ts`, `host-directory.ts`), consolidated shared OpenAI endpoint and composer input helpers, and pruned dead exports and redundant comments.
+  - Isolated all CLI/browser integration tests via `LITEPASEO_HOME`, consolidated historical milestone test suites by domain, replaced slow debounce sleeps with mock timers, removed obsolete research/validation docs, and updated the Guide, Provider Message Delivery, Troubleshooting, Cloudflare Access, and Performance docs.
+
 ## 0.20.0
 
 - **Compact Turn Work Cards & timeline reading**:

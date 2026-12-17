@@ -77,15 +77,12 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 const equalSecret = (a: string, b: string) =>
   timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
-// ---- The access token -----------------------------------------------------------------------
-
 export const MIN_TOKEN_LENGTH = 16;
 export const MAX_TOKEN_LENGTH = 200;
 const MIN_DISTINCT_CHARACTERS = 8;
 
 export const generateToken = () => randomBytes(32).toString("hex");
 
-/** Why a chosen access token is refused, or null when it is acceptable. */
 export function tokenProblem(token: string) {
   if (token.length < MIN_TOKEN_LENGTH) return `The token needs at least ${MIN_TOKEN_LENGTH} characters.`;
   if (token.length > MAX_TOKEN_LENGTH) return `The token can have at most ${MAX_TOKEN_LENGTH} characters.`;
@@ -160,7 +157,6 @@ export class Auth {
     return this.store.setting("totp_secret") !== null;
   }
 
-  /** Whether `token` is the current access token. */
   checkToken(token: string) {
     const expected = this.token();
     return !!expected && equalSecret(token, expected);
@@ -242,8 +238,6 @@ export class Auth {
     this.store.revokeSessions(sessionId);
   }
 
-  // ---- TOTP enrollment ------------------------------------------------------------------------
-
   beginTotp(sessionId: string, now = Date.now()) {
     if (this.totpEnabled()) throw new Error("Disable the current authenticator before replacing it");
     const secret = base32Encode(randomBytes(20));
@@ -254,7 +248,6 @@ export class Auth {
     };
   }
 
-  /** Enables the pending secret once the user proves their app produces matching codes. */
   confirmTotp(sessionId: string, code: string, now = Date.now()) {
     if (this.totpEnabled()) return false;
     const pending = this.pendingTotp;
@@ -285,8 +278,6 @@ export class Auth {
     this.resetCodeLimit();
     return true;
   }
-
-  // ---- rate limiting --------------------------------------------------------------------------
 
   private resetCodeLimit() {
     this.global = { count: 0, reset: 0, lockMs: WINDOW_MS };

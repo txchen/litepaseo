@@ -1,6 +1,3 @@
-/* ---------------------------------------------------------------------------------------------
-   Conversation: the timeline, its rows and the outline rail
-   --------------------------------------------------------------------------------------------- */
 .timeline-wrap {
   position: relative;
   flex: 1;
@@ -16,7 +13,6 @@
   overscroll-behavior: contain;
   contain: content;
 }
-/* Outline rail (Paseo's chat outline): a tick per prompt at the left edge, hover to preview. */
 .outline-rail {
   position: absolute;
   left: 8px;
@@ -142,7 +138,6 @@
 .bubble:focus {
   outline: none;
 }
-/* Time, rewind and copy under a user message: shown while hovered or tapped (focus). */
 .user-actions {
   display: flex;
   align-items: center;
@@ -450,7 +445,6 @@
   margin-bottom: 0;
 }
 
-/* Extension blocks sit between normal Markdown segments, not inside a paragraph. */
 .assistant-segments {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -612,7 +606,6 @@
   font-size: 12px;
 }
 
-/* The body-mounted card is only created after a qualifying desktop link hover. */
 .row-hover-card,
 .link-hover-card {
   position: fixed;
@@ -761,8 +754,6 @@
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
 }
-/* Activity lines (thinking, tools): Paseo's one-line rows, an icon that names the action and
-   the subject in muted text. Click opens the detail. */
 .row-line summary {
   display: flex;
   align-items: center;
@@ -832,7 +823,6 @@
   font-size: 12.5px;
   color: var(--fg-faint);
 }
-/* A subagent tool call opens the conversation it started. */
 .line-open {
   flex: none;
   height: 22px;
@@ -933,7 +923,6 @@
   background: var(--surface-1);
   cursor: zoom-in;
 }
-/* Finished turn: Copy · model · finish time · duration, as in Paseo. */
 .turn-footer {
   display: flex;
   flex-wrap: wrap;
@@ -1131,7 +1120,6 @@ p.todo-stage { margin: 0 0 6px; font-size: 12px; }
   cursor: zoom-in;
 }
 
-/* Plugin rows */
 .row-speed {
   display: flex;
   align-items: center;
@@ -1180,7 +1168,6 @@ p.todo-stage { margin: 0 0 6px; font-size: 12px; }
   }
 }
 
-/* Markstream inherits the application's light/dark tokens and update cadence. */
 .prose.markstream-vue {
   color: var(--fg);
   --code-fg: var(--fg);
@@ -1199,7 +1186,6 @@ p.todo-stage { margin: 0 0 6px; font-size: 12px; }
   .timeline-inner {
     padding: 16px max(16px, env(safe-area-inset-right)) 20px max(16px, env(safe-area-inset-left));
   }
-  /* Phone reading sizes; desktop typography stays unchanged. */
   .prose,
   .bubble {
     font-size: 16px;
@@ -1212,7 +1198,6 @@ p.todo-stage { margin: 0 0 6px; font-size: 12px; }
   }
 }
 
-/* Native turn & session stats */
 .turn-stats-btn {
   border: 0;
   background: transparent;

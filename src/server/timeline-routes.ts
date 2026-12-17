@@ -28,12 +28,7 @@ function parseJson(text: string | undefined): unknown {
 }
 const pageCursor = z.object({ epoch: z.string().min(1), seq: z.number().int().nonnegative() });
 
-/**
- * A conversation: its snapshot, live stream and history pages, provider subagents, the images
- * it shows, search, the prompt outline and rewind.
- */
 export function registerTimelineRoutes(app: App, { store, hosts, streamValidity, encodingOf }: RouteContext) {
-  /** Rows as browsers get them: images the agent sent are served from here. */
   const enrichRow = (hostId: string, agentId: string) => (row: TimelineRow) =>
     ({ ...row, item: withMessageImages(store, hostId, agentId, row.item) });
   /**
@@ -142,7 +137,6 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
     } satisfies TimelinePage);
   });
 
-  // ---- Background work & heartbeats ------------------------------------------------------------
   app.post("/api/hosts/:host/agents/:agent/background-work/stop", async (c) => {
     const hostId = c.req.param("host"), agentId = c.req.param("agent");
     const item = z
@@ -164,7 +158,6 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
     }
   });
 
-  // ---- Provider subagents: read-only conversations, live like an agent's -----------------------
   app.get("/api/hosts/:host/agents/:agent/subagents/:subagent/timeline/stream", (c) => {
     hosts.get(c.req.param("host"));
     const since = parseResume(c.req.query());
@@ -186,7 +179,6 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
     } satisfies TimelinePage);
   });
 
-  // ---- Images in the conversation ---------------------------------------------------------------
   app.get("/api/hosts/:host/agents/:agent/uploaded-image", async (c) => {
     const host = c.req.param("host"), agent = c.req.param("agent");
     const image = verifiedUploadedImage(host, agent, c.req.query("token") ?? "");
@@ -252,7 +244,6 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
     });
   });
 
-  // ---- Search, outline and rewind ------------------------------------------------------------
   app.get("/api/hosts/:host/agents/:agent/search", async (c) => {
     const query = z.string().trim().min(1).max(500).parse(c.req.query("q"));
     const cursor = z.coerce.number().int().nonnegative().optional().parse(c.req.query("cursor"));
@@ -260,7 +251,6 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
     if (result.error) return c.json({ error: result.error }, 502);
     return c.json(result);
   });
-  /** The conversation's user prompts (seq + short preview), for the outline rail. */
   app.get("/api/hosts/:host/agents/:agent/timeline/prompts", async (c) => {
     const client = hosts.get(c.req.param("host"));
     try {
@@ -296,20 +286,13 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
     }
   });
 
-  /**
-   * A browser's account of a slow conversation open (see timeline_slow for the server's):
-   * together they show whether the time went to the server, the network or the browser.
-   */
   app.post("/api/diagnostics/timeline-slow", async (c) => {
     const ms = z.number().int().nonnegative().max(3_600_000).nullable();
     const long = z.number().int().nonnegative().max(90 * 86_400_000).nullable();
     const input = z.object({
       hostId: z.string().min(1).max(200), agentId: z.string().min(1).max(200),
       totalMs: ms, connectedMs: ms, rowsMs: ms, renderMs: ms,
-      // Pages before 0.8.1 do not report first bytes.
       firstByteMs: ms.optional(),
-      // From 0.9.1: the kind of browser (never its user agent), the connection, and how the
-      // stream's body arrived, to tell a held-back response from one that trickled in.
       via: z.enum(["latest", "stream"]).optional(),
       engine: z.enum(["webkit", "blink", "gecko", "other"]).optional(),
       os: z.enum(["ios", "android", "macos", "windows", "linux", "other"]).optional(),
@@ -323,7 +306,6 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
       maxGapEndMs: ms.optional(),
       arrivals: z.array(z.tuple([z.number().int().nonnegative().max(3_600_000), z.number().int().nonnegative().max(1_000_000_000)])).max(10).optional(),
       attempts: z.number().int().nonnegative().max(1000), hidden: z.boolean(),
-      // A page, and its time in the background, can last days.
       pageAgeMs: long.optional(), backgroundMs: long.optional(), visibleForMs: ms.optional(),
       version: z.string().max(40).optional(),
     }).strict().parse(await c.req.json());

@@ -1,7 +1,6 @@
 import type { PluginScorecardGlance, PluginHealth, PluginReview, PluginRevision, PluginActionLink, ResolvedPluginFundingLink } from "@getpaseo/protocol/plugin-registry";
 export type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 export type ConnectedClientInfo = Pick<import("@getpaseo/protocol/daemon-clients").DaemonSessionSummary, "sessionId" | "isCurrentSession" | "name" | "platform" | "clientType" | "appVersion" | "transport" | "permissions" | "connectedAt" | "socketCount">;
-/** BFF ↔ browser wire types. Shared by server and web builds. */
 
 export interface Permission {
   id: string;
@@ -18,25 +17,21 @@ export interface Permission {
  * looked at), done. `initializing` counts as running: work in flight, not a finished task.
  */
 export type AgentState = "needs_input" | "running" | "waiting" | "failed" | "unread" | "done";
-/** Task-board lanes. Failed and unread share "review": both want a look. */
 export type Lane = "needs_input" | "running" | "review" | "done";
 export const LANES: Lane[] = ["needs_input", "running", "review", "done"];
 export const laneOf = (state: AgentState): Lane =>
   state === "failed" || state === "unread" ? "review" : state === "waiting" ? "running" : state;
 
-/** A formatted metric badge reported by the daemon (turn timing, tokens, cache, cost). */
 export interface AgentMetric {
   label: string;
   value: string;
   tone?: "default" | "ok" | "warning" | "danger";
 }
 
-/** The subset of a daemon agent snapshot the console renders. */
 export interface AgentSummary {
   key: string;
   hostId: string;
   id: string;
-  /** The workspace (Paseo "thread") this agent belongs to. */
   workspaceId: string | null;
   title: string | null;
   status: string;
@@ -52,14 +47,12 @@ export interface AgentSummary {
   activityAt: number;
   /** Milliseconds (daemon clock): when the running turn started; null when idle or unknown. */
   turnStartedAt?: number | null;
-  /** Current model id, effective thinking option and mode, as the composer shows them. */
   model?: string | null;
   thinking?: string | null;
   modeId?: string | null;
   /** Context window use from the latest turn (tokens), when the provider reports it. */
   contextUsed?: number | null;
   contextMax?: number | null;
-  /** Session-level metrics (timing, tokens, cache, cost) when reported by the provider. */
   sessionMetrics?: AgentMetric[];
   /** Needs the user's input: a pending permission or question (drives push and the badge). */
   attention: boolean;
@@ -68,9 +61,8 @@ export interface AgentSummary {
   unread: boolean;
   lastError: string | null;
   pendingPermissions: Permission[];
-  /** How this agent's provider can rewind to an earlier message; empty when it cannot. */
   rewind?: RewindMode[];
-  /** The agent that delegated this one through Paseo (same host), when it is a subagent. */
+  /** Delegating parent agent; `parentServerId` is set when delegated across hosts. */
   parentAgentId?: string;
   parentServerId?: string;
   delegatedContext?: string;
@@ -82,7 +74,6 @@ export type MessageDeliveryMode = "queue" | "steer" | "interrupt";
 /** Rewind the conversation, the tracked files, or both, to just before a user message. */
 export type RewindMode = "conversation" | "files" | "both";
 
-/** One user prompt of a conversation, for the outline rail. */
 export interface PromptMarker {
   seq: number;
   preview: string;
@@ -92,11 +83,9 @@ export interface PromptIndex {
   prompts: PromptMarker[];
 }
 
-/** "Run npm test" → "run npm test", for use mid-sentence ("wants to run npm test"). */
 export const midSentence = (text: string) =>
   /^[A-Z][a-z]/.test(text) ? text[0].toLowerCase() + text.slice(1) : text;
 
-/** A Paseo workspace: what the official sidebar lists as a thread. */
 export interface WorkspaceSummary {
   key: string;
   hostId: string;
@@ -107,7 +96,6 @@ export interface WorkspaceSummary {
   title: string | null;
   project: string;
   projectKey: string | null;
-  /** The daemon's project id: what project removal addresses. */
   projectId: string;
   /** The user's name override for the project (null: the name is derived). */
   projectCustomName: string | null;
@@ -124,9 +112,7 @@ export interface WorkspaceSummary {
   state: AgentState;
   attention: boolean;
   unread: boolean;
-  /** Workspace labels assigned on the daemon, when present. */
   labels?: string[];
-  /** Uncommitted/branch diff line counts, when reported by the daemon. */
   diffStat?: { additions: number; deletions: number } | null;
 }
 
@@ -159,7 +145,6 @@ export interface HostState {
   label: string;
   state: string;
   diagnostic?: HostDiagnostic;
-  /** The daemon accepts custom project icons (Paseo 0.2+). */
   customIcons?: boolean;
   /** The daemon runs on this server's machine, so images Paseo saved outside the workspace load. */
   local?: boolean;
@@ -217,7 +202,6 @@ export type TimelineOp =
       rows: TimelineRow[];
       hasOlder: boolean;
       startCursor: TimelineCursor | null;
-      /** The latest change the rows include, for resuming after a reconnect (servers before 0.9). */
       seq?: number;
     }
   | { type: "upsert"; row: TimelineRow; seq?: number }
@@ -232,7 +216,6 @@ export interface TimelineMessage {
   ops: TimelineOp[];
 }
 
-/** A subagent the provider runs inside an agent (Claude Task, Codex, pi-subagents…). */
 export interface ProviderSubagent {
   id: string;
   parentSubagentId: string | null;
@@ -243,7 +226,6 @@ export interface ProviderSubagent {
   status: "running" | "completed" | "failed" | "canceled";
   createdAt: string;
   updatedAt: string;
-  /** The parent's tool call that started it, when the provider reports one. */
   toolCallId: string | null;
 }
 
@@ -253,7 +235,6 @@ export interface SubagentsMessage {
   subagents: ProviderSubagent[];
 }
 
-/** A running background task or heartbeat owned by an agent. */
 export interface AgentBackgroundWorkItem {
   id: string;
   kind: string;
@@ -264,16 +245,13 @@ export interface AgentBackgroundWorkItem {
   stopToken?: string;
 }
 
-/** The agent's current background tasks and heartbeats; sent whenever the list changes. */
 export interface BackgroundWorkMessage {
   type: "background-work";
   items: AgentBackgroundWorkItem[];
 }
 
-/** What a conversation's timeline stream carries. */
 export type TimelineStreamMessage = TimelineMessage | SubagentsMessage | BackgroundWorkMessage;
 
-/** A provider slash command or skill returned for `/` composer autocomplete. */
 export interface SlashCommandOption {
   name: string;
   description: string;
@@ -281,7 +259,6 @@ export interface SlashCommandOption {
   kind: "command" | "skill";
 }
 
-/** An archived workspace / agent history entry that can be inspected or restored. */
 export interface ArchivedWorkspaceSummary {
   hostId: string;
   id: string;
@@ -296,7 +273,6 @@ export interface ArchivedWorkspaceSummary {
   resumable?: boolean;
 }
 
-/** An existing git worktree on a host repository. */
 export interface CheckoutWorktreeOption {
   path: string;
   branchName: string | null;
@@ -312,7 +288,6 @@ export interface TimelinePage {
   startCursor: TimelineCursor | null;
 }
 
-/** What a host can start: enabled providers with their models, modes and thinking levels. */
 export interface ProviderOption {
   shownModels?: string[];
   id: string;
@@ -342,7 +317,6 @@ export interface HostProviderInfo extends ProviderOption {
   fetchedAt: string | null;
 }
 
-/** Provider installation inspection returned on demand from host settings. */
 export interface ProviderInstallationInfo {
   provider: string;
   installedVersion: string | null;
@@ -371,7 +345,6 @@ export interface ProviderUpdateResult {
   output?: { type: "stdout" | "stderr" | "message"; text: string }[];
 }
 
-/** A provider feature the composer can switch (Paseo's AgentFeature: toggle or select). */
 export type AgentFeatureOption =
   | { type: "toggle"; id: string; label: string; tooltip?: string; value: boolean }
   | { type: "select"; id: string; label: string; tooltip?: string; value: string | null; options: { id: string; label: string }[] };
@@ -499,7 +472,6 @@ export interface PluginRegistryDetail extends PluginRegistryListing {
 
 export interface CreateSessionRequest {
   systemPrompt?: string;
-  /** Inject LitePaseo's self-contained interactive UI instructions into the new session's system prompt. */
   enableGenUi?: boolean;
   toolPolicy?: {
     preapproved: ({ kind: "tool"; name: string } | { kind: "mcp"; server: string; tool: string })[];
@@ -515,11 +487,8 @@ export interface CreateSessionRequest {
   prompt?: string;
   /** Start in a new git worktree on this new branch (legacy shorthand). */
   worktreeBranch?: string;
-  /** Create a git worktree from a new branch, existing branch, or GitHub PR. */
   worktree?: WorktreeCreateSpec;
-  /** Attach the new agent to an existing workspace instead of creating a new one. */
   workspaceId?: string;
-  /** Optional text attachments (e.g. forked conversation context). */
   attachments?: ForkContextAttachment[];
   /** Staged draft attachment IDs (images or files uploaded before session creation). */
   attachmentIds?: string[];

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ago, buildPatch, fromDraft, newAgentProfile, newMetadataProvider, problems, providerRows, restoreMetadataProviders, toDraft } from "../src/web/host-settings-form.ts";
+import { DEFAULT_DAEMON_TOOL_GROUPS, MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
 
 const saved = {
   appendSystemPrompt: "",
@@ -135,4 +136,44 @@ test("explicitly unprotected enabled relay can enable protection with a sparse p
   assert.deepEqual(buildPatch(saved, draft), {});
   draft.values.relay.requireProtectedSecurity = true;
   assert.deepEqual(buildPatch(saved, draft), { relay: { requireProtectedSecurity: true } });
+});
+
+test("host-settings-form: tools, creation-only prompts, metadata instructions and shown models round trip", () => {
+  const saved = {
+    tools: { enabled: true, groups: { browser: false } },
+    agentProfiles: [{ id: "review", name: "Review", provider: "claude", systemPrompt: "Review carefully" }],
+    metadataGeneration: { providers: [], instructions: "Use concise titles" },
+    providers: { claude: { shownModels: ["sonnet"] } },
+  };
+  const draft = toDraft(saved);
+  assert.deepEqual(buildPatch(saved, draft), {});
+  draft.values.tools.groups.browser = true;
+  draft.agentProfiles![0]!.systemPrompt = "  ";
+  draft.metadataInstructions = "  ";
+  draft.providers.claude!.shownModels = [];
+  const patch = buildPatch(saved, draft);
+  assert.deepEqual(patch, {
+    tools: { groups: { browser: true } },
+    agentProfiles: [{ id: "review", name: "Review", provider: "claude" }],
+    metadataGeneration: { instructions: "" },
+    providers: { claude: { shownModels: [] } },
+  });
+  assert.equal(MutableDaemonConfigPatchSchema.safeParse(patch).success, true);
+  draft.agentProfiles![0]!.systemPrompt = "  Be careful  ";
+  assert.equal(fromDraft(draft).agentProfiles[0].systemPrompt, "Be careful");
+  assert.deepEqual(DEFAULT_DAEMON_TOOL_GROUPS, { orchestration: true, schedules: true, changeRequests: true, browser: false });
+  const empty = toDraft({});
+  empty.metadataInstructions = "New instructions";
+  assert.deepEqual(buildPatch({}, empty), { metadataGeneration: { providers: [], instructions: "New instructions" } });
+});
+
+test("host-settings tools absent defaults return to a clean draft after toggling", () => {
+  const draft = toDraft({});
+  draft.values.tools.enabled = false;
+  assert.deepEqual(buildPatch({}, draft), { tools: { enabled: false } });
+  draft.values.tools.enabled = true;
+  assert.deepEqual(buildPatch({}, draft), {});
+  draft.values.tools.groups.browser = true;
+  draft.values.tools.groups.browser = false;
+  assert.deepEqual(buildPatch({}, draft), {});
 });

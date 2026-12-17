@@ -20,7 +20,6 @@ const configState = (
   ...(payload.hasUncommittedWorktreeSetupChanges ? { uncommittedSetup: true } : {}),
 });
 
-/** Paseo's project and workspace (thread) menus: icons, rename, remove, paseo.json, thread actions. */
 export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) {
   const projectIcons = new IconCache();
   /**
@@ -52,7 +51,6 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     return c.body(icon.data as Uint8Array<ArrayBuffer>, 200, { "Content-Type": icon.mimeType, "Cache-Control": "private, max-age=600" });
   });
 
-  // ---- Project actions: Paseo's project menu (settings, remove) -------------------------------------
   /** Removes the project from the daemon; its threads are archived (history stays on the host). */
   app.delete("/api/hosts/:host/projects/:project", async (c) => {
     const result = await hosts.get(c.req.param("host")).driver.removeProject(c.req.param("project"));
@@ -107,7 +105,6 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     }
     return c.json({ ok: true });
   });
-  /** The project's paseo.json (worktree setup/teardown, scripts, generation prompts). */
   app.get("/api/hosts/:host/project-config", async (c) => {
     const root = hostPath.parse(c.req.query("root"));
     const payload = await hosts.get(c.req.param("host")).driver.readProjectConfig(root);
@@ -141,7 +138,6 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     return c.json(configState(payload));
   });
 
-  // ---- Workspace (thread) actions: the same daemon operations Paseo's sidebar uses ------------------
   const workspace = (c: Ctx) => ({ driver: hosts.get(c.req.param("host")!).driver, id: c.req.param("workspace")! });
   /** Rename; null resets to the name derived from the branch or directory. */
   app.post("/api/hosts/:host/workspaces/:workspace/title", async (c) => {
@@ -197,7 +193,6 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     }
   });
 
-  // ---- Workspace labels -----------------------------------------------------------------------
   const LABEL_COLORS = ["violet", "sky", "emerald", "orange", "pink", "indigo", "teal", "red", "amber", "blue"] as const;
   app.get("/api/hosts/:host/labels", async (c) => {
     const { driver } = hosts.get(c.req.param("host"));
@@ -250,7 +245,6 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     }
   });
 
-  // ---- Archived workspaces --------------------------------------------------------------------
   app.get("/api/hosts/:host/archived-workspaces", async (c) => {
     const hostId = c.req.param("host");
     const q = z.string().max(200).optional().parse(c.req.query("q") || undefined);
@@ -355,7 +349,6 @@ export function registerProjectRoutes(app: App, { hosts, fetch }: RouteContext) 
     }
   });
 
-  // ---- Add project & GitHub clone -------------------------------------------------------------
   app.get("/api/hosts/:host/project-suggestions", async (c) => {
     const { driver } = hosts.get(c.req.param("host"));
     if (typeof driver.listProjectSuggestions !== "function") return c.json({ suggestions: [] });

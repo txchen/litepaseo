@@ -211,11 +211,6 @@ export class TimelineView {
     else this.pendingPull = true;
   }
 
-  /** Backwards-compatible alias for one-shot tail refresh. */
-  refreshTailMetrics() {
-    this.wake();
-  }
-
   watch(watcher: Watcher, since?: TimelineResume): () => void {
     this.watchers.add(watcher);
     if (this.state === "live") {

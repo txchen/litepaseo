@@ -19,6 +19,10 @@ test("defaults to ~/.litepaseo; LITEPASEO_HOME and the old LITEPASEO_DATA_DIR ov
     assert.deepEqual(await resolveDataDirectory({}, h.dir, "darwin", dead), { directory: join(h.dir, ".litepaseo") });
     assert.equal((await resolveDataDirectory({ LITEPASEO_HOME: "/srv/lp" }, h.dir, "linux", dead)).directory, "/srv/lp");
     assert.equal((await resolveDataDirectory({ LITEPASEO_DATA_DIR: "/srv/old" }, h.dir, "linux", dead)).directory, "/srv/old");
+    assert.equal(
+      (await resolveDataDirectory({ LITEPASEO_HOME: "/srv/lp", LITEPASEO_DATA_DIR: "/srv/old" }, h.dir, "linux", dead)).directory,
+      "/srv/lp",
+    );
     assert.equal(legacyDirectory({ XDG_DATA_HOME: "/x" }, h.dir, "linux"), "/x/litepaseo");
     assert.equal(legacyDirectory({}, h.dir, "darwin"), join(h.dir, "Library/Application Support/LitePaseo"));
   } finally {

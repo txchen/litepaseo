@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { draftCounts, rewriteCodexCitations } from "../src/web/codex-blocks.ts";
+import { draftCounts, mailHref, rewriteCodexCitations } from "../src/web/codex-blocks.ts";
 import { renderMarkdown } from "../src/web/markdown.ts";
 import { expandGenUiSlashPrompt } from "../src/shared/genui-prompt.ts";
 import { plainUserMessageText, splitAssistantContent, splitUserSystemEnvelopes } from "../src/web/structured-content.ts";
@@ -177,5 +177,20 @@ test("top-level ```app blocks segment cleanly while ordinary code and nested exa
   assert.deepEqual(splitAssistantContent(indentedFence), [
     { type: "genui", title: "Code Sample", code: "<pre>\n    ```\n</pre>", closed: true },
   ]);
+});
+
+test("mail headers and file directives stay local and encoded, and multi-line file cards consume their own delimiter", () => {
+  assert.equal(mailHref("To: a@b.co\nSubject: A & B\n\nHello?"), "mailto:a@b.co?subject=A%20%26%20B&body=Hello%3F");
+  assert.equal(mailHref("To: javascript:alert(1)\nHi"), "");
+  assert.equal(mailHref("To: a@b.co%0Abcc=x\nHi"), "");
+  for (const directive of ['::file{path="a.png" size="5 KB"}', ':::file{path="a.txt"}\n:::', ':::visualization{path="plot.html"}\n:::', ':codex-file-citation{purpose="output" path="a.png"}', '\uE200visualize\uE202{"path":"/tmp/a.html"}\uE201']) {
+    assert.equal(splitAssistantContent(directive)?.[0].type, "file");
+  }
+  assert.equal(splitAssistantContent('::file{path="https://example.com/a.png"}'), null);
+  for (const name of ["file", "visualization"]) {
+    const parts = splitAssistantContent(':::' + name + '{path="plot.html"}\ncaption\nmore\n:::\nafter');
+    assert.equal(parts?.[0].type, "file");
+    assert.deepEqual(parts?.[1], { type: "markdown", text: "after" });
+  }
 });
 

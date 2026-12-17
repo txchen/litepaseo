@@ -43,7 +43,6 @@ const clientId = (c: Request & { env: unknown }) => {
 const setSessionCookie = (c: Ctx, secret: string, maxAge: number) =>
   setCookie(c, SESSION_COOKIE, secret, { httpOnly: true, secure: secure(c), sameSite: "Strict", path: "/", maxAge });
 
-/** A short device label from the user agent, such as "iOS · Safari". */
 function deviceLabel(userAgent: string) {
   return (
     (/iPhone|iPad/.test(userAgent) ? "iOS" : /Android/.test(userAgent) ? "Android" : /Mac OS/.test(userAgent) ? "macOS" : /Windows/.test(userAgent) ? "Windows" : /Linux/.test(userAgent) ? "Linux" : "Browser") +
@@ -89,13 +88,11 @@ export function apiAuth(auth: Auth): MiddlewareHandler<Env> {
   };
 }
 
-/** Sign-in, browser sessions, two-factor, push subscriptions and viewing presence. */
 export function registerAuthRoutes(
   app: App,
   { store, auth, attachments }: RouteContext,
   { notifier, presence, instanceName }: { notifier: Notifier; presence: ViewingPresence; instanceName: () => string },
 ) {
-  // ---- Sign-in and sessions ------------------------------------------------------------------
   app.get("/api/auth", (c) => c.json({ authenticated: !!c.get("session"), totp: auth.totpEnabled(), ...(instanceName() ? { instanceName: instanceName() } : {}) }));
   app.post("/api/login", async (c) => {
     const input = z
@@ -142,7 +139,6 @@ export function registerAuthRoutes(
     return c.json({ ok: true });
   });
 
-  // ---- Two-factor ----------------------------------------------------------------------------
   const code = z.object({ code: z.string().regex(/^\d{6}$/) });
   app.post("/api/totp/setup", async (c) => {
     const session = requireSession(c);
@@ -163,7 +159,6 @@ export function registerAuthRoutes(
     return c.json({ ok: true });
   });
 
-  // ---- Push notifications --------------------------------------------------------------------
   const endpoint = z.object({ endpoint: z.string().max(2000) });
   app.get("/api/push/key", (c) => c.json({ publicKey: vapidKeys(store).publicKey }));
   app.post("/api/push/subscribe", async (c) => {
@@ -203,7 +198,6 @@ export function registerAuthRoutes(
     return c.json({ sent: await notifier.test(session.id) });
   });
 
-  // ---- Viewing presence: what each tab shows, so pushes skip a conversation being read --------
   app.put("/api/presence", async (c) => {
     const session = c.get("session");
     if (!session) return c.json({ error: "Browser sign-in required" }, 403);

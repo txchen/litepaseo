@@ -109,7 +109,6 @@ async function close() {
   emit("close");
 }
 
-// ---- Scripts: a list, each edited in its own small dialog (Paseo's script sheet) ----
 const editing = ref<ScriptDraft | null>(null);
 const touched = reactive({ name: false, command: false });
 const scriptMenu = ref<string | null>(null);

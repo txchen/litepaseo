@@ -1,22 +1,17 @@
 import { z } from "zod";
+import { openaiBaseUrlSchema, sameOrigin } from "./openai-endpoint.ts";
 import type { Store } from "./store.ts";
 
 /**
- * File transcription for phrases from dictation-stream and complete clips from older clients.
- * Wraps mono PCM as WAV for an OpenAI-compatible `/audio/transcriptions` endpoint.
- * Voice input is configured in LitePaseo; no Paseo host is involved.
- *
  * Request shape differs by model generation (OpenAI speech-to-text guide, 2026):
  * - `gpt-transcribe` takes `languages[]` (several expected languages, for code-switching) and
  *   `keywords[]`; it "replaces the singular `language` field. Don't send both fields."
  * - `whisper-1`, `gpt-4o(-mini)-transcribe` and most compatible providers (Groq, local Whisper
  *   servers) take a single `language` and a free-text `prompt`.
- * Paseo always sends `language` (default "en"), which is what breaks `gpt-transcribe` there.
- * Here the shape follows the model name, and a 400 about the language field retries once with
+ * The shape follows the model name, and a 400 about the language field retries once with
  * the other shape, so unknown models on compatible providers still work.
  */
 export const DEFAULT_BASE_URL = "https://api.openai.com/v1";
-/** The recommended model; whisper-1 and the gpt-4o transcribe models shut down 2027-02-26. */
 export const DEFAULT_MODEL = "gpt-transcribe";
 /** Five minutes of 16 kHz, 16-bit mono speech (9.6 MB as WAV, under the 25 MB upload limit). */
 export const MAX_DICTATION_BYTES = 5 * 60 * 16_000 * 2;
@@ -31,7 +26,6 @@ export interface DictationConfig {
   model: string;
   /** Expected input languages (ISO 639-1/639-3 or zh-cn style); empty lets the model detect. */
   languages: string[];
-  /** Names and terms to spell correctly: project names, tools, people. */
   keywords: string[];
 }
 /** What the browser may see: never the key itself. */
@@ -44,27 +38,7 @@ export interface DictationSettings {
   keyHint: string;
 }
 
-const baseUrl = z
-  .string()
-  .trim()
-  .max(500)
-  .transform((v) => (v || DEFAULT_BASE_URL).replace(/\/+$/, ""))
-  .refine((v) => {
-    try {
-      return ["http:", "https:"].includes(new URL(v).protocol);
-    } catch {
-      return false;
-    }
-  }, "Base URL must be an http(s) address")
-  // Paths are appended to it, and a stored key is sent in a header, never in the URL.
-  .refine((v) => {
-    try {
-      const url = new URL(v);
-      return !url.username && !url.password && !url.search && !url.hash && !/[?#]/.test(v);
-    } catch {
-      return true;
-    }
-  }, "Base URL cannot contain credentials, a query or a fragment");
+const baseUrl = openaiBaseUrlSchema(DEFAULT_BASE_URL);
 const languageCode = z
   .string()
   .trim()
@@ -119,13 +93,6 @@ export function saveDictation(store: Store, input: unknown): DictationSettings {
   store.setSetting(SETTING, JSON.stringify(config));
   return dictationSettings(store);
 }
-function sameOrigin(a: string, b: string) {
-  try {
-    return new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
-  }
-}
 export function clearDictation(store: Store) {
   store.setSetting(SETTING, null);
 }
@@ -154,7 +121,6 @@ export function wav(pcm: Uint8Array, rate: number) {
 export type RequestShape = "hints" | "single";
 export const shapeFor = (model: string): RequestShape => (/(^|\/)gpt-transcribe\b/i.test(model) ? "hints" : "single");
 
-/** The multipart fields besides the file, for one request shape. */
 export function transcriptionFields(config: DictationConfig, shape: RequestShape): [string, string][] {
   const fields: [string, string][] = [["model", config.model], ["response_format", "json"]];
   if (shape === "hints") {
@@ -191,7 +157,6 @@ interface Attempt { ok: boolean; status: number; text?: string; detail: string }
 /** A transcript of five minutes is a few KB; anything this large is not a transcription answer. */
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
-/** The response body as text, refusing to buffer more than `max` bytes of it. */
 async function boundedText(response: Response, max: number) {
   const tooLarge = () => new DictationError("The transcription service sent an unexpectedly large response", 502);
   if (Number(response.headers.get("content-length") ?? 0) > max) {

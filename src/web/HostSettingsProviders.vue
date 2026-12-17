@@ -120,7 +120,6 @@ async function diagnose(id: string) {
 function hideDiagnostic(id: string) {
   delete diagnostics.value[id];
 }
-// ---- Provider installation version & online CLI updates (0.17.1+) ----------------------------
 const installations = ref<Record<string, ProviderInstallationInfo>>({});
 const checkingUpdate = ref<string[]>([]);
 const updateChecks = ref<Record<string, ProviderUpdateCheckResult>>({});
@@ -437,3 +436,103 @@ function restoreProvider(id: string) {
   </div>
   <p v-if="newProviderError" class="setting-note is-error" role="alert">{{ newProviderError }}</p>
 </template>
+
+<style scoped>
+.hs-provider + .hs-provider,
+.card > p + .hs-provider {
+  border-top: 1px solid var(--border);
+}
+.hs-provider-row {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  gap: 8px;
+}
+.hs-provider-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border-radius: var(--radius-sm);
+  padding: 5px 0;
+}
+.hs-provider-main .row-title,
+.hs-provider-main .row-sub {
+  display: block;
+}
+.is-open > .hs-provider-row .hs-chevron {
+  transform: rotate(90deg);
+}
+.hs-status.is-ok {
+  color: var(--fg-muted);
+}
+.hs-status.is-warn {
+  color: var(--warn);
+}
+.hs-status.is-error {
+  color: var(--danger);
+}
+.hs-status.is-running {
+  color: var(--running);
+}
+.hs-status.is-muted {
+  color: var(--fg-faint);
+}
+.is-removed .row-title {
+  text-decoration: line-through;
+  color: var(--fg-muted);
+}
+.hs-provider-body {
+  display: grid;
+  gap: 14px;
+  padding: 4px 16px 18px 46px;
+}
+.hs-provider-body .setting-note {
+  margin: 0;
+}
+.hs-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.hs-models li {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+}
+.hs-inline-switch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.hs-inline-switch .row-title,
+.hs-inline-switch .row-sub {
+  display: block;
+}
+.hs-model-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.hs-output-wrap {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+@media (max-width: 560px) {
+  .hs-provider-body {
+    padding-left: 16px;
+  }
+  .hs-model-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+</style>

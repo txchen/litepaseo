@@ -12,7 +12,7 @@ type Target =
   | { kind: "active"; agent: AgentSummary }
   | { kind: "archived"; archived: ArchivedWorkspaceSummary };
 
-type HostPage = { hostId: string; cursor: string | null; done: boolean };
+type HostPage = { hostId: string; cursor: string | null; seenCursors: Set<string>; done: boolean };
 
 /**
  * The daemon has no cross-session search. Only scan after explicit user confirmation, three
@@ -120,7 +120,7 @@ export function useMessageSearch(
       } else {
         hostPages = hosts()
           .filter(h => h.archivedAgentsFilter)
-          .map(h => ({ hostId: h.id, cursor: null, done: false }));
+          .map(h => ({ hostId: h.id, cursor: null, seenCursors: new Set<string>(), done: false }));
         hasMorePages.value = hostPages.length > 0;
       }
       targetsLoaded = true;
@@ -144,10 +144,12 @@ export function useMessageSearch(
         const replies = await pending;
         draining = undefined;
         if (token !== generation) return;
+        const batchHits: MessageHit[] = [];
         for (const reply of replies) {
           if (reply.status === "rejected") failures.value++;
-          else if (reply.value) matches.value = [...matches.value, reply.value];
+          else if (reply.value) batchHits.push(reply.value);
         }
+        if (batchHits.length) matches.value = [...matches.value, ...batchHits];
         scanned.value += batch.length;
       }
 
@@ -185,9 +187,10 @@ export function useMessageSearch(
             : [];
         const nextCursor: string | null = Array.isArray(raw)
           ? null
-          : typeof raw.nextCursor === "string" && raw.nextCursor && raw.nextCursor !== host.cursor
+          : typeof raw.nextCursor === "string" && raw.nextCursor && !host.seenCursors.has(raw.nextCursor)
             ? raw.nextCursor
             : null;
+        if (nextCursor) host.seenCursors.add(nextCursor);
         host.cursor = nextCursor;
         host.done = !nextCursor;
         for (const item of items) {

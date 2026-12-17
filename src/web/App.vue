@@ -3,11 +3,13 @@ import { AUTO_TITLE } from "./auto-title.ts";
 import { trackViewingPresence } from "./viewing-presence.ts";
 import { safeGetItem, safeRemoveItem, safeSetItem } from "./safe-storage.ts";
 import { computed, defineAsyncComponent, nextTick, onUnmounted, provide, ref, shallowRef, watch } from "vue";
-import type { AgentBackgroundWorkItem, AgentSummary, DirectoryMessage, ForkContextResult, HostState, ProviderSubagent, RewindMode, WorkspaceSummary } from "../shared/wire.ts";
-import { DirectoryStore, comparePinnedFirst, type ProjectGroup } from "./directory-store.ts";
-import { openStream, type StreamState } from "./event-stream.ts";
+import type { AgentBackgroundWorkItem, AgentSummary, ForkContextResult, HostState, ProviderSubagent, RewindMode, WorkspaceSummary } from "../shared/wire.ts";
+import { comparePinnedFirst, type ProjectGroup } from "./directory-store.ts";
+import { useAppSession } from "./use-app-session.ts";
+import { useDirectoryStream } from "./use-directory-stream.ts";
+import { useCommandProfiles } from "./use-command-profiles.ts";
 import { newId } from "./id.ts";
-import { agentPath as path, useApi } from "./use-api.ts";
+import { agentPath as path } from "./use-api.ts";
 import { useComposer } from "./use-composer.ts";
 import { useResizableWidth } from "./use-resizable-width.ts";
 import { useThreadActions } from "./use-thread-actions.ts";
@@ -31,12 +33,11 @@ import Icon from "./Icon.vue";
 import Settings from "./Settings.vue";
 import HostsPage from "./HostsPage.vue";
 import LoginPage from "./LoginPage.vue";
-import type { Board } from "./PlanBoard.vue";
 import type { UsageReport } from "./UsagePanel.vue";
 import ConfirmDialog from "./ConfirmDialog.vue";
 import { confirmAction, confirmRequest } from "./confirm.ts";
 import { dialogOpen } from "./use-dialog.ts";
-import { registerServiceWorker, setBadge, setFavicon } from "./pwa.ts";
+import { setBadge, setFavicon } from "./pwa.ts";
 import { loadMarkstream } from "./markstream-loader.ts";
 import { version as WEB_VERSION } from "../../package.json";
 import SchedulesPage from "./SchedulesPage.vue";
@@ -45,7 +46,6 @@ import { applyTheme, theme } from "./theme.ts";
 import { useSessionNavigation } from "./session-navigation.ts";
 import { clearPreviews } from "./ResultPreview.vue";
 import type { CommandAction } from "./CommandCenter.vue";
-// These load on first use: the board, host settings, the file viewer and xterm.js stay out of the first page.
 const KanbanPage = defineAsyncComponent(() => import("./KanbanPage.vue"));
 const HostSettings = defineAsyncComponent(() => import("./HostSettings.vue"));
 const FileViewer = defineAsyncComponent(() => import("./FileViewer.vue"));
@@ -67,59 +67,55 @@ compact.addEventListener("change", onCompactChange);
 /** Conversations kept rendered for switching back: fewer on phones, where memory is tighter. */
 const CACHED_CONVERSATIONS = compact.matches ? 3 : 5;
 
-// Resizable sidebar and side panel (desktop): widths persist per browser.
 const resizing = ref(false);
 const { width: sidebarWidth, setWidth: setSidebarWidth, startResize, ...sidebarBounds } =
   useResizableWidth("litepaseo-sidebar-width", { min: 220, max: 520, initial: 300, direction: 1, perFrame: true }, resizing);
 const { width: panelWidth, setWidth: setPanelWidth, startResize: startPanelResize, ...panelBounds } =
   useResizableWidth("litepaseo-panel-width", { min: 280, max: 900, initial: 420, direction: -1 }, resizing);
 
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    return (JSON.parse(safeGetItem(key) ?? "null") as T) ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
+const {
+  authInfo, authenticated, instanceName, instanceLabel, board, suggestionsReady,
+  api, action, busy, error, loadAuth, login, signOut,
+} = useAppSession({
+  onEnter() {
+    openDirectory(composer, applyProjectPins);
+    void loadUsage();
+    void composer.loadDictation();
+  },
+  onSignedOut(reason) {
+    clearTitle();
+    composer.signedOut(reason);
+    commandCenterOpen.value = false;
+    navigation.clear();
+    clearPreviews();
+    pendingJump.value = null;
+    if (reason === "user") {
+      tabs.clear();
+      settingsHost.value = null;
+      usage.value = null;
+    }
+    closeDirectory();
+  },
+  openSession(key, link) {
+    if (link !== undefined) pendingLink.value = link;
+    select(key);
+  },
+});
+const { hosts, directory, agentDirectory, directoryState, serverVersion, openDirectory, closeDirectory } =
+  useDirectoryStream(instanceName, () => signOut("ended"));
 
-const instanceName = ref("");
-const instanceLabel = computed(() => instanceName.value || "LitePaseo");
-/** null until the server says how this browser may sign in. */
-const authInfo = ref<{ authenticated: boolean; totp: boolean; instanceName?: string } | null>(null),
-  authenticated = ref(false);
-const { api, action, busy, error } = useApi({ authenticated, onUnauthorized: () => signOut("ended") });
-const hosts = shallowRef<HostState[]>([]),
-  /** The sidebar: Paseo workspaces ("threads"), pinned first, then by last use. */
-  directory = new DirectoryStore<WorkspaceSummary>({
-    collapsed: readJson<string[]>("litepaseo-collapsed-projects", []),
-    persist: (keys) => safeSetItem("litepaseo-collapsed-projects", JSON.stringify(keys)),
-    compare: comparePinnedFirst,
-  }),
-  /** Agents: the board, the open conversation, notifications; indexed by their thread. */
-  agentDirectory = new DirectoryStore<AgentSummary>({
-    indexBy: (a) => [
-      a.workspaceId ? `${a.hostId}:${a.workspaceId}` : null,
-      a.parentAgentId && !a.parentServerId ? `parent:${a.hostId}:${a.parentAgentId}` : null,
-      a.parentAgentId && a.parentServerId ? `remote-parent:${a.parentServerId}:${a.parentAgentId}` : null,
-    ],
-  }),
-  /** The thread shown; the agent shown is `selectedKey`, one of the thread's agents. */
-  selectedThread = ref<string | null>(null),
+const selectedThread = ref<string | null>(null),
   hideDone = ref(safeGetItem("litepaseo-hide-done") === "true"),
   listMode = ref<"projects" | "recent" | "status">(
     safeGetItem("litepaseo-list-mode") === "status" ? "status" : safeGetItem("litepaseo-list-mode") === "recent" ? "recent" : "projects",
   ),
-  directoryState = ref<StreamState>("closed"),
   selectedKey = ref<string | null>(null),
-  /** The open conversation; it owns its timeline, history paging and scrolling. */
   conversation = ref<InstanceType<typeof ConversationView> | null>(null),
   /** The conversation whose first rows arrived (read marking waits for them). */
   readyKey = ref<string | null>(null),
   query = ref(""),
-  /** Compact layouts show either the list or the detail pane. */
   detailOpen = ref(false);
-const tab = ref<Tab>("chat"),
-  board = ref<Board>({ revision: 0, cards: [] });
+const tab = ref<Tab>("chat");
 
 // O(1) per directory message: map lookups, not scans.
 const active = computed(() => {
@@ -131,12 +127,10 @@ const activeThread = computed(() => {
   return directory.get(selectedThread.value) ?? null;
 });
 
-/** Files, the terminal and the side panel, per open thread. */
 const tabOwner = computed(() => selectedThread.value ?? selectedKey.value ?? "");
 const tabs = useWorkspaceTabs(tabOwner, compact);
 const { panel, togglePanel, terminalOpen, terminalActive, showConversation, activeFile, activeJump, openFile, resolveFile,
   fileViews, fileViewKey, saveFileView, reveal, revealDirectory, openLocalLink } = tabs;
-/** The open agent's provider subagents (from its timeline stream) and the one being read. */
 const providerSubagents = shallowRef<ProviderSubagent[]>([]);
 const backgroundWork = shallowRef<AgentBackgroundWorkItem[]>([]);
 const openedSubagent = ref<string | null>(null);
@@ -172,12 +166,6 @@ function sendTimelineTextToChat(key: string, text: string) {
   if (key !== selectedKey.value || !chatPaneVisible.value || activeFile.value || terminalActive.value || !text) return;
   void composer.sendText(text, false);
 }
-const suggestionsReady = ref(false);
-watch(authenticated, (ok) => {
-  if (!ok) { suggestionsReady.value = false; return; }
-  void api("/next-suggestion").then((s) => { suggestionsReady.value = !!s?.configured; }).catch(() => {});
-}, { immediate: true });
-
 async function jumpSearch(seq: number, epoch: string) {
   const view = conversation.value;
   if (!view || view.epoch() !== epoch) { error.value = 'Conversation changed. Search again.'; return; }
@@ -185,14 +173,12 @@ async function jumpSearch(seq: number, epoch: string) {
   if (compact.matches) panel.value = null;
   await view.jumpToPrompt(seq, true);
 }
-// A different conversation starts without the previous one's subagents.
 watch(() => active.value?.key ?? null, () => {
   providerSubagents.value = [];
   backgroundWork.value = [];
   openedSubagent.value = null;
   if (panel.value === "subagents") panel.value = null;
 });
-/** Model name for turn footers: the open agent's current model, as the composer chip names it. */
 const footerModel = shallowRef<{ key: string; modelId?: string | null; label: string } | null>(null);
 watch(() => active.value?.key, () => { footerModel.value = null; });
 
@@ -205,7 +191,6 @@ const counts = computed<ReturnType<typeof boardCounts>>((prev) => {
 const hostLabels = computed(() => new Map(hosts.value.map((h) => [h.id, h.label])));
 const hostStates = computed(() => new Map(hosts.value.map((h) => [h.id, h.state])));
 const settingsHost = ref<HostState | null>(null);
-/** Agents the open agent delegated through Paseo, most recent first. */
 const delegatedAgents = computed(() => {
   agentDirectory.version.value;
   const a = active.value;
@@ -225,7 +210,6 @@ const delegatedAgents = computed(() => {
     return { ...child, delegatedContext };
   });
 });
-/** The agent that delegated the open one, when it is a subagent. */
 const parentAgent = computed(() => {
   agentDirectory.version.value;
   const a = active.value;
@@ -233,7 +217,6 @@ const parentAgent = computed(() => {
   const host = a.parentServerId ? hostByServer.value.get(a.parentServerId) : a.hostId;
   return host ? agentDirectory.get(`${host}:${a.parentAgentId}`) ?? null : null;
 });
-/** The chat header's subagent summary, as Paseo's pill words it. */
 const subagentSummary = computed(() => {
   const agents = delegatedAgents.value, subagents = providerSubagents.value;
   const total = agents.length + subagents.length;
@@ -249,7 +232,6 @@ const subagentSummary = computed(() => {
     : `${total} subagent${total === 1 ? "" : "s"}`;
   return { total, label, tone: attention ? "attention" : working ? "running" : failed ? "error" : "idle" };
 });
-/** The open thread's agents, most recent first (tabs when there is more than one). */
 const threadAgents = computed(() => {
   agentDirectory.version.value;
   return agentDirectory.indexed(selectedThread.value, Math.max(50, agentDirectory.indexedSize(selectedThread.value)));
@@ -284,7 +266,6 @@ watch(hosts, (list) => {
   if (hostFilter.value && list.length && !list.some((h) => h.id === hostFilter.value))
     hostFilter.value = null;
 });
-/** The open thread's working directory: the workspace checkout, else the agent's cwd. */
 const workspaceCwd = computed(() => activeThread.value?.directory || active.value?.cwd || "");
 /** A deep-linked file or directory (`/?session=…&file=…`), opened once its thread is known. */
 const pendingLink = ref<Exclude<FileLink, { kind: "copy" }> | null>(null);
@@ -305,7 +286,6 @@ async function rewindTo(messageId: string, text: string, mode: RewindMode) {
   error.value = "";
   try {
     await api(path(a) + "/rewind", "POST", { messageId, mode }, 120_000);
-    // As in Paseo: the rewound prompt comes back to an empty composer, ready to edit and resend.
     if (mode !== "files" && selectedKey.value === a.key && !prompt.value.trim()) {
       prompt.value = text;
       void nextTick(autosize);
@@ -386,118 +366,7 @@ function onTimelineClick(event: MouseEvent) {
   openLocalLink(file);
 }
 
-let directoryStream: { close(): void } | null = null,
-  searchTimer: ReturnType<typeof setTimeout> | undefined;
-
-/**
- * "user": the person chose to sign out (Settings) — drafts and staged files are erased here and
- * in other tabs, as expected on a shared computer. "ended": the session expired or was revoked
- * elsewhere — nothing the user wrote is erased; drafts and unconfirmed messages wait for sign-in.
- */
-function signOut(reason: "user" | "ended") {
-  clearTitle();
-  authenticated.value = false;
-  composer.signedOut(reason);
-  commandCenterOpen.value = false;
-  navigation.clear();
-  clearPreviews();
-  pendingJump.value = null;
-  if (reason === "user") {
-    // Nothing from the signed-out account stays in memory for the next person at this computer.
-    tabs.clear();
-    settingsHost.value = null;
-    usage.value = null;
-    board.value = { revision: 0, cards: [] };
-  }
-  directoryStream?.close();
-  directoryStream = null;
-  void loadAuth();
-  error.value = reason === "ended" ? "Your session ended. Sign in again; your drafts are kept." : "";
-}
-async function loadAuth() {
-  try { authInfo.value = await api("/auth"); instanceName.value = authInfo.value?.instanceName ?? ""; }
-  catch {
-    authInfo.value = { authenticated: false, totp: false };
-    return; // An unreachable server must not erase recoverable drafts.
-  }
-  // Not signed in (e.g. the session expired while the page was closed) is not a reason to erase
-  // drafts: only an explicit sign-out does that.
-  if (authInfo.value!.authenticated) await enter();
-}
-async function login(token: string, code: string) {
-  await action(async () => {
-    await api("/login", "POST", { token, ...(authInfo.value?.totp ? { code } : {}) });
-    await enter();
-  });
-}
-let pendingNotificationSession: string | null = null;
-async function enter() {
-  authenticated.value = true;
-  error.value = "";
-  openDirectory();
-  void api("/board")
-    .then((b) => {
-      if (authenticated.value && b && (!board.value.cards.length || (b.revision ?? 0) >= (board.value.revision ?? 0))) {
-        board.value = b;
-      }
-    })
-    .catch(() => {});
-  void registerServiceWorker();
-  void loadUsage();
-  void composer.loadDictation();
-  // A notification tap opens /?session=<key>; select it once and clean the address.
-  // A file link opened in a new tab adds &file= (or &dir=): open it once the session is shown.
-  const wanted = new URLSearchParams(location.search).get("session") || pendingNotificationSession;
-  pendingNotificationSession = null;
-  if (wanted) {
-    const linked = parseFileLink("/" + location.search);
-    if (location.search) history.replaceState(history.state, "", "/");
-    pendingLink.value = linked && linked.kind !== "copy" ? linked : null;
-    select(wanted);
-  }
-}
-// The service worker asks an already-open app to show the tapped session.
-function onServiceWorkerMessage(event: MessageEvent) {
-  if (event.data?.type !== "open-session") return;
-  const key = String(event.data.key || "");
-  if (!key) return;
-  if (authenticated.value) select(key);
-  else pendingNotificationSession = key;
-}
-navigator.serviceWorker?.addEventListener("message", onServiceWorkerMessage);
-function openDirectory() {
-  directoryStream?.close();
-  directoryStream = openStream({
-    url: () =>
-      `/api/stream?queues=1&generation=${encodeURIComponent(agentDirectory.generation)}&since=${agentDirectory.seq}` +
-      `&wgeneration=${encodeURIComponent(directory.generation)}&wsince=${directory.seq}` +
-      `&pgeneration=${encodeURIComponent(directory.emptyGeneration)}&psince=${directory.emptySeq}`,
-    onState: (state) => {
-      directoryState.value = state;
-      if (state === "connecting") composer.resetQueueSync();
-      if (state === "unauthorized") signOut("ended");
-    },
-    onMessage: (data) => {
-      const message = data as DirectoryMessage;
-      if (message.type === "project-pins") applyProjectPins(message.pins);
-      else if (message.type === "queue-summary") composer.applyQueueSummary(message.summary, message.version);
-      else if (message.type === "hosts") {
-        hosts.value = message.hosts;
-        if (message.instanceName !== undefined) instanceName.value = message.instanceName;
-        if (message.version) serverVersion.value = message.version;
-      }
-      else if (message.type === "workspaces-snapshot")
-        directory.applyCollection({ type: "snapshot", generation: message.generation, seq: message.seq, items: message.workspaces });
-      else if (message.type === "workspaces-changes")
-        directory.applyCollection({ type: "changes", generation: message.generation, seq: message.seq, changes: message.changes });
-      else if (message.type === "empty-projects-snapshot")
-        directory.applyEmptyProjects({ type: "snapshot", generation: message.generation, seq: message.seq, items: message.projects });
-      else if (message.type === "empty-projects-changes")
-        directory.applyEmptyProjects({ type: "changes", generation: message.generation, seq: message.seq, changes: message.changes });
-      else agentDirectory.apply(message);
-    },
-  });
-}
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
 // Search and label filter: the matching set is built once per query and then maintained incrementally.
 const labelFilter = ref<string | null>(null);
@@ -543,7 +412,6 @@ watch(query, () => {
 watch(labelFilter, () => applyDirectoryFilter());
 watch(hideDone, hide => { safeSetItem("litepaseo-hide-done", String(hide)); applyDirectoryFilter(); }, { immediate: true });
 
-/** Opens an agent (board, notification, a new session) and the thread it belongs to. */
 function select(key: string) {
   tab.value = "chat";
   newSession.value = null;
@@ -553,7 +421,6 @@ function select(key: string) {
   void loadMarkstream();
   openDetail();
 }
-/** Opens a thread from the sidebar: its most recently used agent. */
 function selectThread(key: string) {
   tab.value = "chat";
   newSession.value = null;
@@ -597,6 +464,16 @@ function openTab(next: Tab) {
 const sidebar = ref<InstanceType<typeof Sidebar> | null>(null);
 const composerDock = ref<InstanceType<typeof ComposerDock> | null>(null);
 const newSessionRef = ref<InstanceType<typeof NewSession> | null>(null);
+const newSession = ref<{
+  hostId: string | null;
+  cwd: string | null;
+  project: { key: string | null; name: string; projectId?: string; iconRevision?: string | null } | null;
+  workspaceId?: string | null;
+  workspaceName?: string | null;
+  forkContext?: ForkContextResult | null;
+  profileId?: string | null;
+} | null>(null);
+
 const commandCenterOpen = ref(false), startRecent = ref(false);
 watch(commandCenterOpen, open => { if (!open) startRecent.value = false; });
 const commandControls = computed(() => newSession.value ? newSessionRef.value : composerDock.value);
@@ -610,82 +487,6 @@ const agentArchive = ref<{ hostId: string; workspaceId: string }>();
 const addProjectOpen = ref(false);
 const importSessionOpen = ref(false);
 const labelingThread = shallowRef<WorkspaceSummary | null>(null);
-
-interface AgentProfileItem {
-  id: string;
-  hostId: string;
-  name: string;
-  provider: string;
-  model?: string | null;
-  modeId?: string | null;
-  thinkingOptionId?: string | null;
-}
-const hostProfilesCache = new Map<string, { at: number; items: AgentProfileItem[] }>();
-const commandProfiles = ref<AgentProfileItem[]>([]);
-const draftHostId = ref<string | null>(null);
-const activeProfileHostId = computed(
-  () => (newSession.value ? (draftHostId.value ?? newSession.value.hostId) : null) ?? active.value?.hostId ?? hostFilter.value ?? hosts.value.find((h) => h.state === "connected")?.id ?? null,
-);
-let profilesLoadSeq = 0;
-watch(
-  () => (commandCenterOpen.value ? activeProfileHostId.value : null),
-  (hid) => {
-    if (!commandCenterOpen.value) return;
-    const seq = ++profilesLoadSeq;
-    if (!hid) {
-      commandProfiles.value = [];
-      return;
-    }
-    const hit = hostProfilesCache.get(hid);
-    if (hit && Date.now() - hit.at < 120_000) {
-      commandProfiles.value = hit.items;
-      return;
-    }
-    // Clear previous host's profiles immediately so they cannot be applied to another host.
-    commandProfiles.value = [];
-    void api(`/hosts/${encodeURIComponent(hid)}/settings`)
-      .then((r) => {
-        const raw: Omit<AgentProfileItem, "hostId">[] = r?.features?.agentProfiles ? (r?.config?.agentProfiles ?? []) : [];
-        const items: AgentProfileItem[] = raw.map((item) => ({ ...item, hostId: hid }));
-        hostProfilesCache.set(hid, { at: Date.now(), items });
-        if (seq === profilesLoadSeq && activeProfileHostId.value === hid) commandProfiles.value = items;
-      })
-      .catch(() => {
-        if (seq === profilesLoadSeq) commandProfiles.value = [];
-      });
-  },
-);
-
-async function applyCommandProfile(p: AgentProfileItem) {
-  if (newSession.value && newSessionRef.value && (draftHostId.value ?? newSession.value.hostId) === p.hostId) {
-    await newSessionRef.value.applyProfile(p.id);
-    return;
-  }
-  const a = active.value;
-  if (a && a.hostId === p.hostId && a.provider === p.provider) {
-    await action(async () => {
-      // systemPrompt is creation-only: never send it to an existing agent.
-      if (p.model) await api(path(a) + "/config", "POST", { model: p.model });
-      if (p.thinkingOptionId) await api(path(a) + "/config", "POST", { thinkingOptionId: p.thinkingOptionId });
-      if (p.modeId) await api(path(a) + "/config", "POST", { modeId: p.modeId });
-      showNotice(`Applied profile “${p.name}”.`);
-    });
-    return;
-  }
-  const sameHostRecent = allWorkspaces.value.find((w) => w.hostId === p.hostId);
-  tab.value = "chat";
-  selectedThread.value = null;
-  selectedKey.value = null;
-  newSession.value = {
-    hostId: p.hostId,
-    cwd: sameHostRecent?.rootPath ?? null,
-    project: sameHostRecent
-      ? { key: sameHostRecent.projectKey, name: sameHostRecent.project, projectId: sameHostRecent.projectId, iconRevision: sameHostRecent.projectIconRevision }
-      : null,
-    profileId: p.id,
-  };
-  openDetail();
-}
 
 async function rewindLatestFromCommandCenter() {
   const a = active.value;
@@ -717,6 +518,25 @@ const allAgents = computed(() => {
   return [...agentDirectory.items()].sort((a, b) => b.activityAt - a.activityAt);
 });
 
+const { draftHostId, profileActions } = useCommandProfiles({
+  commandCenterOpen, newSession, newSessionRef, active, hostFilter, hosts, api, action, showNotice, openProfileDraft,
+});
+function openProfileDraft(hostId: string, profileId: string) {
+  const sameHostRecent = allWorkspaces.value.find((w) => w.hostId === hostId);
+  tab.value = "chat";
+  selectedThread.value = null;
+  selectedKey.value = null;
+  newSession.value = {
+    hostId,
+    cwd: sameHostRecent?.rootPath ?? null,
+    project: sameHostRecent
+      ? { key: sameHostRecent.projectKey, name: sameHostRecent.project, projectId: sameHostRecent.projectId, iconRevision: sameHostRecent.projectIconRevision }
+      : null,
+    profileId,
+  };
+  openDetail();
+}
+
 const commandActions = computed<CommandAction[]>(() => {
   const list: CommandAction[] = [
     { id: "new-session", label: "New session", sub: "Start a new workspace conversation", icon: "plus", shortcut: "N", run: () => startNew() },
@@ -736,17 +556,7 @@ const commandActions = computed<CommandAction[]>(() => {
       id: h.id, label: h.label, icon: (hostFilter.value ?? "") === h.id ? "check" : "server", run: () => { hostFilter.value = h.id || null; },
     })) },
   ];
-  const profiles: CommandAction[] = [];
-  for (const p of commandProfiles.value) {
-    const summary = [p.provider, p.model, p.modeId].filter(Boolean).join(" · ");
-    profiles.push({
-      id: "profile:" + p.id,
-      label: `Profile › ${p.name}`,
-      sub: summary || p.provider,
-      icon: "sliders",
-      run: () => void applyCommandProfile(p),
-    });
-  }
+  const profiles = profileActions.value;
   if (profiles.length) list.push({ id: "profiles", label: "Apply profile", icon: "sliders", children: profiles });
   if (!newSession.value && active.value) {
     const a = active.value;
@@ -839,16 +649,6 @@ function onGlobalKey(event: KeyboardEvent) {
 }
 window.addEventListener("keydown", onGlobalKey);
 
-// New sessions: a draft conversation screen; nothing is created until the user sends.
-const newSession = ref<{
-  hostId: string | null;
-  cwd: string | null;
-  project: { key: string | null; name: string; projectId?: string; iconRevision?: string | null } | null;
-  workspaceId?: string | null;
-  workspaceName?: string | null;
-  forkContext?: ForkContextResult | null;
-  profileId?: string | null;
-} | null>(null);
 function startNew(group?: ProjectGroup<WorkspaceSummary>) {
   // Without a project, start where you worked last: the most recent thread in the current view.
   const recent = group ? group.items.at(0) : directory.range(0, 1)[0];
@@ -1047,14 +847,12 @@ async function reopenArchived(item: import("../shared/wire.ts").ArchivedWorkspac
   });
 }
 
-// The sidebar's thread and project menus.
 const {
   menu, renaming, openMenu, openHeaderMenu, renameThread, pinThread, markThreadUnread, markThreadRead, archiveThread, archiveThreads,
   archiveUndo, archiveNotice, undoArchive, dismissArchiveUndo,
   projectPinned, applyProjectPins, pinProject, projectMenu, projectSettings, settingsProject, openProjectMenu, removeProject,
 } = useThreadActions({ api, action, directory, selectedThread, selectedKey, activeThread, readyKey, viewingConversation, hostLabels, closeDetail });
 
-// Opening a finished-but-unseen conversation marks it read, as the official app does.
 let readSent = "";
 watch(
   () => (viewingConversation.value && active.value && active.value.unread && readyKey.value === active.value.key ? active.value : null),
@@ -1084,7 +882,9 @@ async function loadUsage(refresh = false, reportId?: string, hostIds?: string[])
       query.set("reportId", reportId);
       for (const id of hostIds ?? []) query.append("hostId", id);
     }
-    usage.value = await api("/usage" + (query.size ? "?" + query : ""));
+    const result = await api("/usage" + (query.size ? "?" + query : ""));
+    if (!authenticated.value) return;
+    usage.value = result;
     lastUsageAt = Date.now();
   } catch {
     // keep the last report
@@ -1101,8 +901,6 @@ const chatPaneVisible = computed(
     (!isCompact.value || detailOpen.value) &&
     ((!activeFile.value && !terminalActive.value) || panel.value === "subagents"),
 );
-/** The server's version, from the directory stream; this page was built as WEB_VERSION. */
-const serverVersion = ref("");
 const reloadPage = () => location.reload();
 
 trackViewingPresence(() => authenticated.value && tab.value === "chat" &&
@@ -1110,7 +908,6 @@ trackViewingPresence(() => authenticated.value && tab.value === "chat" &&
   ? active.value?.key ?? null : null, () => authenticated.value);
 
 void loadAuth();
-// Waiting sessions show on the app icon and in the tab title.
 const waiting = computed(() => {
   agentDirectory.version.value;
   return agentDirectory.waiting;
@@ -1139,7 +936,6 @@ window.addEventListener("blur", onWindowBlur);
 window.addEventListener("pageshow", onWindowFocus);
 window.addEventListener("pagehide", onWindowBlur);
 onUnmounted(() => {
-  navigator.serviceWorker?.removeEventListener("message", onServiceWorkerMessage);
   compact.removeEventListener("change", onCompactChange);
   document.removeEventListener("visibilitychange", onVisibilityChange);
   window.removeEventListener("focus", onWindowFocus);
@@ -1148,7 +944,6 @@ onUnmounted(() => {
   window.removeEventListener("pagehide", onWindowBlur);
   window.removeEventListener("popstate", onPopState);
   window.removeEventListener("keydown", onGlobalKey);
-  directoryStream?.close();
   clearTimeout(searchTimer);
 });
 </script>

@@ -2,15 +2,17 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { CONFIG_KEYS } from "./config.ts";
 
 interface ServiceOptions { platform: string; home: string; directory: string; node: string; cli: string; env: NodeJS.ProcessEnv; uid: number }
+const SERVICE_ENV_KEYS = ["PATH", ...Object.values(CONFIG_KEYS).map((entry) => entry.env), "LITEPASEO_LOG_BYTES", "LITEPASEO_LOG_ARCHIVES"];
 const checked = (value: string) => { if (/[\x00-\x1f\x7f]/.test(value)) throw new Error("Service configuration cannot contain control characters."); return value; };
 const quote = (value: string) => '"' + checked(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%") + '"';
 const xml = (value: string) => checked(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 export function serviceDefinition(options: ServiceOptions) {
   const id = "litepaseo-" + createHash("sha256").update(options.directory).digest("hex").slice(0, 12);
   const env: Record<string, string> = { LITEPASEO_HOME: options.directory };
-  for (const key of ["PATH", "LITEPASEO_PORT", "LITEPASEO_BIND", "LITEPASEO_PUSH_SUBJECT", "LITEPASEO_LOG_BYTES", "LITEPASEO_LOG_ARCHIVES"])
+  for (const key of SERVICE_ENV_KEYS)
     if (options.env[key] !== undefined) env[key] = options.env[key]!;
   if (options.platform === "linux") {
     const name = id + ".service";

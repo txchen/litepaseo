@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentSummary, AgentState, TimelineSnapshot, WorkspaceSummary } from "../src/shared/wire.ts";
 import { boardCounts } from "../src/web/board-counts.ts";
-import { archivedAgent, navigable, boardCard, boardOptions, contextUsage, conversationSnippet, defaultBoardFilters, deriveBoard, groupSubagents, type BoardFilters, type BoardSort } from "../src/web/agent-board.ts";
+import { archivedAgent, navigable, boardCard, boardOptions, contextUsage, conversationSnippet, defaultBoardFilters, densities, deriveBoard, groupSubagents, highlightParts, preset, tokenBreakdown, widths, type BoardFilters, type BoardSort } from "../src/web/agent-board.ts";
+import { deriveWorkspaceAgentState, summarize, summarizeWorkspace } from "../src/server/host-directory.ts";
+import { DirectoryStore } from "../src/web/directory-store.ts";
 
 const DAY = 86_400_000, NOW = 1_770_000_000_000;
 function agent(id: string, state: AgentState = "done", patch: Partial<AgentSummary> = {}): AgentSummary {
@@ -145,4 +147,50 @@ test("invalid archive dates have a finite sort key", () => {
   const a = archivedAgent({ id: "old", workspaceId: "w", hostId: "h", project: "P", provider: "codex",
     name: "History", branch: null, archivedAt: "invalid" });
   assert.equal(a.activityAt, 0);
+});
+
+test("board literal matching, settings validation and token proportions", () => {
+  assert.deepEqual(highlightParts("<img>[A].*[a].*", "[a].*"), ["<img>", "[A].*", "", "[a].*", ""]);
+  assert.deepEqual(highlightParts("safe", " "), ["safe"]);
+  assert.equal(preset(densities, "bad"), "Standard");
+  assert.equal(preset(widths, null), "Default");
+  assert.equal(preset(widths, "Wide"), "Wide");
+  assert.deepEqual(tokenBreakdown([{ label: "Input tokens", value: "1.5k" }, { label: "Cache read", value: "300" }, { label: "Output", value: "200" }]).map(t => t.percent), [75, 15, 10]);
+  assert.deepEqual(tokenBreakdown([{ label: "Cost", value: "$1" }]), []);
+});
+
+const summarizedAgent = (extra = {}, host = "h") => summarize(host, {
+  id: "a", status: "idle", cwd: "/repo", provider: "codex", updatedAt: "2026-12-10", ...extra,
+} as never);
+
+test("Waiting is busy on the board, not a running turn or a request for input", () => {
+  const waiting = summarizedAgent({ waitingOn: 2 });
+  assert.equal(waiting.state, "waiting");
+  assert.equal(waiting.turnActive, false);
+  assert.equal(waiting.waitingOn, 2);
+  assert.equal(summarizedAgent({ backgroundWork: { count: 1 } }).state, "waiting");
+  assert.equal(summarizedAgent({ backgroundWork: { count: 1, runningCount: 0 } }).state, "done");
+  assert.equal(summarizedAgent({ waitingOn: 0, backgroundWork: { count: 3 } }).state, "done");
+  assert.equal(summarizedAgent({ waitingOn: 1, status: "running" }).state, "running");
+  assert.equal(summarizedAgent({ waitingOn: 1, pendingPermissions: [{}] }).state, "needs_input");
+  assert.equal(deriveWorkspaceAgentState([waiting, summarizedAgent({ id: "b", requiresAttention: true })]), "waiting");
+  const store = new DirectoryStore<AgentSummary>();
+  store.apply({ type: "snapshot", generation: "g", seq: 1, agents: [waiting] });
+  assert.equal(store.allLaneSize("running"), 1);
+  assert.equal(store.waiting, 0);
+  store.apply({ type: "changes", generation: "g", seq: 2, changes: [{ key: waiting.key, value: summarizedAgent() }] });
+  assert.equal(store.allLaneSize("running"), 0);
+  assert.equal(store.allLaneSize("done"), 1);
+});
+
+test("explicit parent server wins over a matching agent id on the child's host", () => {
+  const child = summarizedAgent({ id: "child", labels: { "paseo.parent-agent-id": "a", "paseo.parent-server-id": "srv" } });
+  const cards = [summarizedAgent(), summarizedAgent({}, "remote"), child].map(a => boardCard(a));
+  assert.equal(groupSubagents(cards).parents.size, 0);
+  assert.equal(groupSubagents(cards, new Map([["srv", "remote"]])).parents.get(child.key), "remote:a");
+  const ws = summarizeWorkspace("h", { id: "w", status: "waiting", projectRootPath: "/r", githubRuntime: {
+    pullRequest: { number: 17, state: "open", checksStatus: "success", url: "private" },
+  } } as never, 0);
+  assert.equal(ws.state, "waiting");
+  assert.deepEqual(ws.pullRequest, { number: 17, state: "open", checksStatus: "success" });
 });

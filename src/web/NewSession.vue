@@ -1,19 +1,21 @@
 <script setup lang="ts">
 import ModelPicker from "./ModelPicker.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import type { CreateSessionRequest, CheckoutWorktreeOption, ForkContextResult, HostState, ProjectOption, ProviderOption } from "../shared/wire.ts";
+import type { ForkContextResult, HostState, ProjectOption, ProviderOption } from "../shared/wire.ts";
 import { expandGenUiSlashPrompt } from "../shared/genui-prompt.ts";
 import { plainUserMessageText } from "./structured-content.ts";
 import { AttachmentStore } from "./attachment-store.ts";
 import AttachmentPanel from "./AttachmentPanel.vue";
 import { prefs as uiPrefs } from "./preferences.ts";
-import { insertDictatedText, shouldSubmitOnEnter } from "./composer-input.ts";
+import { autosizeTextarea, extractClipboardFiles, insertDictatedText, insertTextAtSelection, shouldSubmitOnEnter } from "./composer-input.ts";
 import { htmlToMarkdownWithLinks } from "./paste-links.ts";
 import DictationButton from "./DictationButton.vue";
 import Icon from "./Icon.vue";
 import ProjectIcon, { type ProjectIconSource } from "./ProjectIcon.vue";
 import ProviderIcon from "./ProviderIcon.vue";
 import { tildeHome } from "./format.ts";
+import { parseToolPolicy } from "./tool-policy.ts";
+import { useSessionWorktree } from "./use-session-worktree.ts";
 import { newId } from "./id.ts";
 import { safeGetItem, safeSetItem } from "./safe-storage.ts";
 
@@ -90,76 +92,16 @@ const model = ref("");
 const thinking = ref("");
 const mode = ref("");
 const enableGenUi = ref(uiPrefs.genUiNewSessions);
-const useWorktree = ref(false);
-const worktreeKind = ref<"new" | "branch" | "pr" | "existing">("new");
-const branch = ref("");
-const checkoutBranch = ref("");
-const branches = ref<string[]>([]);
-const loadingBranches = ref(false);
-const prNumber = ref("");
-const existingWorktrees = ref<CheckoutWorktreeOption[]>([]);
-const selectedWorktreePath = ref("");
-const loadingWorktrees = ref(false);
-
-let worktreeSeq = 0;
-async function loadWorktrees() {
-  if (!hostId.value || !cwd.value || props.workspaceId) return;
-  const seq = ++worktreeSeq;
-  loadingWorktrees.value = true;
-  try {
-    const list = (await props.request(
-      `/hosts/${encodeURIComponent(hostId.value)}/worktrees?cwd=${encodeURIComponent(cwd.value)}`,
-    )) as CheckoutWorktreeOption[];
-    if (seq !== worktreeSeq) return;
-    existingWorktrees.value = Array.isArray(list) ? list : [];
-    if (!existingWorktrees.value.some((w) => w.path === selectedWorktreePath.value)) {
-      selectedWorktreesDefault();
-    }
-  } catch {
-    if (seq === worktreeSeq) existingWorktrees.value = [];
-  } finally {
-    if (seq === worktreeSeq) loadingWorktrees.value = false;
-  }
-}
-function selectedWorktreesDefault() {
-  selectedWorktreePath.value = existingWorktrees.value.find((w) => !w.containsCwd)?.path ?? existingWorktrees.value[0]?.path ?? "";
-}
-
-let branchSeq = 0;
-async function loadBranches() {
-  if (!hostId.value || !cwd.value || props.workspaceId) return;
-  const seq = ++branchSeq;
-  loadingBranches.value = true;
-  try {
-    const res = await props.request(
-      `/hosts/${encodeURIComponent(hostId.value)}/branches?cwd=${encodeURIComponent(cwd.value)}`,
-    );
-    if (seq !== branchSeq) return;
-    branches.value = Array.isArray(res?.branches) ? res.branches : [];
-    if (!checkoutBranch.value && branches.value.length) checkoutBranch.value = branches.value[0]!;
-  } catch {
-    if (seq === branchSeq) branches.value = [];
-  } finally {
-    if (seq === branchSeq) loadingBranches.value = false;
-  }
-}
-
 const cwd = computed(() => (project.value === CUSTOM ? customPath.value.trim() : project.value));
 
-watch([hostId, () => cwd.value], ([nextHost], [prevHost]) => {
-  if (nextHost && nextHost !== prevHost) emit("hostChange", nextHost);
-  branchSeq++;
-  worktreeSeq++;
-  branches.value = [];
-  checkoutBranch.value = "";
-  existingWorktrees.value = [];
-  selectedWorktreePath.value = "";
+watch(hostId, (nextHost) => {
+  if (nextHost) emit("hostChange", nextHost);
 });
+const {
+  useWorktree, worktreeKind, branch, checkoutBranch, prNumber, selectedWorktreePath,
+  branches, loadingBranches, existingWorktrees, loadingWorktrees, parsedPrNumber, worktreeValid,
+} = useSessionWorktree(props.request, hostId, cwd, () => props.workspaceId);
 
-watch([useWorktree, worktreeKind, hostId, () => cwd.value], ([use, kind]) => {
-  if (use && kind === "existing") void loadWorktrees();
-  if (use && kind === "branch") void loadBranches();
-});
 const prompt = ref("");
 const busy = ref(false);
 const dragging = ref(false);
@@ -233,20 +175,6 @@ watch([hostId, provider], () => {
   toolNames.value = "";
   denyUnmatched.value = false;
 });
-function sessionPolicy(): CreateSessionRequest["toolPolicy"] {
-  const lines = toolNames.value.split("\n").map(line => line.trim()).filter(Boolean);
-  if (!lines.length && !denyUnmatched.value) return;
-  if (lines.length > 100) throw new Error("Use at most 100 preapproved tools.");
-  return {
-    unmatched: denyUnmatched.value ? "deny" : "ask",
-    preapproved: lines.map(line => {
-      if (!line.startsWith("mcp:")) return { kind: "tool", name: line };
-      const [, server, tool, ...extra] = line.split(":");
-      if (!server?.trim() || !tool?.trim() || extra.length) throw new Error("Use mcp:server:tool for MCP tools.");
-      return { kind: "mcp", server: server.trim(), tool: tool.trim() };
-    }),
-  };
-}
 const selectedHost = computed(() => connected.value.find((h) => h.id === hostId.value));
 const selectedProvider = computed(() => providers.value?.find((p) => p.id === provider.value));
 const models = computed(() => selectedProvider.value?.models ?? []);
@@ -276,17 +204,6 @@ const iconSource = computed<ProjectIconSource | null>(() => {
   };
 });
 
-const parsedPrNumber = computed(() => {
-  const n = Number(prNumber.value.trim().replace(/^#/, ""));
-  return Number.isInteger(n) && n > 0 ? n : null;
-});
-const worktreeValid = computed(() => {
-  if (props.workspaceId || !useWorktree.value) return true;
-  if (worktreeKind.value === "new") return !!branch.value.trim();
-  if (worktreeKind.value === "branch") return !!checkoutBranch.value.trim();
-  if (worktreeKind.value === "pr") return parsedPrNumber.value !== null;
-  return !!selectedWorktreePath.value;
-});
 const canCreate = computed(
   () =>
     !!hostId.value &&
@@ -299,10 +216,7 @@ const canCreate = computed(
 );
 
 function autosize() {
-  const el = promptElement.value;
-  if (!el) return;
-  el.style.height = "auto";
-  el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.4) + "px";
+  autosizeTextarea(promptElement.value);
 }
 
 function insertDictation(text: string) {
@@ -429,12 +343,7 @@ function onDragLeave(event: DragEvent) {
 function pasteFiles(event: ClipboardEvent) {
   const data = event.clipboardData;
   if (!data) return;
-  let files = Array.from(data.files);
-  if (!files.length)
-    files = Array.from(data.items)
-      .filter((item) => item.kind === "file")
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => !!file);
+  const files = extractClipboardFiles(data);
   if (files.length) {
     event.preventDefault();
     void attachmentPanel.value?.addFiles(files);
@@ -444,16 +353,7 @@ function pasteFiles(event: ClipboardEvent) {
   const mdFromHtml = html ? htmlToMarkdownWithLinks(html) : null;
   if (mdFromHtml) {
     event.preventDefault();
-    const el = promptElement.value;
-    const start = el?.selectionStart ?? prompt.value.length;
-    const end = el?.selectionEnd ?? start;
-    prompt.value = prompt.value.slice(0, start) + mdFromHtml + prompt.value.slice(end);
-    void nextTick(() => {
-      if (!el) return;
-      const at = start + mdFromHtml.length;
-      el.setSelectionRange(at, at);
-      autosize();
-    });
+    insertTextAtSelection(promptElement.value, prompt.value, mdFromHtml, (v) => (prompt.value = v), autosize);
   }
 }
 
@@ -508,7 +408,7 @@ async function create() {
         ...(thinking.value ? { thinkingOptionId: thinking.value } : {}),
         ...(systemPrompt.value.trim() ? { systemPrompt: systemPrompt.value.trim() } : {}),
         ...(wantGenUi ? { enableGenUi: true } : {}),
-        toolPolicy: sessionPolicy(),
+        toolPolicy: parseToolPolicy(toolNames.value, denyUnmatched.value),
         prompt: sentPrompt,
         ...(props.forkContext?.attachment ? { attachments: [props.forkContext.attachment] } : {}),
         ...(attachmentIds.length ? { attachmentIds } : {}),

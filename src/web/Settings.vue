@@ -1,25 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { ref, watch } from "vue";
 import type { HostState } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
-import { confirmAction } from "./confirm.ts";
+import type { Api } from "./use-api.ts";
 import { PALETTES, applyPalette, applyTheme, palette, theme } from "./theme.ts";
 import { prefs as uiPrefs } from "./preferences.ts";
-import {
-  currentSubscription,
-  disablePush,
-  enablePush,
-  install,
-  installed,
-  installPrompt,
-  isIOS,
-  pushSupport,
-  updatePushPrefs,
-  type PushPrefs,
-} from "./pwa.ts";
+import { install, installed, installPrompt, isIOS } from "./pwa.ts";
+import SettingsNotifications from "./SettingsNotifications.vue";
+import SettingsSecurity from "./SettingsSecurity.vue";
+import SettingsSuggestions from "./SettingsSuggestions.vue";
+import SettingsVoice from "./SettingsVoice.vue";
 
 const props = defineProps<{
-  request: (path: string, method?: string, body?: unknown) => Promise<any>;
+  request: Api;
   hosts: HostState[];
   totpEnabled: boolean;
   instanceName: string;
@@ -40,152 +33,6 @@ async function saveInstance() {
   finally { nameBusy.value = false; }
 }
 
-// ---- voice input -----------------------------------------------------------------------------
-type VoiceSettings = { configured: boolean; baseUrl: string; model: string; languages: string[]; keywords: string[]; keyHint: string };
-const voice = ref<VoiceSettings | null>(null);
-const voiceForm = ref({ baseUrl: "", apiKey: "", model: "", languages: "", keywords: "" });
-/** Languages: commas or spaces. Vocabulary: one term per line or comma (terms may contain spaces). */
-const list = (text: string, separator: RegExp) => text.split(separator).map((s) => s.trim()).filter(Boolean);
-const voiceEditing = ref(false);
-const voiceBusy = ref(false);
-const voiceError = ref("");
-const voiceMessage = ref("");
-function showVoice(settings: VoiceSettings) {
-  voice.value = settings;
-  voiceForm.value = { baseUrl: settings.baseUrl, apiKey: "", model: settings.model, languages: settings.languages.join(", "), keywords: settings.keywords.join("\n") };
-  emit("dictationChanged", settings.configured);
-}
-async function voiceAction(fn: () => Promise<void>) {
-  voiceBusy.value = true;
-  voiceError.value = voiceMessage.value = "";
-  try {
-    await fn();
-  } catch (e) {
-    voiceError.value = (e as Error).message;
-  } finally {
-    voiceBusy.value = false;
-  }
-}
-const saveVoice = () =>
-  voiceAction(async () => {
-    const f = voiceForm.value;
-    showVoice(await props.request("/dictation", "PUT", {
-      baseUrl: f.baseUrl, apiKey: f.apiKey, model: f.model,
-      languages: list(f.languages, /[,\s]+/), keywords: list(f.keywords, /[,\n]+/),
-    }));
-    voiceEditing.value = false;
-    voiceMessage.value = "Saved. The microphone button is in the composer.";
-  });
-const removeVoice = () =>
-  voiceAction(async () => {
-    if (!(await confirmAction({ title: "Remove the transcription service?", message: "Voice input turns off on every device.", confirmLabel: "Remove", danger: true }))) return;
-    showVoice(await props.request("/dictation", "DELETE"));
-    voiceEditing.value = false;
-  });
-function cancelVoice() {
-  if (voice.value) showVoice(voice.value);
-  voiceEditing.value = false;
-  voiceError.value = "";
-}
-
-// ---- next message suggestions ---------------------------------------------------------------
-type SuggestionSettings = { configured: boolean; baseUrl: string; model: string; keyHint: string };
-const suggestion = ref<SuggestionSettings | null>(null);
-const suggestionForm = ref({ baseUrl: "", apiKey: "", model: "" });
-const suggestionEditing = ref(false);
-const suggestionBusy = ref(false);
-const suggestionError = ref("");
-const suggestionMessage = ref("");
-function showSuggestion(settings: SuggestionSettings) {
-  suggestion.value = settings;
-  suggestionForm.value = { baseUrl: settings.baseUrl, apiKey: "", model: settings.model };
-  emit("suggestionsChanged", settings.configured);
-}
-async function suggestionAction(fn: () => Promise<void>) {
-  suggestionBusy.value = true;
-  suggestionError.value = suggestionMessage.value = "";
-  try {
-    await fn();
-  } catch (e) {
-    suggestionError.value = (e as Error).message;
-  } finally {
-    suggestionBusy.value = false;
-  }
-}
-const saveSuggestion = () =>
-  suggestionAction(async () => {
-    const f = suggestionForm.value;
-    showSuggestion(await props.request("/next-suggestion", "PUT", { baseUrl: f.baseUrl, apiKey: f.apiKey, model: f.model }));
-    suggestionEditing.value = false;
-    suggestionMessage.value = "Saved. Next-message suggestions will appear after completed replies (Tab to accept).";
-  });
-const testSuggestion = () =>
-  suggestionAction(async () => {
-    const res = await props.request("/next-suggestion/test", "POST", {});
-    suggestionMessage.value = `Test passed: “${res.sample}”`;
-  });
-const removeSuggestion = () =>
-  suggestionAction(async () => {
-    if (!(await confirmAction({ title: "Remove the suggestion service?", message: "Next-message suggestions turn off on every device.", confirmLabel: "Remove", danger: true }))) return;
-    showSuggestion(await props.request("/next-suggestion", "DELETE"));
-    suggestionEditing.value = false;
-  });
-function cancelSuggestion() {
-  if (suggestion.value) showSuggestion(suggestion.value);
-  suggestionEditing.value = false;
-  suggestionError.value = "";
-}
-
-// ---- notifications ---------------------------------------------------------------------------
-const support = pushSupport();
-const subscription = ref<PushSubscription | null>(null);
-const prefs = ref<PushPrefs>({ attention: true, failures: true, turns: true });
-const permission = ref(typeof Notification === "undefined" ? "default" : Notification.permission);
-const pushBusy = ref(false);
-const pushMessage = ref("");
-const pushError = ref("");
-
-async function refreshPush() {
-  if (support !== "supported") return;
-  subscription.value = await currentSubscription();
-  if (!subscription.value) return;
-  const status = await props.request("/push/status", "POST", { endpoint: subscription.value.endpoint });
-  if (status.subscribed) prefs.value = { ...status.prefs, failures: status.prefs.failures ?? status.prefs.turns };
-  else subscription.value = null; // registered in the browser but unknown to this server
-}
-async function pushAction(fn: () => Promise<void>) {
-  pushBusy.value = true;
-  pushError.value = pushMessage.value = "";
-  try {
-    await fn();
-  } catch (e) {
-    pushError.value = (e as Error).message;
-  } finally {
-    pushBusy.value = false;
-    permission.value = typeof Notification === "undefined" ? "default" : Notification.permission;
-  }
-}
-const turnOn = () =>
-  pushAction(async () => {
-    subscription.value = await enablePush(props.request, prefs.value);
-    pushMessage.value = "Notifications are on for this device.";
-  });
-const turnOff = () =>
-  pushAction(async () => {
-    await disablePush(props.request);
-    subscription.value = null;
-  });
-const savePrefs = () =>
-  pushAction(async () => {
-    if (subscription.value) await updatePushPrefs(props.request, subscription.value, prefs.value);
-  });
-const test = () =>
-  pushAction(async () => {
-    const { sent } = await props.request("/push/test", "POST", {});
-    pushMessage.value = sent ? "Test sent. It should arrive in a few seconds." : "This device is not registered.";
-  });
-
-// ---- install ---------------------------------------------------------------------------------
 const installing = ref(false);
 async function installNow() {
   installing.value = true;
@@ -195,75 +42,6 @@ async function installNow() {
     installing.value = false;
   }
 }
-
-// ---- security --------------------------------------------------------------------------------
-type Device = { id: string; label: string; created: number; lastSeen: number; current: boolean };
-const devices = ref<Device[]>([]);
-const setup = ref<{ secret: string; qr: string } | null>(null);
-const code = ref("");
-const securityError = ref("");
-const securityBusy = ref(false);
-
-async function loadDevices() {
-  devices.value = await props.request("/sessions");
-}
-async function securityAction(fn: () => Promise<void>) {
-  securityBusy.value = true;
-  securityError.value = "";
-  try {
-    await fn();
-  } catch (e) {
-    securityError.value = (e as Error).message;
-  } finally {
-    securityBusy.value = false;
-  }
-}
-const beginTotp = () =>
-  securityAction(async () => {
-    setup.value = await props.request("/totp/setup", "POST", {});
-    code.value = "";
-  });
-const confirmTotp = () =>
-  securityAction(async () => {
-    await props.request("/totp/confirm", "POST", { code: code.value.trim() });
-    setup.value = null;
-    code.value = "";
-    emit("totpChanged", true);
-  });
-const disableTotp = () =>
-  securityAction(async () => {
-    await props.request("/totp/disable", "POST", { code: code.value.trim() });
-    code.value = "";
-    emit("totpChanged", false);
-  });
-const revoke = (device: Device) =>
-  securityAction(async () => {
-    await props.request("/sessions/" + encodeURIComponent(device.id), "DELETE");
-    if (device.current) emit("signedOut");
-    else await loadDevices();
-  });
-const signOutEverywhere = () =>
-  securityAction(async () => {
-    if (!(await confirmAction({ title: "Sign out every device, including this one?", message: "Their notifications stop too.", confirmLabel: "Sign out everywhere", danger: true }))) return;
-    await props.request("/sessions/revoke-all", "POST", {});
-    emit("signedOut");
-  });
-
-const ago = (t: number) => {
-  const s = Math.max(0, (Date.now() - t) / 1000);
-  if (s < 90) return "just now";
-  if (s < 5400) return `${Math.round(s / 60)} min ago`;
-  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} days ago`;
-};
-const permissionBlocked = computed(() => permission.value === "denied");
-
-onMounted(() => {
-  void refreshPush().catch(() => {});
-  void loadDevices().catch(() => {});
-  void props.request("/dictation").then(showVoice).catch(() => {});
-  void props.request("/next-suggestion").then(showSuggestion).catch(() => {});
-});
 </script>
 
 <template>
@@ -400,159 +178,9 @@ onMounted(() => {
         </div>
       </div>
 
-      <h2 class="section-label">Notifications</h2>
-      <div class="card">
-        <div class="card-row">
-          <span class="setting-icon"><Icon name="bell" :size="16" /></span>
-          <div class="grow">
-            <div class="row-title">Push notifications</div>
-            <div class="row-sub">
-              <template v-if="support === 'insecure'">Needs HTTPS. Open the console through your tunnel's https:// address.</template>
-              <template v-else-if="support === 'needs-install'">On iPhone and iPad, add LitePaseo to your Home Screen first, then open it from there.</template>
-              <template v-else-if="support === 'unsupported'">This browser cannot receive push notifications.</template>
-              <template v-else-if="permissionBlocked">Blocked in this browser's site settings. Allow notifications there, then return.</template>
-              <template v-else-if="subscription">On for this device. Arrives even when the app is closed.</template>
-              <template v-else>Get told when an agent needs you or a turn finishes, even with the app closed.</template>
-            </div>
-          </div>
-          <button v-if="support === 'supported' && !subscription && !permissionBlocked" class="btn btn-primary" :disabled="pushBusy" @click="turnOn">
-            Turn on
-          </button>
-          <button v-else-if="subscription" class="btn btn-outline" :disabled="pushBusy" @click="turnOff">Turn off</button>
-        </div>
-        <template v-if="subscription">
-          <label class="card-row switch-row">
-            <div class="grow">
-              <div class="row-title">When an agent needs your input</div>
-              <div class="row-sub">Permission requests and questions</div>
-            </div>
-            <input v-model="prefs.attention" class="switch" type="checkbox" :disabled="pushBusy" @change="savePrefs" />
-          </label>
-          <label class="card-row switch-row">
-            <div class="grow">
-              <div class="row-title">When a turn fails</div>
-              <div class="row-sub">Errors and failed runs</div>
-            </div>
-            <input v-model="prefs.failures" class="switch" type="checkbox" :disabled="pushBusy" @change="savePrefs" />
-          </label>
-          <label class="card-row switch-row">
-            <div class="grow">
-              <div class="row-title">When a turn finishes</div>
-              <div class="row-sub">Completed replies</div>
-            </div>
-            <input v-model="prefs.turns" class="switch" type="checkbox" :disabled="pushBusy" @change="savePrefs" />
-          </label>
-          <div class="card-row">
-            <div class="grow row-sub">Not sent while you are viewing that conversation on any device.</div>
-            <button class="btn btn-outline" :disabled="pushBusy" @click="test">Send a test</button>
-          </div>
-        </template>
-      </div>
-      <p v-if="pushMessage" class="setting-note" role="status">{{ pushMessage }}</p>
-      <p v-if="pushError" class="setting-note is-error" role="alert">{{ pushError }}</p>
-
-      <h2 class="section-label">Voice input</h2>
-      <div class="card">
-        <div class="card-row">
-          <span class="setting-icon"><Icon name="mic" :size="16" /></span>
-          <div class="grow">
-            <div class="row-title">Transcription service</div>
-            <div class="row-sub">
-              <template v-if="voice?.configured">{{ voice.model }} · {{ voice.baseUrl.replace(/^https?:\/\//, "") }} · key {{ voice.keyHint }}{{ voice.languages.length ? " · " + voice.languages.join(", ") : "" }}{{ voice.keywords.length ? ` · ${voice.keywords.length} terms` : "" }}</template>
-              <template v-else>Any OpenAI-compatible speech-to-text API. Set it once here and the microphone works for every host.</template>
-            </div>
-          </div>
-          <button v-if="!voiceEditing" class="btn btn-outline" :disabled="voiceBusy || !voice" @click="voiceEditing = true">
-            {{ voice?.configured ? "Edit" : "Set up" }}
-          </button>
-        </div>
-        <form v-if="voiceEditing" class="card-row voice-form" @submit.prevent="saveVoice">
-          <label class="field"><span>Base URL</span>
-            <input v-model="voiceForm.baseUrl" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false" />
-          </label>
-          <label class="field"><span>API key</span>
-            <input
-              v-model="voiceForm.apiKey"
-              type="password"
-              autocomplete="off"
-              :placeholder="voice?.configured ? 'Unchanged (' + voice.keyHint + ')' : 'sk-…'"
-              :required="!voice?.configured"
-            />
-          </label>
-          <div class="field-grid">
-            <label class="field"><span>Model</span>
-              <input v-model="voiceForm.model" placeholder="gpt-transcribe" autocomplete="off" spellcheck="false" />
-            </label>
-            <label class="field"><span>Languages</span>
-              <input v-model="voiceForm.languages" placeholder="Detect (or zh, en)" maxlength="80" autocomplete="off" spellcheck="false" />
-            </label>
-          </div>
-          <label class="field"><span>Vocabulary</span>
-            <textarea v-model="voiceForm.keywords" rows="3" placeholder="LitePaseo&#10;Claude Code&#10;pnpm" spellcheck="false"></textarea>
-          </label>
-          <p class="row-sub">
-            The key stays on this server; browsers never see it. List every language you mix while speaking. Vocabulary is names and
-            terms to spell right, one per line. gpt-transcribe gets both as hints; Whisper-style models get one language and the terms as a prompt.
-          </p>
-          <div class="form-actions">
-            <button v-if="voice?.configured" type="button" class="btn btn-ghost voice-remove" :disabled="voiceBusy" @click="removeVoice">Remove</button>
-            <button type="button" class="btn btn-ghost" :disabled="voiceBusy" @click="cancelVoice">Cancel</button>
-            <button class="btn btn-primary" :disabled="voiceBusy">Save</button>
-          </div>
-        </form>
-      </div>
-      <p v-if="voiceMessage" class="setting-note" role="status">{{ voiceMessage }}</p>
-      <p v-if="voiceError" class="setting-note is-error" role="alert">{{ voiceError }}</p>
-
-      <h2 class="section-label">Next message suggestions</h2>
-      <div class="card">
-        <div class="card-row">
-          <span class="setting-icon"><Icon name="sparkle" :size="16" /></span>
-          <div class="grow">
-            <div class="row-title">Prediction service</div>
-            <div class="row-sub">
-              <template v-if="suggestion?.configured">{{ suggestion.model }} · {{ suggestion.baseUrl.replace(/^https?:\/\//, "") }} · key {{ suggestion.keyHint }}</template>
-              <template v-else>Any OpenAI-compatible chat API. Predicts one editable next message after each reply without any daemon plugin.</template>
-            </div>
-          </div>
-          <button v-if="!suggestionEditing && suggestion?.configured" class="btn btn-ghost" :disabled="suggestionBusy" @click="testSuggestion">
-            {{ suggestionBusy ? "Testing…" : "Test" }}
-          </button>
-          <button v-if="!suggestionEditing" class="btn btn-outline" :disabled="suggestionBusy || !suggestion" @click="suggestionEditing = true">
-            {{ suggestion?.configured ? "Edit" : "Configure" }}
-          </button>
-        </div>
-        <form v-if="suggestionEditing" class="card-row voice-form" @submit.prevent="saveSuggestion">
-          <label class="field"><span>Base URL</span>
-            <input v-model="suggestionForm.baseUrl" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false" />
-          </label>
-          <div class="field-grid">
-            <label class="field"><span>API key</span>
-              <input
-                v-model="suggestionForm.apiKey"
-                type="password"
-                autocomplete="off"
-                :placeholder="suggestion?.configured ? 'Unchanged (' + suggestion.keyHint + ')' : 'sk-…'"
-                :required="!suggestion?.configured"
-              />
-            </label>
-            <label class="field"><span>Model</span>
-              <input v-model="suggestionForm.model" placeholder="gpt-4o-mini" autocomplete="off" spellcheck="false" />
-            </label>
-          </div>
-          <p class="row-sub">
-            The key stays on this server; browsers never see it. Only the visible recent user and assistant messages of the open conversation are sent on demand (no tool outputs, reasoning, or attachments).
-          </p>
-          <div class="form-actions">
-            <button v-if="suggestion?.configured" type="button" class="btn btn-ghost voice-remove" :disabled="suggestionBusy" @click="removeSuggestion">Remove</button>
-            <button type="button" class="btn btn-ghost" :disabled="suggestionBusy" @click="cancelSuggestion">Cancel</button>
-            <button class="btn btn-primary" :disabled="suggestionBusy">Save</button>
-          </div>
-        </form>
-      </div>
-      <p v-if="suggestionMessage" class="setting-note" role="status">{{ suggestionMessage }}</p>
-      <p v-if="suggestionError" class="setting-note is-error" role="alert">{{ suggestionError }}</p>
-
+      <SettingsNotifications :request="request" />
+      <SettingsVoice :request="request" @dictation-changed="emit('dictationChanged', $event)" />
+      <SettingsSuggestions :request="request" @suggestions-changed="emit('suggestionsChanged', $event)" />
       <h2 class="section-label">App</h2>
       <div class="card">
         <div class="card-row">
@@ -570,54 +198,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <h2 class="section-label">Sign-in</h2>
-      <div class="card">
-        <div class="card-row">
-          <span class="setting-icon"><Icon name="shield" :size="16" /></span>
-          <div class="grow">
-            <div class="row-title">Authenticator code</div>
-            <div class="row-sub">
-              {{ totpEnabled ? "On. Sign in with your access token and a 6-digit authenticator code." : "Require an authenticator code in addition to your access token. Other browsers will need to sign in again." }}
-            </div>
-          </div>
-          <button v-if="!totpEnabled && !setup" class="btn btn-outline" :disabled="securityBusy" @click="beginTotp">Set up</button>
-        </div>
-        <div v-if="setup" class="card-row totp-setup">
-          <img :src="setup.qr" alt="Authenticator QR code" width="164" height="164" />
-          <div class="grow">
-            <p class="row-sub">Scan with Google Authenticator, 1Password, Authy or similar. Or enter this key:</p>
-            <code class="secret">{{ setup.secret.match(/.{1,4}/g)?.join(" ") }}</code>
-            <form class="code-form" @submit.prevent="confirmTotp">
-              <input v-model="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" aria-label="Code from your app" />
-              <button class="btn btn-primary" :disabled="securityBusy || code.trim().length !== 6">Turn on</button>
-              <button type="button" class="btn btn-ghost" @click="setup = null">Cancel</button>
-            </form>
-          </div>
-        </div>
-        <div v-if="totpEnabled" class="card-row">
-          <form class="code-form grow" @submit.prevent="disableTotp">
-            <input v-model="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Current code" aria-label="Current code" />
-            <button class="btn btn-outline" :disabled="securityBusy || code.trim().length !== 6">Turn off</button>
-          </form>
-        </div>
-      </div>
-      <p v-if="securityError" class="setting-note is-error" role="alert">{{ securityError }}</p>
-
-      <h2 class="section-label">Signed-in devices</h2>
-      <div class="card">
-        <div v-for="d in devices" :key="d.id" class="card-row">
-          <span class="setting-icon"><Icon :name="/iOS|Android/.test(d.label) ? 'phone' : 'monitor'" :size="16" /></span>
-          <div class="grow">
-            <div class="row-title">{{ d.label }}<span v-if="d.current" class="pill pill-current">This device</span></div>
-            <div class="row-sub">Active {{ ago(d.lastSeen) }} · signed in {{ new Date(d.created).toLocaleDateString() }}</div>
-          </div>
-          <button class="btn btn-outline" :disabled="securityBusy" @click="revoke(d)">{{ d.current ? "Sign out" : "Revoke" }}</button>
-        </div>
-        <div v-if="!devices.length" class="card-row row-sub">Signed in with the access token only.</div>
-      </div>
-      <div class="form-actions spaced">
-        <button class="btn btn-ghost" :disabled="securityBusy" @click="signOutEverywhere">Sign out everywhere</button>
-      </div>
+      <SettingsSecurity :request="request" :totp-enabled="totpEnabled" @signed-out="emit('signedOut')" @totp-changed="emit('totpChanged', $event)" />
     </div>
   </section>
 </template>

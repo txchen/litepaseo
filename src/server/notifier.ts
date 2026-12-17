@@ -11,7 +11,6 @@ export interface PushMessage {
   tag: string;
   url: string;
   kind: NotificationKind | "test";
-  /** Sessions currently waiting for the user, for the app icon badge. */
   badge: number;
 }
 
@@ -49,7 +48,6 @@ interface DigestEntry {
   sent: boolean;
 }
 
-/** What a project's devices have not looked at yet; each push shows all of it. */
 interface ProjectDigest {
   entries: Map<string, DigestEntry>;
   lastSent: number;
@@ -64,7 +62,6 @@ export function vapidKeys(store: Store) {
   return keys;
 }
 
-/** Real delivery through the browser vendor's push service. */
 export function webPushSender(store: Store, subject: string): PushSender {
   const keys = vapidKeys(store);
   return {
@@ -84,7 +81,6 @@ export function webPushSender(store: Store, subject: string): PushSender {
 
 const projectTag = (agent: AgentSummary) => `project:${agent.hostId}:${agent.projectKey ?? agent.project}`;
 const wants = (prefs: PushPrefs, kind: NotificationKind) => kind === "attention" ? prefs.attention : kind === "turn-failed" ? prefs.failures ?? prefs.turns : prefs.turns;
-/** A turn is under way: the daemon's own flag when known, else the status. */
 const turnActive = (agent: AgentSummary) => agent.turnActive ?? agent.status === "running";
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
@@ -122,7 +118,6 @@ export class Notifier {
     viewedSince?: (key: string, at: number) => boolean;
     hostLabel: (hostId: string) => string;
     now?: () => number;
-    /** Runs `run` after `ms`; returns a cancel function. Tests drive time by hand. */
     schedule?: (run: () => void, ms: number) => () => void;
     replyPreview?: (agent: AgentSummary, previous: AgentSummary) => Promise<string | null>;
   }) {
@@ -156,7 +151,6 @@ export class Notifier {
     this.preparing.clear();
   }
 
-  /** Feed every summary transition here (HostDirectory → Hosts.onTransition). */
   transition(previous: AgentSummary | null, next: AgentSummary | null) {
     if (this.closed) return;
     const key = next?.key ?? previous!.key;
@@ -221,7 +215,6 @@ export class Notifier {
     if (entry && dealt(entry.kind)) this.drop(next);
   }
 
-  /** The conversation is gone (archived or deleted). */
   private forget(agent: AgentSummary) {
     for (const event of this.preparing.get(agent.key) ?? []) event.cancelled = true;
     this.drop(agent);
@@ -283,7 +276,6 @@ export class Notifier {
     return entry.kind === "turn-done" ? Math.max(entry.due, digest.lastSent + PROJECT_COOLDOWN_MS) : entry.due;
   }
 
-  /** Sends what is due in a project, then waits for the next unsent entry. */
   private flush(tag: string) {
     const digest = this.digests.get(tag);
     if (!digest) return;
@@ -324,7 +316,6 @@ export class Notifier {
     } else this.digests.delete(tag);
   }
 
-  /** One notification for a project's unseen events, newest first. */
   private compose(tag: string, entries: DigestEntry[]): PushMessage {
     const newest = entries[0];
     const { project, hostId } = newest.agent;

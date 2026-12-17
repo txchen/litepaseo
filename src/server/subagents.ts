@@ -160,8 +160,6 @@ export class HostSubagents {
     await this.close();
   }
 
-  // ---- internals ----------------------------------------------------------------------------
-
   private acquire() {
     if (!this.events) this.subscribe();
     this.users++;

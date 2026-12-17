@@ -69,15 +69,49 @@ try {
   await until(async () => (await tail()).entries.some(e => e.item.type === 'assistant_message' && e.item.text?.includes('LITEPASEO_LIVE_OK')), 'first answer');
   await until(() => hosts.agents.snapshot().some(a => a.id === id && a.status !== 'running'), 'directory update');
   console.log('PASS real response and directory synchronization');
-  const stream = await app.request('/api' + agentPath + '/timeline/stream', { headers: { authorization: `Bearer ${token}` } });
+  const streamController = new AbortController();
+  const stream = await app.request('/api' + agentPath + '/timeline/stream', {
+    headers: { authorization: `Bearer ${token}` },
+    signal: streamController.signal,
+  });
   const reader = stream.body.getReader();
+  const decoder = new TextDecoder();
   let timer;
   try {
-    const first = await Promise.race([reader.read(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Timeline stream timeout')), 15_000); })]);
-    const data = new TextDecoder().decode(first.value);
-    assert.ok(data.includes('LITEPASEO_LIVE_OK'), 'projected stream must contain the real answer');
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        streamController.abort();
+        reject(new Error('Timeline stream timeout'));
+      }, 15_000);
+    });
+    let buffer = '';
+    let found = false;
+    while (!found) {
+      const { value, done } = await Promise.race([reader.read(), deadline]);
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        const dataLine = frame.split('\n').find((line) => line.startsWith('data: '));
+        if (!dataLine) continue;
+        const msg = JSON.parse(dataLine.slice(6));
+        const rows = msg.type === 'ops'
+          ? msg.ops.flatMap((op) => op.type === 'reset' ? op.rows : op.type === 'upsert' ? [op.row] : [])
+          : [];
+        if (rows.some((row) => row.item?.type === 'assistant_message' && String(row.item.text ?? '').includes('LITEPASEO_LIVE_OK'))) {
+          found = true;
+          break;
+        }
+      }
+    }
+    assert.ok(found, 'projected stream must contain the assistant answer');
     console.log('PASS BFF timeline stream');
-  } finally { clearTimeout(timer); await reader.cancel(); }
+  } finally {
+    clearTimeout(timer);
+    streamController.abort();
+    await reader.cancel().catch(() => {});
+  }
 
   const message = { messageId: randomUUID(), behavior: 'send', text: 'Again without tools: reply exactly LITEPASEO_SECOND_OK.' };
   await request(agentPath + '/messages', 'POST', message);

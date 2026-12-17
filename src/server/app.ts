@@ -33,6 +33,8 @@ import { registerDictationRoutes } from "./dictation-routes.ts";
 import { registerSuggestionRoutes } from "./suggestion-routes.ts";
 import { registerBoardRoutes } from "./board-routes.ts";
 import { registerWorkspaceRoutes } from "./workspace-routes.ts";
+import { registerTerminalRoutes } from "./terminal-routes.ts";
+import { registerScheduleRoutes } from "./schedule-routes.ts";
 import { registerLinkPreview, type createLinkPreview } from "./link-preview.ts";
 import { registerGenUiSandbox } from "./genui-sandbox.ts";
 
@@ -97,7 +99,6 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
     encodingOf: (c) => streamEncoding(c.req.header("Accept-Encoding"), compression),
   };
 
-  // ---- Middleware ---------------------------------------------------------------------------
   const scriptSrc = ["'self'", ...inlineScriptHashes(webRoot)].join(" ");
   app.use("*", async (c, next) => {
     await next();
@@ -139,7 +140,6 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
     return c.json({ error: "Operation failed; refresh state before retrying", requestId }, 502);
   });
 
-  // ---- API ----------------------------------------------------------------------------------
   app.get("/api/health", (c) => c.json({ ok: true, version: VERSION, waiting: notifier.waitingCount }));
   registerAuthRoutes(app, ctx, { notifier, presence, instanceName: () => instanceName(store) });
   const directory = registerDirectoryRoutes(app, ctx);
@@ -151,13 +151,14 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   registerSuggestionRoutes(app, ctx);
   const stopHostSettings = registerHostSettings(app, hosts);
   registerWorkspaceRoutes(app, ctx);
+  registerTerminalRoutes(app, ctx);
+  registerScheduleRoutes(app, ctx);
   registerLinkPreview(app, options.linkPreview);
   app.get("/api/usage", async (c) => c.json(await usage.report(c.req.query("refresh") === "1" || c.req.query("force") === "1", c.req.query("reportId"), c.req.queries("hostId"))));
   registerBoardRoutes(app, ctx);
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
   registerGenUiSandbox(app);
 
-  // ---- The web app ----------------------------------------------------------------------------
   // The service worker and manifest need exact types and must never be cached stale. They are
   // read per request (asynchronously): a rebuilt web root is served at once, without a restart.
   for (const [file, type] of [

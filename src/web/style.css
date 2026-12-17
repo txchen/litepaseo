@@ -1,5 +1,4 @@
-/* The application stylesheet, one file per area. Order is the cascade order: later files may
-   refine earlier ones at equal specificity (each file ends with its phone and touch rules). */
+/* Import order defines the cascade order: later stylesheets override earlier ones at equal specificity. */
 @import "./styles/tokens.css";
 @import "./styles/base.css";
 @import "./styles/layout.css";

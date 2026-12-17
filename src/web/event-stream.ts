@@ -20,7 +20,7 @@ const MAX_RETRY_MS = 30_000;
 const STALL_MS = 45_000;
 
 /**
- * Reads a server-sent event stream over fetch (so the bearer header is sent), reconnecting
+ * Reads a server-sent event stream over fetch, reconnecting
  * with backoff. While the tab is hidden the stream is closed: no bytes, parsing or rendering.
  * On return the server resumes from the cursor in `url()`.
  */

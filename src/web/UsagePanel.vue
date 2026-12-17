@@ -53,7 +53,6 @@ const emit = defineEmits<{ refresh: [reportId?: string, hostIds?: string[]]; ope
 const open = ref(false);
 const editing = ref(false);
 
-// ---- Persisted card order & visibility ---------------------------------------------------------
 const PREF_KEY = "litepaseo-usage-prefs-v1";
 interface UsagePrefs {
   order: string[];
@@ -108,7 +107,6 @@ const allAccounts = computed(() => {
 const visibleAccounts = computed(() => allAccounts.value.filter((a) => !isHidden(a)));
 const shownInCard = computed(() => (editing.value ? allAccounts.value : visibleAccounts.value));
 
-// ---- Formatting & quota forecast ---------------------------------------------------------------
 function periodMs(w: UsageWindow) {
   if (typeof w.durationSeconds === "number" && w.durationSeconds > 0) return w.durationSeconds * 1000;
   const name = `${w.shortLabel ?? ""} ${w.label}`.toLowerCase();

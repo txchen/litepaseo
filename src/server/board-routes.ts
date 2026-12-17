@@ -28,7 +28,6 @@ const cardPatch = z
   })
   .partial();
 
-/** The task board: whole-board saves at a revision, and per-card edits that merge. */
 export function registerBoardRoutes(app: App, { store }: RouteContext) {
   app.get("/api/board", (c) => c.json(store.board()));
   app.put("/api/board", async (c) => {

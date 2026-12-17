@@ -7,14 +7,9 @@ import { confirmedMessages } from "./message-status.ts";
 import { eventStream } from "./sse.ts";
 import { attachmentOwner, errorMessage, type App, type Ctx, type RouteContext } from "./route-context.ts";
 
-/**
- * Sending to an agent: staged attachments, direct messages (send, steer, interrupt), and the
- * server-side queue that delivers a message when the agent next goes idle.
- */
 export function registerMessageRoutes(app: App, { store, hosts, attachments, sendQueue, streamValidity, encodingOf }: RouteContext) {
   const target = (c: Ctx) => [c.req.param("host")!, c.req.param("agent")!] as const;
 
-  // ---- Attachments -----------------------------------------------------------------------------
   app.get("/api/hosts/:host/agents/:agent/attachments/capabilities", async (c) =>
     c.json(await attachments.capabilities(hosts, ...target(c))));
   app.post("/api/hosts/:host/agents/:agent/attachments", async (c) => {
@@ -36,7 +31,6 @@ export function registerMessageRoutes(app: App, { store, hosts, attachments, sen
     }
     return c.json({ ok: true });
   });
-  // Draft attachments for starting a brand-new session before an agent ID exists.
   app.get("/api/hosts/:host/draft/:provider/attachments/capabilities", (c) => {
     hosts.get(c.req.param("host"));
     return c.json(attachments.providerCapabilities(c.req.param("provider")));
@@ -61,7 +55,6 @@ export function registerMessageRoutes(app: App, { store, hosts, attachments, sen
     return c.json({ ok: true });
   });
 
-  // ---- Queue -----------------------------------------------------------------------------------
   /** Runs a queue operation; its refusal (being sent, gone, …) is a 409 with the reason. */
   const queueOp = async (c: Ctx, op: () => unknown) => {
     try {
@@ -197,7 +190,6 @@ export function registerMessageRoutes(app: App, { store, hosts, attachments, sen
     } catch { return c.json({ error: "Unable to promote the host queued message. Refresh the queue before retrying." }, 502); }
   });
 
-  // ---- Direct messages -------------------------------------------------------------------------
   app.post("/api/hosts/:host/agents/:agent/messages/status", async (c) => {
     const { messageIds } = z.object({ messageIds: z.array(z.string().uuid()).min(1).max(20) }).parse(await c.req.json());
     const { driver } = hosts.get(c.req.param("host"));

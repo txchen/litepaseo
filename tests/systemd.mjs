@@ -5,10 +5,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { findFreePort, isolatedCliEnv } from './test-env.ts';
 if (process.env.LITEPASEO_TEST_SYSTEMD !== '1') throw new Error('Set LITEPASEO_TEST_SYSTEMD=1 to create a temporary systemd user unit.');
 const directory = mkdtempSync(join(tmpdir(), 'lp-systemd-'));
 const name = 'litepaseo-test-' + randomUUID();
-const env = { ...process.env, LITEPASEO_HOME: directory, LITEPASEO_PORT: '0' };
+const port = await findFreePort();
+const env = isolatedCliEnv(directory, { port });
 const cli = resolve('dist/server/cli.mjs');
 const command = (file, args) => execFileSync(file, args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 });
 async function ready(previous) {
@@ -23,7 +25,7 @@ async function ready(previous) {
 }
 try {
   command('systemd-run', ['--user', '--collect', '--unit=' + name, '--property=Restart=on-failure', '--property=RestartSec=1',
-    '--setenv=LITEPASEO_HOME=' + directory, '--setenv=LITEPASEO_PORT=0', process.execPath, cli, 'serve']);
+    '--setenv=LITEPASEO_HOME=' + directory, '--setenv=LITEPASEO_PORT=' + port, '--setenv=LITEPASEO_BIND=127.0.0.1', process.execPath, cli, 'serve']);
   const first = await ready();
   const mainPid = Number(command('systemctl', ['--user', 'show', name, '--property=MainPID', '--value']).trim());
   assert.equal(first.pid, mainPid);

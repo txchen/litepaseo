@@ -389,3 +389,29 @@ test("digest cache isolates failures when attention and turns are identical", as
     assert.deepEqual(t.sent, [], "ordinary finishes reach neither subscription");
   } finally { t.cleanup(); }
 });
+
+test("Notifier.test counts only successful push deliveries", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "litepaseo-notify-test-"));
+  const store = new Store(dir);
+  try {
+    store.addSession({ id: "s1", secretHash: "h", label: "t", created: 0, lastSeen: 0, expires: 1e15 });
+    store.savePushSubscription({ endpoint: "https://ok.example/1", sessionId: "s1", p256dh: "k", auth: "a", prefs: { attention: true, turns: true }, created: 0 });
+    store.savePushSubscription({ endpoint: "https://fail.example/2", sessionId: "s1", p256dh: "k", auth: "a", prefs: { attention: true, turns: true }, created: 0 });
+    const notifier = new Notifier({
+      store,
+      sender: {
+        async send(sub) {
+          if (sub.endpoint.includes("fail")) throw Object.assign(new Error("gone"), { statusCode: 410 });
+        },
+      },
+      isViewing: () => false,
+      deviceActive: () => false,
+      viewedSince: () => false,
+      hostLabel: () => "Host",
+    });
+    assert.equal(await notifier.test("s1"), 1);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

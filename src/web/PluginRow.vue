@@ -9,7 +9,6 @@ const context = inject<SuggestionContext | null>(SUGGESTIONS, null);
 const plugin = computed(() => `${props.item.pluginId}/${props.item.kind}`);
 const data = computed(() => (props.item.data ?? {}) as Record<string, any>);
 
-// ---- turn-speed ------------------------------------------------------------------------------
 const speed = computed(() => {
   const d = data.value;
   if (plugin.value !== "turn-speed/turn-speed" || typeof d.tokensPerSecond !== "number") return null;
@@ -18,7 +17,6 @@ const speed = computed(() => {
   return `${d.tokensPerSecond.toFixed(1)} tok/s · ${tokens} tokens · ${seconds} · ${d.requests} ${d.requests === 1 ? "request" : "requests"}`;
 });
 
-// ---- next-input ------------------------------------------------------------------------------
 const isSuggestion = computed(() => plugin.value === "next-input/next-input" && typeof data.value.token === "string");
 const status = ref<"idle" | "loading" | "ready" | "hidden" | "error">("idle");
 const text = ref("");

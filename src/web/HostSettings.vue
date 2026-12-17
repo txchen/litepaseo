@@ -11,10 +11,7 @@ import HostSettingsProfiles from "./HostSettingsProfiles.vue";
 import HostSettingsProviders from "./HostSettingsProviders.vue";
 import type { Api } from "./use-api.ts";
 
-/**
- * One host's daemon settings. This page reads and saves them (as the smallest patch), tracks
- * unsaved edits and runs daemon restarts; the sections edit the shared draft in place.
- */
+// Sections edit one draft in place; only this page saves the combined patch.
 const props = defineProps<{
   host: { id: string; label: string };
   api: Api;
@@ -24,7 +21,6 @@ const base = `/hosts/${encodeURIComponent(props.host.id)}`;
 const discardHost = () => confirmAction({ title: "Discard unsaved host settings?", confirmLabel: "Discard", danger: true });
 const message = (e: unknown) => (e as Error).message || "Request failed";
 
-// ---- Settings: the daemon's copy, the draft being edited, and the patch between them ----------
 const saved = ref<Config | null>(null);
 const draft = ref<Draft | null>(null);
 const revision = ref("");
@@ -44,7 +40,7 @@ const patch = computed(() => (saved.value && draft.value ? buildPatch(saved.valu
 const dirty = computed(() => Object.keys(patch.value).length > 0);
 const issues = computed(() => (saved.value && draft.value ? problems(saved.value, draft.value) : []));
 const restarting = computed(() => lifecycleJob.value?.state === "running");
-const locked = computed(() => saving.value || restarting.value);
+const locked = computed(() => loading.value || saving.value || restarting.value);
 watch(dirty, (now) => {
   if (now) savedNote.value = false;
 });
@@ -105,17 +101,21 @@ function beforeUnload(event: BeforeUnloadEvent) {
   if (dirty.value) event.preventDefault();
 }
 
-// ---- Providers: what the host reports, shared by the providers and profiles sections -----------
 const providers = ref<HostProviderInfo[]>([]);
 const providersError = ref("");
 const providersLoaded = ref(false);
+let providersGeneration = 0;
 async function loadProviders() {
+  const token = ++providersGeneration;
   try {
-    receiveProviders(await props.api(base + "/settings/providers"));
+    const list = await props.api(base + "/settings/providers");
+    if (token !== providersGeneration) return;
+    receiveProviders(list);
   } catch (e) {
+    if (token !== providersGeneration) return;
     providersError.value = message(e);
   } finally {
-    providersLoaded.value = true;
+    if (token === providersGeneration) providersLoaded.value = true;
   }
 }
 function receiveProviders(list: HostProviderInfo[]) {
@@ -124,7 +124,6 @@ function receiveProviders(list: HostProviderInfo[]) {
 }
 const rows = computed(() => (draft.value ? providerRows(providers.value, draft.value, saved.value) : []));
 
-// ---- Daemon lifecycle: restart and self-update, followed until the daemon is back --------------
 const lifecycleError = ref("");
 let lifecycleTimer: ReturnType<typeof setTimeout> | undefined;
 let disposed = false;
@@ -173,7 +172,6 @@ async function lifecycle(action: "restart" | "update") {
   }
 }
 
-// ---- Page navigation ----------------------------------------------------------------------------
 const skillsShown = ref(false);
 const sections = computed(() =>
   [
@@ -308,10 +306,10 @@ onUnmounted(() => {
           <span v-else-if="savedNote && !dirty" class="is-ok" role="status"><Icon name="check" :size="14" />Saved. New agents and terminals use these settings.</span>
           <span v-else>Unsaved changes</span>
         </div>
-        <button v-if="saveError && /changed elsewhere|reload/i.test(saveError)" type="button" class="btn btn-ghost btn-sm" @click="load()">Reload</button>
+        <button v-if="saveError && /changed elsewhere|reload/i.test(saveError)" type="button" class="btn btn-ghost btn-sm" :disabled="locked" @click="load()">Reload</button>
         <template v-if="dirty">
-          <button type="button" class="btn btn-ghost btn-sm" :disabled="saving" @click="discard">Discard</button>
-          <button type="button" class="btn btn-primary btn-sm" :disabled="saving || !!issues.length || restarting" @click="save">
+          <button type="button" class="btn btn-ghost btn-sm" :disabled="locked" @click="discard">Discard</button>
+          <button type="button" class="btn btn-primary btn-sm" :disabled="locked || !!issues.length" @click="save">
             {{ saving ? "Saving…" : "Save changes" }}
           </button>
         </template>
@@ -322,7 +320,6 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* The sections are components of their own: rules for their elements reach into them with :deep(). */
 .host-settings {
   display: flex;
   flex-direction: column;
@@ -440,115 +437,13 @@ onUnmounted(() => {
   border-color: color-mix(in srgb, var(--danger) 55%, var(--border-strong));
 }
 
-/* Providers */
-:deep(.hs-provider + .hs-provider),
-:deep(.hs-item + .hs-item),
-:deep(.card > .hs-add),
-:deep(.card > p + .hs-provider),
-:deep(.card > p + .hs-item) {
+:deep(.card > .hs-add) {
   border-top: 1px solid var(--border);
-}
-:deep(.hs-provider-row) {
-  padding-top: 8px;
-  padding-bottom: 8px;
-  gap: 8px;
-}
-:deep(.hs-provider-main),
-:deep(.hs-item-head) {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: 1;
-  min-width: 0;
-  text-align: left;
-  border-radius: var(--radius-sm);
-}
-:deep(.hs-provider-main) {
-  padding: 5px 0;
-}
-:deep(.hs-provider-main .row-title),
-:deep(.hs-provider-main .row-sub),
-:deep(.hs-item-head .row-title),
-:deep(.hs-item-head .row-sub) {
-  display: block;
-}
-:deep(.hs-item-head .row-sub) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-:deep(.hs-item-head) {
-  width: 100%;
 }
 :deep(.hs-chevron) {
   flex: none;
   color: var(--fg-faint);
   transition: transform 0.15s;
-}
-:deep(.is-open > * > .hs-chevron),
-:deep(.is-open > .hs-provider-row .hs-chevron) {
-  transform: rotate(90deg);
-}
-:deep(.hs-status.is-ok) {
-  color: var(--fg-muted);
-}
-:deep(.hs-status.is-warn) {
-  color: var(--warn);
-}
-:deep(.hs-status.is-error) {
-  color: var(--danger);
-}
-:deep(.hs-status.is-running) {
-  color: var(--running);
-}
-:deep(.hs-status.is-muted) {
-  color: var(--fg-faint);
-}
-:deep(.is-removed .row-title) {
-  text-decoration: line-through;
-  color: var(--fg-muted);
-}
-:deep(.hs-provider-body),
-:deep(.hs-item-body) {
-  display: grid;
-  gap: 14px;
-  padding: 4px 16px 18px 46px;
-}
-:deep(.hs-item-body) {
-  padding-left: 16px;
-}
-:deep(.hs-provider-body .setting-note) {
-  margin: 0;
-}
-:deep(.hs-models) {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-:deep(.hs-models li) {
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  font-size: 12.5px;
-}
-:deep(.hs-inline-switch) {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-:deep(.hs-inline-switch .row-title),
-:deep(.hs-inline-switch .row-sub) {
-  display: block;
-}
-:deep(.hs-model-row) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 8px;
 }
 :deep(.hs-add) {
   flex-wrap: wrap;
@@ -564,11 +459,6 @@ onUnmounted(() => {
   height: 34px;
   padding-top: 0;
   padding-bottom: 0;
-}
-:deep(.hs-output-wrap) {
-  display: grid;
-  gap: 6px;
-  justify-items: start;
 }
 :deep(.hs-output) {
   width: 100%;
@@ -588,29 +478,6 @@ onUnmounted(() => {
   margin-top: 12px;
 }
 
-/* Metadata */
-:deep(.hs-meta-row) {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto;
-  gap: 8px;
-}
-:deep(.hs-meta-row select) {
-  height: 34px;
-  padding-top: 0;
-  padding-bottom: 0;
-}
-:deep(.hs-order) {
-  width: 20px;
-  text-align: center;
-  color: var(--fg-faint);
-  font-variant-numeric: tabular-nums;
-  font-size: 12.5px;
-}
-:deep(.hs-up svg) {
-  transform: rotate(-90deg);
-}
-
-/* Skills, plugins, daemon */
 :deep(.hs-skill-list) {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
@@ -625,7 +492,6 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
-/* Save bar */
 .hs-savebar {
   position: sticky;
   bottom: 0;
@@ -666,22 +532,6 @@ onUnmounted(() => {
 }
 
 @media (max-width: 560px) {
-  :deep(.hs-provider-body) {
-    padding-left: 16px;
-  }
-  :deep(.hs-model-row) {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  :deep(.hs-meta-row) {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-  }
-  :deep(.hs-meta-row select) {
-    grid-column: 2;
-  }
-  :deep(.hs-meta-row .hs-row-actions) {
-    grid-row: 1;
-    grid-column: 3;
-  }
   .hs-savebar {
     padding: 0 12px calc(10px + var(--safe-area-bottom));
   }

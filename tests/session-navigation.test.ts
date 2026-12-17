@@ -160,3 +160,23 @@ test("a dismissed or superseded search discards late answers and starts no furth
   assert.equal(search.busy.value, false);
   scope.stop();
 });
+
+test("archived message search stops on multi-cursor cycles (A -> B -> A)", async () => {
+  const scope = effectScope(), q = ref("cycle"), mode = ref<MessageSearchScope>("archived");
+  let pageCalls = 0;
+  const search = scope.run(() => useMessageSearch(() => q.value, () => mode.value, agents, online, async url => {
+    if (url.startsWith("/hosts/a/archived-agents")) {
+      pageCalls++;
+      if (pageCalls > 5) throw new Error("infinite cursor loop");
+      if (url === "/hosts/a/archived-agents?paged=1") return { items: [], nextCursor: "A" };
+      if (url.endsWith("cursor=A")) return { items: [], nextCursor: "B" };
+      if (url.endsWith("cursor=B")) return { items: [], nextCursor: "A" };
+    }
+    throw new Error("unexpected url: " + url);
+  }))!;
+  await search.search();
+  assert.equal(pageCalls, 3);
+  assert.equal(search.hasMorePages.value, false);
+  assert.equal(search.busy.value, false);
+  scope.stop();
+});

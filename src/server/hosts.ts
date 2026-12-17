@@ -96,7 +96,7 @@ export class Hosts {
     const agentsByWorkspace = new Map<string, Map<string, AgentSummary>>();
     const workspaceAgentState = (workspaceId: string): AgentState | null => {
       const bucket = agentsByWorkspace.get(workspaceId);
-      return bucket ? deriveWorkspaceAgentState(bucket) : null;
+      return bucket ? deriveWorkspaceAgentState(bucket, driver.getLastServerInfoMessage?.()?.serverId) : null;
     };
     const workspaces = new HostWorkspaces(
       hostId,
@@ -117,6 +117,7 @@ export class Hosts {
         const stateChanged =
           workspaceChanged ||
           previous.parentAgentId !== next.parentAgentId ||
+          previous.parentServerId !== next.parentServerId ||
           previous.state !== next.state ||
           previous.unread !== next.unread ||
           previous.turnActive !== next.turnActive ||

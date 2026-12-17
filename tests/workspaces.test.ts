@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deriveWorkspaceAgentState, HostWorkspaces, type DirectoryDriver, type WorkspaceDescriptor } from "../src/server/host-directory.ts";
+import { deriveWorkspaceAgentState, summarizeWorkspace, HostWorkspaces, type DirectoryDriver, type WorkspaceDescriptor } from "../src/server/host-directory.ts";
 import { VersionedCollection } from "../src/server/versioned-collection.ts";
 import { Store } from "../src/server/store.ts";
 import { Hosts } from "../src/server/hosts.ts";
 import { createApp } from "../src/server/app.ts";
 import { DirectoryStore, comparePinnedFirst } from "../src/web/directory-store.ts";
 import type { AgentSummary, EmptyProjectSummary, WorkspaceSummary } from "../src/shared/wire.ts";
+import { hostRouteFixture } from "./host-route-fixture.ts";
 
 const t = (s: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString();
 const ws = (id: string, extra: Partial<WorkspaceDescriptor> = {}): WorkspaceDescriptor => ({
@@ -482,6 +483,27 @@ test("deriveWorkspaceAgentState prioritizes root agents and only counts running 
     ]),
     "running",
   );
+  // Cross-host subagent whose parentAgentId collides with a local agent id is still a root locally.
+  assert.equal(
+    deriveWorkspaceAgentState(
+      [
+        mk("root"),
+        mk("remote-child", { parentAgentId: "root", parentServerId: "srv-remote", state: "needs_input", attention: true }),
+      ],
+      "srv-local",
+    ),
+    "needs_input",
+  );
+  assert.equal(
+    deriveWorkspaceAgentState(
+      [
+        mk("root"),
+        mk("local-child", { parentAgentId: "root", parentServerId: "srv-local", state: "unread", unread: true }),
+      ],
+      "srv-local",
+    ),
+    null,
+  );
   // Priority: needs_input > failed > running > unread.
   assert.equal(
     deriveWorkspaceAgentState([
@@ -602,4 +624,185 @@ test("Hosts reconciles workspace effective state from its root agents when works
   });
   assert.equal(hosts.workspaces.get("h:w1")?.state, "done");
   assert.equal(hosts.workspaces.get("h:w1")?.unread, false);
+
+  // A stale workspace remove with an older seq must not mutate emptyProjects.
+  wsObserver.update({
+    type: "workspace_update",
+    payload: {
+      kind: "upsert",
+      generation: "wg",
+      seq: 10,
+      workspace: ws("w1", { status: "done", statusEnteredAt: t(31), activityAt: t(31) }),
+    },
+  });
+  wsObserver.update({
+    type: "workspace_update",
+    payload: {
+      kind: "remove",
+      generation: "wg",
+      seq: 5,
+      id: "w1",
+      // An active project would mask an incorrectly accepted empty-project update.
+      emptyProject: { projectId: "p2", projectDisplayName: "other", projectRootPath: "/code/other", projectKind: "git" },
+    },
+  });
+  assert.ok(hosts.workspaces.get("h:w1"), "stale removal does not remove the newer workspace");
+  assert.equal(hosts.emptyProjects.get("h:p2"), undefined, "stale removal does not insert an empty project");
+});
+
+test("fs/search propagates root directory failure without caching an empty result", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lp-ws-search-"));
+  const store = new Store(dir);
+  const hosts = new Hosts();
+  let failRoot = true;
+  hosts.clients.set("h", {
+    driver: {
+      listDirectory: async (_cwd: string, sub: string) => {
+        if (sub === "." && failRoot) throw new Error("root unreadable");
+        if (sub === ".") return { entries: [{ name: "a.ts", path: "a.ts", kind: "file" }, { name: "bad", path: "bad", kind: "directory" }] };
+        throw new Error("nested unreadable");
+      },
+    },
+  } as never);
+  const app = createApp(store, hosts, "tok", dir);
+  const headers = { authorization: "Bearer tok" };
+  try {
+    const failed = await app.request("/api/hosts/h/fs/search?cwd=/repo&q=a", { headers });
+    assert.equal(failed.status, 404);
+    failRoot = false;
+    const ok = await app.request("/api/hosts/h/fs/search?cwd=/repo&q=a", { headers });
+    assert.equal(ok.status, 200);
+    assert.deepEqual((await ok.json()).files, ["a.ts"]);
+  } finally {
+    app.dispose();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("summarizeWorkspace forwards labels and diffStat", () => {
+  const summary = summarizeWorkspace(
+    "h1",
+    {
+      id: "wks_1",
+      projectId: "p1",
+      projectDisplayName: "demo",
+      projectRootPath: "/repo",
+      workspaceKind: "checkout",
+      name: "demo",
+      status: "done",
+      activityAt: "2026-11-23T12:00:00Z",
+      labels: ["bug", "urgent"],
+      diffStat: { additions: 42, deletions: 7 },
+    },
+    1000,
+  );
+  assert.deepEqual(summary.labels, ["bug", "urgent"]);
+  assert.deepEqual(summary.diffStat, { additions: 42, deletions: 7 });
+});
+
+test("downloads include a UTF-8 filename and both read and download reject oversized files", async (t) => {
+  const { app, host, headers } = hostRouteFixture(t, {
+    readFile: async (_cwd: string, file: string) => {
+      if (file === "huge.log") throw new Error("File is too large to display");
+      return {
+        path: "docs/报告.txt",
+        kind: "text",
+        mime: "text/plain",
+        size: 5,
+        modifiedAt: "2026-11-25T00:00:00.000Z",
+        bytes: new TextEncoder().encode("hello"),
+      };
+    },
+  });
+  const dlRes = await app.request(`/api/hosts/${host.id}/fs/download?cwd=/repo&path=docs/报告.txt`, { headers });
+  assert.equal(dlRes.status, 200);
+  const disp = dlRes.headers.get("content-disposition") ?? "";
+  assert.match(disp, /filename="[^"]*\.txt"/);
+  assert.match(disp, /filename\*=UTF-8''%E6%8A%A5%E5%91%8A\.txt/);
+
+  const bigRead = await app.request(`/api/hosts/${host.id}/fs/read?cwd=/repo&path=huge.log`, { headers });
+  assert.equal(bigRead.status, 413);
+  const bigDl = await app.request(`/api/hosts/${host.id}/fs/download?cwd=/repo&path=huge.log`, { headers });
+  assert.equal(bigDl.status, 413);
+});
+
+test("changes supports summary-first listing, on-demand single-file diffs, token stripping and cache invalidation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lp-ws-diff-"));
+  const store = new Store(dir);
+  const hosts = new Hosts();
+  let diffCalls = 0;
+  hosts.clients.set("h", {
+    driver: {
+      getCheckoutDiff: async () => {
+        diffCalls++;
+        return {
+          cwd: "/repo",
+          baseRef: "master",
+          files: [
+            {
+              path: "src/a.ts",
+              additions: 1,
+              deletions: 0,
+              hunks: [
+                {
+                  oldStart: 1,
+                  oldCount: 0,
+                  newStart: 1,
+                  newCount: 1,
+                  lines: [{ type: "add", content: "const x = 1;", tokens: [{ text: "const", style: "kw" }] }],
+                },
+              ],
+            },
+          ],
+        };
+      },
+      getCommitFileDiff: async () => ({
+        file: {
+          path: "src/a.ts",
+          hunks: [{ oldStart: 1, oldCount: 0, newStart: 1, newCount: 1, lines: [{ type: "add", content: "a", tokens: [{ text: "a", style: null }] }] }],
+        },
+      }),
+      checkoutCommit: async () => ({ sha: "abc1234" }),
+    },
+  } as never);
+  const app = createApp(store, hosts, "tok", dir);
+  const headers = { authorization: "Bearer tok", "content-type": "application/json" };
+  try {
+    const summaryRes = await app.request("/api/hosts/h/changes?cwd=/repo&mode=uncommitted&summary=1", { headers });
+    assert.equal(summaryRes.status, 200);
+    const summary = await summaryRes.json();
+    assert.equal(summary.files.length, 1);
+    assert.equal(summary.files[0].path, "src/a.ts");
+    assert.equal("hunks" in summary.files[0], false);
+    assert.equal(diffCalls, 1);
+
+    const fileRes = await app.request("/api/hosts/h/changes?cwd=/repo&mode=uncommitted&path=src%2Fa.ts", { headers });
+    assert.equal(fileRes.status, 200);
+    const fileData = await fileRes.json();
+    assert.equal(diffCalls, 1, "single-file fetch reuses cached diff");
+    assert.equal(fileData.file.hunks[0].lines[0].content, "const x = 1;");
+    assert.equal("tokens" in fileData.file.hunks[0].lines[0], false);
+
+    const missing = await app.request("/api/hosts/h/changes?cwd=/repo&mode=uncommitted&path=src%2Fmissing.ts", { headers });
+    assert.equal(missing.status, 404);
+
+    const refreshed = await app.request("/api/hosts/h/changes?cwd=/repo&mode=uncommitted&summary=1", { headers });
+    assert.equal(refreshed.status, 200);
+    assert.equal(diffCalls, 2, "list summary requests always fetch fresh state");
+
+    const commitRes = await app.request("/api/hosts/h/git/commit", { method: "POST", headers, body: JSON.stringify({ cwd: "/repo" }) });
+    assert.equal(commitRes.status, 200);
+    await app.request("/api/hosts/h/changes?cwd=/repo&mode=uncommitted&path=src%2Fa.ts", { headers });
+    assert.equal(diffCalls, 3, "commit invalidates cached checkout diff for single-file reads");
+
+    const commitDiff = await app.request("/api/hosts/h/git/commit-diff?cwd=/repo&sha=abcdef12&path=src%2Fa.ts", { headers });
+    assert.equal(commitDiff.status, 200);
+    const commitDiffJson = await commitDiff.json();
+    assert.equal("tokens" in commitDiffJson.file.hunks[0].lines[0], false);
+  } finally {
+    app.dispose();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

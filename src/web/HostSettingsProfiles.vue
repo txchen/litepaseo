@@ -16,7 +16,6 @@ const props = defineProps<{
   rows: ProviderRow[];
 }>();
 
-// ---- Model pickers shared by agent profiles and metadata generation ---------------------------
 const launchProviders = computed(() =>
   props.rows.filter((r) => !r.removed && r.enabled).map((r) => ({ id: r.id, label: r.label })),
 );
@@ -36,7 +35,6 @@ function changeModel(p: { provider: string; model: string; thinkingOptionId: str
   if (p.thinkingOptionId && !thinkingFor(p.provider, p.model).some((t) => t.id === p.thinkingOptionId)) p.thinkingOptionId = "";
 }
 
-// ---- Lists ------------------------------------------------------------------------------------
 const openItems = ref<Record<string, boolean>>({});
 function move<T>(list: T[], i: number, by: number) {
   const j = i + by;
@@ -237,3 +235,70 @@ function profileSummary(p: { provider: string; model: string; modeId: string; th
     </div>
   </div>
 </template>
+
+<style scoped>
+.hs-item + .hs-item,
+.card > p + .hs-item {
+  border-top: 1px solid var(--border);
+}
+.hs-item-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border-radius: var(--radius-sm);
+  width: 100%;
+}
+.hs-item-head .row-title,
+.hs-item-head .row-sub {
+  display: block;
+}
+.hs-item-head .row-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.is-open > * > .hs-chevron {
+  transform: rotate(90deg);
+}
+.hs-item-body {
+  display: grid;
+  gap: 14px;
+  padding: 4px 16px 18px;
+}
+.hs-meta-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.hs-meta-row select {
+  height: 34px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.hs-order {
+  width: 20px;
+  text-align: center;
+  color: var(--fg-faint);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+}
+.hs-up :deep(svg) {
+  transform: rotate(-90deg);
+}
+
+@media (max-width: 560px) {
+  .hs-meta-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .hs-meta-row select {
+    grid-column: 2;
+  }
+  .hs-meta-row .hs-row-actions {
+    grid-row: 1;
+    grid-column: 3;
+  }
+}
+</style>

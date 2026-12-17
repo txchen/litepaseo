@@ -38,7 +38,7 @@ Let agents answer with live calculators, parameter tuners, clickable SVG archite
 
 ## Why LitePaseo?
 
-An agent dashboard often stays open all day. In our local comparison against the **official Paseo 0.15.4 web UI**:
+An agent dashboard often stays open all day. In our historical local comparison against the **official Paseo 0.15.4 web UI** (measured Nov 2026):
 
 | Resource | LitePaseo used |
 | --- | --- |
@@ -46,7 +46,7 @@ An agent dashboard often stays open all day. In our local comparison against the
 | Browser memory | **55–73% less** sampled peak PSS |
 | Compressed JS + CSS | **92% less** — 290 KiB vs. 3,764 KiB |
 
-Updates are delta-only, idle conversations do **zero polling**, rendered history stays bounded, and everything ships in one npm package with no separate database to deploy. **[Full benchmark & methodology →](docs/performance-plan.md)**
+Browser streams carry only changed rows (or clean resets), idle conversations stop polling the daemon, rendered history stays bounded, and everything ships in one npm package with no separate database to deploy. **[Full benchmark & methodology →](docs/performance-plan.md)**
 
 ---
 

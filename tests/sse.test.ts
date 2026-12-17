@@ -18,36 +18,46 @@ function recorder(response: Response) {
   return { chunks, reader, done, text: () => chunks.map((c) => c.text).join("") };
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const flushMicrotasks = () => new Promise<void>((r) => setImmediate(r));
 
-test("every burst of stream writes is followed by a tiny comment, so a proxy holding the latest bytes lets them through", async () => {
+test("every burst of stream writes is followed by a tiny comment, so a proxy holding the latest bytes lets them through", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const controller = new AbortController();
   let send!: (data: unknown) => void;
   const stream = recorder(eventStream(controller.signal, (s) => ((send = s), () => {})));
-  await wait(150);
+  await flushMicrotasks();
+  t.mock.timers.tick(60);
+  await flushMicrotasks();
   // The opening comment is nudged too: the browser can see the stream flowing at once.
   assert.equal(stream.text(), ": open\n\n:\n\n");
   send({ n: 1 });
   send({ n: 2 });
-  await wait(150);
+  await flushMicrotasks();
+  t.mock.timers.tick(60);
+  await flushMicrotasks();
   const nudge = stream.chunks.at(-1)!;
   assert.equal(nudge.text, ":\n\n", "the comment comes after the data, as its own write");
   assert.equal(stream.text(), ': open\n\n:\n\ndata: {"n":1}\n\ndata: {"n":2}\n\n:\n\n', "one comment per burst");
   // A later write gets its own.
   send({ n: 3 });
-  await wait(150);
+  await flushMicrotasks();
+  t.mock.timers.tick(60);
+  await flushMicrotasks();
   assert.ok(stream.text().endsWith('data: {"n":3}\n\n:\n\n'));
   controller.abort();
   await stream.done;
 });
 
-test("a stream that closes before its nudge writes nothing more and releases its source", async () => {
+test("a stream that closes before its nudge writes nothing more and releases its source", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const controller = new AbortController();
   let send!: (data: unknown) => void, released = 0;
   const stream = recorder(eventStream(controller.signal, (s) => ((send = s), () => void released++)));
   send({ n: 1 });
   controller.abort();
   await stream.done;
-  await wait(100);
+  t.mock.timers.tick(100);
+  await flushMicrotasks();
   assert.equal(released, 1);
   assert.equal(stream.text().includes(":\n\n:"), false);
   assert.doesNotThrow(() => send({ n: 2 }), "a late write is ignored");

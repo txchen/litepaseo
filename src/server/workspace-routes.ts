@@ -1,9 +1,8 @@
 import { posix, win32 } from "node:path";
 import { z } from "zod";
 import type { WorkspaceScriptInfo } from "../shared/wire.ts";
-import { eventStream } from "./sse.ts";
 import { imageMime, MAX_IMAGE_BYTES } from "./media.ts";
-import { errorMessage, hostPath as path, type App, type Ctx, type RouteContext } from "./route-context.ts";
+import { errorMessage, hostPath as path, type App, type RouteContext } from "./route-context.ts";
 
 /** Upstream tunnel diagnostics can contain credentials and private endpoint URLs. */
 function sanitizeScript(script: WorkspaceScriptInfo): WorkspaceScriptInfo {
@@ -33,25 +32,67 @@ const MAX_TEXT_BYTES = 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024;
 const MAX_ENTRIES = 2000;
 const SEARCH_CACHE_MS = 15_000;
+const DIFF_CACHE_MS = 30_000;
+const DIFF_CACHE_MAX = 16;
 const SEARCH_MAX_FILES = 1500;
 const SEARCH_MAX_DIRS = 120;
 const SEARCH_BUDGET_MS = 1500;
 const SEARCH_SKIP = new Set([".git", "node_modules", "dist", "build", ".next", ".nuxt", "target", "__pycache__", ".venv", "venv", ".cache", "coverage"]);
-/** Terminal output is coalesced into one event per frame-ish interval. */
-const TERMINAL_FLUSH_MS = 16;
-/** A terminal dimension from a query string: whole, within bounds, else the default. */
 const clampSize = (value: string | undefined, fallback: number, min: number, max: number) => {
   const n = Math.trunc(Number(value));
   return Number.isFinite(n) && n > 0 ? Math.min(max, Math.max(min, n)) : fallback;
 };
 
-/**
- * The workspace side panel (files, terminals) and schedules. Every call goes to the host's
- * daemon, which confines file access to the workspace and owns the terminals; nothing here
- * keeps state beyond an open terminal stream.
- */
-export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity, encodingOf }: RouteContext) {
+function stripFileDiffTokens(file: any) {
+  if (!file || !Array.isArray(file.hunks)) return file;
+  return {
+    ...file,
+    hunks: file.hunks.map((hunk: any) => ({
+      ...hunk,
+      lines: Array.isArray(hunk.lines)
+        ? hunk.lines.map((line: any) => {
+            if (!line || !("tokens" in line)) return line;
+            const { tokens: _tokens, ...rest } = line;
+            return rest;
+          })
+        : hunk.lines,
+    })),
+  };
+}
+
+function summarizeDiffFile(file: any) {
+  if (!file || typeof file !== "object") return file;
+  const { hunks: _hunks, ...summary } = file;
+  return summary;
+}
+
+export function registerWorkspaceRoutes(app: App, { hosts }: RouteContext) {
   const fileIndexCache = new Map<string, { at: number; files: string[] }>();
+  const diffCache = new Map<string, { at: number; result: any }>();
+  function invalidateDiffCache(hostId: string, cwd?: string) {
+    const prefix = cwd ? `${hostId}\n${cwd}\n` : `${hostId}\n`;
+    for (const key of diffCache.keys()) {
+      if (key.startsWith(prefix)) diffCache.delete(key);
+    }
+  }
+  async function checkoutDiff(hostId: string, cwd: string, mode: "uncommitted" | "base" | "all", baseRef?: string, allowCache = false) {
+    const key = `${hostId}\n${cwd}\n${mode}\n${baseRef ?? ""}`;
+    const now = Date.now();
+    if (allowCache) {
+      const cached = diffCache.get(key);
+      if (cached && now - cached.at < DIFF_CACHE_MS) return cached.result;
+    }
+    const raw = await hosts.get(hostId).driver.getCheckoutDiff(cwd, { mode, ...(baseRef ? { baseRef } : {}) });
+    if (raw.error) return raw;
+    const result = Array.isArray(raw.files) ? { ...raw, files: raw.files.map(stripFileDiffTokens) } : raw;
+    if (diffCache.has(key)) diffCache.delete(key);
+    else if (diffCache.size >= DIFF_CACHE_MAX) {
+      const oldest = diffCache.keys().next().value;
+      if (oldest) diffCache.delete(oldest);
+    }
+    diffCache.set(key, { at: Date.now(), result });
+    return result;
+  }
   async function workspaceFiles(hostId: string, cwd: string): Promise<string[]> {
     const key = `${hostId}\n${cwd}`;
     const cached = fileIndexCache.get(key);
@@ -68,7 +109,8 @@ export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity
       let result;
       try {
         result = await driver.listDirectory(cwd, dir);
-      } catch {
+      } catch (error) {
+        if (dir === ".") throw error;
         continue;
       }
       for (const e of result.entries ?? []) {
@@ -89,11 +131,22 @@ export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity
   }
 
   app.get("/api/hosts/:host/changes", async (c) => {
+    const hostId = c.req.param("host");
     const cwd = path.parse(c.req.query("cwd"));
     const mode = z.enum(["uncommitted", "base", "all"]).catch("uncommitted").parse(c.req.query("mode"));
     const baseRef = z.string().trim().min(1).max(200).optional().parse(c.req.query("baseRef") || undefined);
-    const result = await hosts.get(c.req.param("host")).driver.getCheckoutDiff(cwd, { mode, ...(baseRef ? { baseRef } : {}) });
+    const summary = c.req.query("summary") === "1";
+    const filePath = c.req.query("path") ? path.parse(c.req.query("path")) : undefined;
+    const result = await checkoutDiff(hostId, cwd, mode, baseRef, Boolean(filePath));
     if (result.error) return c.json({ error: result.error.message }, 409);
+    if (filePath) {
+      const file = (result.files ?? []).find((f: any) => f.path === filePath);
+      if (!file) return c.json({ error: "File diff not found" }, 404);
+      return c.json({ file });
+    }
+    if (summary && Array.isArray(result.files)) {
+      return c.json({ ...result, files: result.files.map(summarizeDiffFile) });
+    }
     return c.json(result);
   });
   app.get("/api/hosts/:host/git/commits", async (c) => {
@@ -113,28 +166,33 @@ export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity
     const { driver } = hosts.get(c.req.param("host"));
     if (typeof driver.getCommitFileDiff !== "function") return c.json({ error: "Commit diff unsupported on this host" }, 409);
     try {
-      return c.json(await driver.getCommitFileDiff(cwd, sha, filePath));
+      const res = await driver.getCommitFileDiff(cwd, sha, filePath);
+      return c.json(res?.file ? { ...res, file: stripFileDiffTokens(res.file) } : res);
     } catch (error) {
       return c.json({ error: errorMessage(error, "Could not load commit diff") }, 502);
     }
   });
   app.post("/api/hosts/:host/git/commit", async (c) => {
+    const hostId = c.req.param("host");
     const input = z.object({ cwd: path, message: z.string().max(4000).optional(), addAll: z.boolean().optional() }).parse(await c.req.json());
-    const { driver } = hosts.get(c.req.param("host"));
+    const { driver } = hosts.get(hostId);
     try {
       const res = await driver.checkoutCommit(input.cwd, { ...(input.message?.trim() ? { message: input.message.trim() } : {}), addAll: input.addAll !== false });
       if ((res as { error?: { message?: string } | null }).error) return c.json({ error: (res as { error: { message?: string } }).error.message || "Commit failed" }, 409);
+      invalidateDiffCache(hostId, input.cwd);
       return c.json(res);
     } catch (error) {
       return c.json({ error: errorMessage(error, "Commit failed") }, 502);
     }
   });
   app.post("/api/hosts/:host/git/push", async (c) => {
+    const hostId = c.req.param("host");
     const { cwd } = z.object({ cwd: path }).parse(await c.req.json());
-    const { driver } = hosts.get(c.req.param("host"));
+    const { driver } = hosts.get(hostId);
     try {
       const res = await driver.checkoutPush(cwd);
       if ((res as { error?: { message?: string } | null }).error) return c.json({ error: (res as { error: { message?: string } }).error.message || "Push failed" }, 409);
+      invalidateDiffCache(hostId, cwd);
       return c.json(res);
     } catch (error) {
       return c.json({ error: errorMessage(error, "Push failed") }, 502);
@@ -166,16 +224,18 @@ export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity
     }
   });
   app.post("/api/hosts/:host/workspaces/:workspace/base-branch", async (c) => {
+    const hostId = c.req.param("host");
     const { baseRef } = z.object({ baseRef: z.string().trim().min(1).max(200) }).parse(await c.req.json());
-    const { driver } = hosts.get(c.req.param("host"));
+    const { driver } = hosts.get(hostId);
     if (typeof driver.setWorkspaceBaseBranch !== "function") return c.json({ error: "Base branch setting unsupported" }, 409);
     try {
-      return c.json(await driver.setWorkspaceBaseBranch({ workspaceId: c.req.param("workspace"), baseRef }));
+      const res = await driver.setWorkspaceBaseBranch({ workspaceId: c.req.param("workspace"), baseRef });
+      invalidateDiffCache(hostId);
+      return c.json(res);
     } catch (error) {
       return c.json({ error: errorMessage(error, "Could not set base branch") }, 502);
     }
   });
-  // ---- Workspace scripts & services ----------------------------------------------------------
   app.get("/api/hosts/:host/workspaces/:workspace/scripts", async (c) => {
     const { driver } = hosts.get(c.req.param("host"));
     const info = driver.getLastServerInfoMessage?.();
@@ -263,7 +323,6 @@ export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity
       return c.json({ error: errorMessage(error, "Could not search files") }, 404);
     }
   });
-  // ---- Files -------------------------------------------------------------------------------
   app.get("/api/hosts/:host/fs/list", async (c) => {
     const cwd = path.parse(c.req.query("cwd"));
     const dir = c.req.query("path") || ".";
@@ -419,189 +478,4 @@ export function registerWorkspaceRoutes(app: App, { hosts, store, streamValidity
       return c.json({ error: "Image unavailable" }, 404);
     }
   });
-
-  // ---- Terminals ---------------------------------------------------------------------------
-  app.get("/api/hosts/:host/terminals", async (c) => {
-    const cwd = path.parse(c.req.query("cwd"));
-    const result = await hosts.get(c.req.param("host")).driver.listTerminals(cwd);
-    return c.json((result.terminals ?? []).map((t) => ({ id: t.id, name: t.name, title: t.title ?? null, cwd: t.cwd })));
-  });
-  app.post("/api/hosts/:host/terminals", async (c) => {
-    const input = z
-      .object({ cwd: path, rows: z.number().int().min(4).max(500), cols: z.number().int().min(10).max(1000), name: z.string().max(80).optional(), profileId: z.string().optional() })
-      .parse(await c.req.json());
-    const driver = hosts.get(c.req.param("host")).driver;
-    const profile = input.profileId ? (await driver.getDaemonConfig()).config.terminalProfiles?.find(p => p.id === input.profileId) : undefined;
-    if (input.profileId && !profile) return c.json({ error: "Terminal profile no longer exists. Reload profiles." }, 409);
-    const result = await driver.createTerminal(input.cwd, input.name ?? profile?.name, undefined, { ...(profile ? { command: profile.command, args: profile.args } : {}), size: { rows: input.rows, cols: input.cols } });
-    if (!result.terminal) return c.json({ error: result.error ?? "Could not open a terminal" }, 502);
-    return c.json({ id: result.terminal.id, name: result.terminal.name, title: result.terminal.title ?? null, cwd: result.terminal.cwd }, 201);
-  });
-  app.delete("/api/hosts/:host/terminals/:id", async (c) => {
-    await hosts.get(c.req.param("host")).driver.killTerminal(c.req.param("id"));
-    return c.json({ ok: true });
-  });
-  app.post("/api/hosts/:host/terminals/:id/input", async (c) => {
-    const input = z
-      .union([
-        z.object({ data: z.string().min(1).max(64 * 1024) }),
-        z.object({ rows: z.number().int().min(4).max(500), cols: z.number().int().min(10).max(1000) }),
-      ])
-      .parse(await c.req.json());
-    const { driver } = hosts.get(c.req.param("host"));
-    driver.sendTerminalInput(c.req.param("id"), "data" in input ? { type: "input", data: input.data } : { type: "resize", rows: input.rows, cols: input.cols });
-    return c.json({ ok: true });
-  });
-  /** Live output as SSE: a full replay first (scrollback), then coalesced output chunks. */
-  app.get("/api/hosts/:host/terminals/:id/stream", (c) => {
-    const { driver } = hosts.get(c.req.param("host"));
-    const id = c.req.param("id");
-    const rows = clampSize(c.req.query("rows"), 24, 4, 500),
-      cols = clampSize(c.req.query("cols"), 80, 10, 1000);
-    return eventStream(c.req.raw.signal, (send) => {
-      let pending: Uint8Array[] = [];
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const flush = () => {
-        timer = undefined;
-        if (!pending.length) return;
-        send({ t: "o", d: Buffer.concat(pending).toString("base64") });
-        pending = [];
-      };
-      const push = (bytes: Uint8Array) => {
-        pending.push(bytes);
-        timer ??= setTimeout(flush, TERMINAL_FLUSH_MS);
-      };
-      const subscription = driver.observeTerminal(
-        id,
-        (event) => {
-          if (event.type === "output") push(event.data);
-          else if (event.replay.type === "begin") {
-            pending = [];
-            send({ t: "reset" });
-          } else if (event.replay.type === "data") push(event.replay.data);
-        },
-        { restore: { mode: "full-snapshot", scrollbackLines: 5000, size: { rows, cols } } },
-      );
-      let exited = false;
-      const finishExit = () => {
-        if (exited) return;
-        exited = true;
-        clearTimeout(timer);
-        flush();
-        send({ t: "exit" });
-      };
-      const stop = subscription.subscribe({
-        snapshot: () => {},
-        update: (message) => {
-          if (message.type === "terminal_stream_exit") finishExit();
-        },
-        error: finishExit,
-      });
-      subscription.ready.catch(finishExit);
-      return () => {
-        clearTimeout(timer);
-        stop();
-        void subscription.release().catch(() => {});
-      };
-    }, streamValidity(c), encodingOf(c));
-  });
-
-  // ---- Schedules ---------------------------------------------------------------------------
-  /** Every connected host's schedules; a host that fails reports its error instead. */
-  app.get("/api/schedules", async (c) => {
-    const results = await Promise.all(
-      store.hosts().map(async (h) => {
-        try {
-          if (hosts.state(h.id) !== "connected") return { hostId: h.id, schedules: [], error: "Host is offline" };
-          const list = await hosts.get(h.id).driver.scheduleList();
-          return { hostId: h.id, schedules: list.schedules ?? [], error: list.error ?? null };
-        } catch (error) {
-          return { hostId: h.id, schedules: [], error: errorMessage(error, "Schedules unavailable") };
-        }
-      }),
-    );
-    return c.json(results);
-  });
-  app.post("/api/hosts/:host/schedules", async (c) => {
-    const input = z
-      .object({
-        name: z.string().trim().max(120).optional(),
-        prompt: z.string().trim().min(1).max(20000),
-        cron: z.string().trim().min(9).max(120),
-        timezone: z.string().max(80).optional(),
-        cwd: path,
-        provider: z.string().min(1).max(200),
-        model: z.string().min(1).max(300).optional(),
-        thinkingOptionId: z.string().min(1).max(200).optional(),
-        archiveOnFinish: z.boolean().default(true),
-        runOnCreate: z.boolean().default(false),
-      })
-      .parse(await c.req.json());
-    const result = await hosts.get(c.req.param("host")).driver.scheduleCreate({
-      prompt: input.prompt,
-      name: input.name || null,
-      cadence: { type: "cron", expression: input.cron, ...(input.timezone ? { timezone: input.timezone } : {}) },
-      target: {
-        type: "new-agent",
-        config: {
-          provider: input.provider,
-          cwd: input.cwd,
-          ...(input.model ? { model: input.model } : {}),
-          ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
-          archiveOnFinish: input.archiveOnFinish,
-          isolation: "local",
-          title: input.name || null,
-        },
-      },
-      runOnCreate: input.runOnCreate,
-    });
-    if (result.error) return c.json({ error: result.error }, 400);
-    return c.json(result.schedule, 201);
-  });
-  app.patch("/api/hosts/:host/schedules/:id", async (c) => {
-    const input = z
-      .object({
-        name: z.string().trim().max(120).nullable().optional(),
-        prompt: z.string().trim().min(1).max(20000).optional(),
-        cron: z.string().trim().min(9).max(120).optional(),
-        timezone: z.string().max(80).optional(),
-        cwd: path.optional(),
-        provider: z.string().min(1).max(200).optional(),
-        model: z.string().min(1).max(300).nullable().optional(),
-        archiveOnFinish: z.boolean().optional(),
-      })
-      .parse(await c.req.json());
-    const agentConfig = {
-      ...(input.provider ? { provider: input.provider } : {}),
-      ...(input.model !== undefined ? { model: input.model } : {}),
-      ...(input.cwd ? { cwd: input.cwd } : {}),
-      ...(input.archiveOnFinish !== undefined ? { archiveOnFinish: input.archiveOnFinish } : {}),
-    };
-    const result: any = await hosts.get(c.req.param("host")).driver.scheduleUpdate({
-      id: c.req.param("id"),
-      ...(input.name !== undefined ? { name: input.name || null } : {}),
-      ...(input.prompt ? { prompt: input.prompt } : {}),
-      ...(input.cron ? { cadence: { type: "cron" as const, expression: input.cron, ...(input.timezone ? { timezone: input.timezone } : {}) } } : {}),
-      ...(Object.keys(agentConfig).length ? { newAgentConfig: agentConfig } : {}),
-    });
-    if (result?.error) return c.json({ error: result.error }, 400);
-    return c.json(result?.schedule ?? { ok: true });
-  });
-  const action = (name: "pause" | "resume" | "run" | "delete" | "logs") => async (c: Ctx) => {
-    const { driver } = hosts.get(c.req.param("host")!);
-    const options = { id: c.req.param("id")! };
-    const result: any =
-      name === "pause" ? await driver.schedulePause(options)
-      : name === "resume" ? await driver.scheduleResume(options)
-      : name === "run" ? await driver.scheduleRunOnce(options)
-      : name === "delete" ? await driver.scheduleDelete(options)
-      : await driver.scheduleLogs(options);
-    if (result?.error) return c.json({ error: result.error }, 400);
-    return c.json(name === "logs" ? { runs: (result.runs ?? []).slice(-50).reverse() } : { ok: true });
-  };
-  app.post("/api/hosts/:host/schedules/:id/pause", action("pause"));
-  app.post("/api/hosts/:host/schedules/:id/resume", action("resume"));
-  app.post("/api/hosts/:host/schedules/:id/run", action("run"));
-  app.delete("/api/hosts/:host/schedules/:id", action("delete"));
-  app.get("/api/hosts/:host/schedules/:id/logs", action("logs"));
 }

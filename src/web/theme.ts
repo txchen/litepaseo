@@ -39,7 +39,6 @@ export function cycleTheme() {
   applyTheme(ORDER[(ORDER.indexOf(theme.value) + 1) % ORDER.length]);
 }
 
-// ---- Palettes ---------------------------------------------------------------------------------
 /** Accent sets, each tuned for light and dark. Surfaces stay neutral; only Graphite also
  *  replaces the dark surfaces with Paseo's near-black neutrals. */
 export type PaletteId = "graphite" | "indigo" | "ocean" | "ember";

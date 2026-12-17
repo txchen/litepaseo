@@ -1,6 +1,38 @@
 import { nextTick } from "vue";
 
-/** Inserts dictated text at the textarea cursor (or end if unfocused) with natural leading spacing. */
+export function autosizeTextarea(el: HTMLTextAreaElement | null) {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4)) + "px";
+}
+
+export function extractClipboardFiles(data: DataTransfer): File[] {
+  const files = Array.from(data.files);
+  if (files.length) return files;
+  return Array.from(data.items)
+    .filter((item) => item.kind === "file")
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => !!file);
+}
+
+export function insertTextAtSelection(
+  el: HTMLTextAreaElement | null,
+  current: string,
+  inserted: string,
+  setText: (value: string) => void,
+  autosize: () => void,
+) {
+  const start = el?.selectionStart ?? current.length;
+  const end = el?.selectionEnd ?? start;
+  setText(current.slice(0, start) + inserted + current.slice(end));
+  void nextTick(() => {
+    if (!el) return;
+    const at = start + inserted.length;
+    el.setSelectionRange(at, at);
+    autosize();
+  });
+}
+
 export function insertDictatedText(
   el: HTMLTextAreaElement | null,
   current: string,
@@ -23,7 +55,6 @@ export function insertDictatedText(
   });
 }
 
-/** Whether a keyboard Enter event should submit the composer given the pointer type and shortcut preference. */
 export function shouldSubmitOnEnter(event: KeyboardEvent, coarsePointer: boolean, sendShortcut: string) {
   if (event.key !== "Enter" || event.isComposing) return false;
   const mod = event.metaKey || event.ctrlKey;

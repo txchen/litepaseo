@@ -26,7 +26,6 @@ export function useThreadActions({ api, action, directory, selectedThread, selec
   hostLabels: Readonly<Ref<Map<string, string>>>;
   closeDetail: () => void;
 }) {
-  // ---- Threads: the daemon operations Paseo's sidebar uses ---------------------------------------
   const menu = shallowRef<{ thread: WorkspaceSummary; x: number; y: number; fromHeader?: boolean } | null>(null);
   const renaming = shallowRef<WorkspaceSummary | null>(null);
   function openMenu(thread: WorkspaceSummary, x: number, y: number, fromHeader = false) {
@@ -170,7 +169,6 @@ export function useThreadActions({ api, action, directory, selectedThread, selec
     },
   );
 
-  // ---- Projects (Paseo's project menu): pin, edit paseo.json, remove from the host ---------------
   const projectPins = ref<Record<string, number>>({});
   function projectPinned(target: ProjectTarget) { return target.projectIds.some(id => !!projectPins.value[JSON.stringify([target.hostId, id])]); }
   let projectPinsRevision = 0;

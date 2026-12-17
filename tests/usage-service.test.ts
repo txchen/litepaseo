@@ -1,83 +1,70 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Hono } from "hono";
-import { Hosts } from "../src/server/hosts.ts";
-import { registerHostSettings, projectProviderEntry } from "../src/server/host-settings.ts";
 import { UsageService } from "../src/server/usage.ts";
-import { buildPatch, fromDraft, toDraft } from "../src/web/host-settings-form.ts";
-import { DEFAULT_DAEMON_TOOL_GROUPS, MutableDaemonConfigPatchSchema } from "@getpaseo/protocol/messages";
+import { UsageReportEntrySchema } from "@getpaseo/protocol/messages";
 
-test("0.19 host-settings-form: tools, creation-only prompts, metadata instructions and shown models round trip", () => {
-  const saved = {
-    tools: { enabled: true, groups: { browser: false } },
-    agentProfiles: [{ id: "review", name: "Review", provider: "claude", systemPrompt: "Review carefully" }],
-    metadataGeneration: { providers: [], instructions: "Use concise titles" },
-    providers: { claude: { shownModels: ["sonnet"] } },
+test("UsageService forwards quota forecast fields and balances-only accounts (OpenRouter / Copilot)", async () => {
+  const fakeHosts = {
+    onTransition: () => () => {},
+    clients: new Map([["h1", {}]]),
+    state: () => "connected",
+    label: () => "Local",
+    get: () => ({
+      driver: {},
+      api: {
+        providers: {
+          listUsage: async () => ({
+            providers: [
+              {
+                providerId: "claude",
+                displayName: "Claude",
+                status: "ok",
+                planLabel: "Max",
+                windows: [
+                  {
+                    id: "5h",
+                    label: "5-hour",
+                    shortLabel: "5h",
+                    remainingPct: 40,
+                    resetsAt: "2026-11-23T05:00:00Z",
+                    durationSeconds: 18000,
+                    runsOutAt: "2026-11-23T02:30:00Z",
+                    shortfallPct: 35,
+                    summary: true,
+                    tone: "warning",
+                  },
+                ],
+              },
+              {
+                providerId: "openrouter",
+                displayName: "OpenRouter",
+                status: "ok",
+                planLabel: "API",
+                windows: [],
+                balances: [
+                  { id: "credits", label: "Credits", used: 12.5, remaining: 37.5, limit: 50, unit: "usd", resetsAt: null, tone: "ok" },
+                ],
+              },
+            ],
+          }),
+        },
+      },
+    }),
   };
-  const draft = toDraft(saved);
-  assert.deepEqual(buildPatch(saved, draft), {});
-  draft.values.tools.groups.browser = true;
-  draft.agentProfiles![0]!.systemPrompt = "  ";
-  draft.metadataInstructions = "  ";
-  draft.providers.claude!.shownModels = [];
-  const patch = buildPatch(saved, draft);
-  assert.deepEqual(patch, {
-    tools: { groups: { browser: true } },
-    agentProfiles: [{ id: "review", name: "Review", provider: "claude" }],
-    metadataGeneration: { instructions: "" },
-    providers: { claude: { shownModels: [] } },
-  });
-  assert.equal(MutableDaemonConfigPatchSchema.safeParse(patch).success, true);
-  draft.agentProfiles![0]!.systemPrompt = "  Be careful  ";
-  assert.equal(fromDraft(draft).agentProfiles[0].systemPrompt, "Be careful");
-  assert.deepEqual(DEFAULT_DAEMON_TOOL_GROUPS, { orchestration: true, schedules: true, changeRequests: true, browser: false });
-  const empty = toDraft({});
-  empty.metadataInstructions = "New instructions";
-  assert.deepEqual(buildPatch({}, empty), { metadataGeneration: { providers: [], instructions: "New instructions" } });
-});
 
-test("0.19 host-settings routes: public projection, retention, feature gates and fast Tailscale status/confirmation", async () => {
-  const hosts = new Hosts();
-  const features: Record<string, boolean> = { daemonToolsConfig: true, tailscale: true, providerShownModels: true, metadataGenerationInstructions: true };
-  let config: any = { tools: { enabled: true }, providers: { claude: { env: { SECRET: "hidden" }, shownModels: ["old"] } }, metadataGeneration: { providers: [], instructions: "Old" } };
-  const calls: unknown[] = [];
-  let fail = false;
-  hosts.clients.set("a", { driver: {
-    getLastServerInfoMessage: () => ({ features }),
-    getDaemonConfig: async () => ({ config }),
-    patchDaemonConfig: async (patch: any) => { config = { ...config, ...patch }; },
-    getDaemonStatus: async (options: unknown) => { calls.push(options); return { tailscale: { state: "on", ip: "100.0.0.1", address: null } }; },
-    setTailscaleEnabled: async (enabled: boolean, confirmed?: boolean) => {
-      calls.push({ enabled, confirmed });
-      if (fail) throw new Error("Locked by launch");
-      return { confirmationRequired: !enabled && !confirmed, tailscale: { state: enabled ? "on" : confirmed ? "off" : "on", ip: null, address: null }, extraListeners: [] };
-    },
-  } } as never);
-  const app = new Hono();
-  const stop = registerHostSettings(app, hosts);
-  const request = (path: string, body?: unknown, method = "POST") => app.request("/api/hosts/a/" + path, body === undefined ? {} : { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  try {
-    const initial = await (await request("settings")).json();
-    assert.ok(!JSON.stringify(initial).includes("hidden"));
-    assert.deepEqual(initial.config.providers.claude.shownModels, ["old"]);
-    const patch = { tools: { enabled: false, groups: { browser: true } }, metadataGeneration: { instructions: "" }, providers: { claude: { shownModels: [] } } };
-    assert.equal((await request("settings", { revision: initial.revision, patch }, "PATCH")).status, 200);
-    features.daemonToolsConfig = false;
-    const current = await (await request("settings")).json();
-    assert.equal((await request("settings", { revision: current.revision, patch: { tools: { enabled: true } } }, "PATCH")).status, 409);
-    await request("status?includeProviders=0");
-    assert.deepEqual(calls.at(-1), { includeProviders: false });
-    assert.equal((await (await request("tailscale", { enabled: false })).json()).confirmationRequired, true);
-    assert.equal((await (await request("tailscale", { enabled: false, confirmed: true })).json()).tailscale.state, "off");
-    fail = true;
-    assert.equal((await request("tailscale", { enabled: true })).status, 409);
-    features.tailscale = false;
-    assert.equal((await request("tailscale", { enabled: true })).status, 409);
-    const provider = projectProviderEntry({ provider: "claude", shownModels: ["old"], models: [{ id: "old", label: "Old", legacy: true }, { id: "new", label: "New" }] });
-    assert.deepEqual(provider.shownModels, ["old"]);
-    assert.equal(provider.models[0]!.legacy, true);
-    assert.equal(provider.models[1]!.legacy, undefined);
-  } finally { stop(); }
+  const svc = new UsageService(fakeHosts as never, () => Date.parse("2026-11-23T01:00:00Z"));
+  const report = await svc.report();
+  assert.equal(report.accounts.length, 2);
+
+  const claude = report.accounts.find((a) => a.providerId === "claude")!;
+  assert.equal(claude.windows[0]!.runsOutAt, "2026-11-23T02:30:00Z");
+  assert.equal(claude.windows[0]!.shortfallPct, 35);
+  assert.equal(claude.windows[0]!.durationSeconds, 18000);
+
+  const openrouter = report.accounts.find((a) => a.providerId === "openrouter")!;
+  assert.equal(openrouter.balances?.length, 1);
+  assert.equal(openrouter.balances![0]!.unit, "usd");
+  assert.equal(openrouter.balances![0]!.remaining, 37.5);
 });
 
 const automatic = (remaining = 80) => ({ id: "claude-account", sourceId: "claude", sourceLabel: "Claude", account: { label: "Work" }, refresh: "automatic", fetchedAt: "2026-12-01T00:00:00Z", report: {
@@ -107,7 +94,7 @@ function usageFixture() {
   return { hosts, calls, transition: (p: any, n: any) => transition(p, n), disposed: () => disposed };
 }
 
-test("0.19 usage: dedup, details/balances, not_fetched and targeted manual refresh without losing other reports", async () => {
+test("usage: dedup, details/balances, not_fetched and targeted manual refresh without losing other reports", async () => {
   const fixture = usageFixture();
   let now = 1_000_000;
   const service = new UsageService(fixture.hosts as never, () => now);
@@ -134,7 +121,7 @@ test("0.19 usage: dedup, details/balances, not_fetched and targeted manual refre
   assert.equal(fixture.disposed(), true);
 });
 
-test("0.19 usage: turn completion invalidates only its host, never polls in the background", async () => {
+test("usage: turn completion invalidates only its host, never polls in the background", async () => {
   const fixture = usageFixture();
   const service = new UsageService(fixture.hosts as never, () => 1_000_000);
   await service.report();
@@ -150,7 +137,7 @@ test("0.19 usage: turn completion invalidates only its host, never polls in the 
   service.dispose();
 });
 
-test("0.19 usage: compatibility requires both capability and method; old daemons keep the legacy API", async () => {
+test("usage: compatibility requires both capability and method; old daemons keep the legacy API", async () => {
   for (const driver of [
     { getLastServerInfoMessage: () => ({ features: {} }), listUsageReports: () => { throw new Error("Unsupported"); } },
     { getLastServerInfoMessage: () => ({ features: { usageSources: true } }) },
@@ -171,7 +158,7 @@ test("0.19 usage: compatibility requires both capability and method; old daemons
   }
 });
 
-test("0.19 usage: an in-flight pre-turn read cannot make a turn-invalidated cache fresh", async () => {
+test("usage: an in-flight pre-turn read cannot make a turn-invalidated cache fresh", async () => {
   const fixture = usageFixture();
   const original = fixture.hosts.get;
   let release!: () => void;
@@ -253,7 +240,6 @@ test("usage targeted RPC errors retain unaffected cached reports", async () => {
   service.dispose();
 });
 
-import { UsageReportEntrySchema } from "@getpaseo/protocol/messages";
 test("usage unavailable protocol problems remain actionable accounts", async () => {
   const problems = [
     { kind: "expired", expiresAt: "2026-12-01T00:00:00Z", refreshedBy: "login" },
@@ -277,35 +263,4 @@ test("usage unavailable protocol problems remain actionable accounts", async () 
     "No quota: No credits on this plan",
   ].sort());
   service.dispose();
-});
-
-test("host-settings tools absent defaults return to a clean draft after toggling", () => {
-  const draft = toDraft({});
-  draft.values.tools.enabled = false;
-  assert.deepEqual(buildPatch({}, draft), { tools: { enabled: false } });
-  draft.values.tools.enabled = true;
-  assert.deepEqual(buildPatch({}, draft), {});
-  draft.values.tools.groups.browser = true;
-  draft.values.tools.groups.browser = false;
-  assert.deepEqual(buildPatch({}, draft), {});
-});
-
-test("host-settings empty clears tolerate daemon omission but reject stale values", async () => {
-  for (const omit of [true, false]) {
-    const hosts = new Hosts();
-    let config: any = { metadataGeneration: { instructions: "old" }, providers: { claude: { shownModels: ["old"] } } };
-    hosts.clients.set("a", { driver: {
-      getLastServerInfoMessage: () => ({ features: { metadataGenerationInstructions: true, providerShownModels: true } }),
-      getDaemonConfig: async () => ({ config }),
-      patchDaemonConfig: async () => { if (omit) config = {}; },
-    } } as never);
-    const app = new Hono();
-    const stop = registerHostSettings(app, hosts);
-    for (const patch of [{ metadataGeneration: { instructions: "" } }, { providers: { claude: { shownModels: [] } } }]) {
-      const initial = await (await app.request("/api/hosts/a/settings")).json();
-      const response = await app.request("/api/hosts/a/settings", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: initial.revision, patch }) });
-      assert.equal(response.status, omit ? 200 : 409);
-    }
-    stop();
-  }
 });

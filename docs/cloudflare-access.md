@@ -6,7 +6,7 @@ optional authenticator code) is the last line of defence. When the console is re
 the internet through Cloudflare Tunnel, put **Cloudflare Access** in front of it as well, so
 anonymous visitors never reach LitePaseo at all.
 
-This guide assumes the tunnel from [HTTPS & remote access](../README.md#https--remote-access)
+This guide assumes the tunnel from [HTTPS & remote access](guide.md#https--remote-access)
 already serves `https://agents.example.com` from `http://127.0.0.1:8787`.
 
 ## What keeps working

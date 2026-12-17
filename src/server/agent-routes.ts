@@ -18,10 +18,7 @@ import type {
   SlashCommandOption,
 } from "../shared/wire.ts";
 
-/** Starting sessions, the composer's model/mode/feature switches, and controlling an agent. */
 export function registerAgentRoutes(app: App, { store, hosts, attachments }: RouteContext) {
-  // ---- New sessions ---------------------------------------------------------------------------
-  /** Providers the host can start right now, read from the daemon's provider snapshot. */
   app.get("/api/hosts/:host/providers", async (c) => {
     const snapshot = await hosts.get(c.req.param("host")).api.providers.snapshot();
     const providers: ProviderOption[] = snapshot.entries
@@ -52,7 +49,6 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
       }));
     return c.json(providers);
   });
-  /** Projects the daemon knows, as starting points for a new session. */
   app.get("/api/hosts/:host/projects", async (c) => {
     const result = await hosts.get(c.req.param("host")).api.projects.list();
     const projects: ProjectOption[] = result.projects.map((p) => ({
@@ -203,7 +199,6 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     }
   });
 
-  // ---- Fork conversation context --------------------------------------------------------------
   app.post("/api/hosts/:host/agents/:agent/fork-context", async (c) => {
     const { driver } = hosts.get(c.req.param("host"));
     if (typeof driver.buildAgentForkContext !== "function")
@@ -217,7 +212,6 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     }
   });
 
-  // ---- Slash commands & skills for `/` autocomplete --------------------------------------------
   const mapCommands = (commands: { name: string; description?: string; argumentHint?: string; kind?: string }[]): SlashCommandOption[] =>
     commands.map((cmd) => ({
       name: cmd.name,
@@ -266,7 +260,6 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     }
   });
 
-  // ---- Existing git worktrees for a repository -------------------------------------------------
   app.get("/api/hosts/:host/worktrees", async (c) => {
     const cwd = hostPath.parse(c.req.query("cwd"));
     const { driver } = hosts.get(c.req.param("host"));
@@ -286,7 +279,6 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     }
   });
 
-  // ---- Branch suggestions for worktree creation ------------------------------------------------
   app.get("/api/hosts/:host/branches", async (c) => {
     const cwd = hostPath.parse(c.req.query("cwd"));
     const { driver } = hosts.get(c.req.param("host"));
@@ -300,7 +292,6 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     }
   });
 
-  // ---- Import existing CLI provider sessions ---------------------------------------------------
   app.get("/api/hosts/:host/importable-sessions", async (c) => {
     const { driver } = hosts.get(c.req.param("host"));
     if (typeof driver.fetchRecentProviderSessions !== "function")
@@ -367,7 +358,6 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     }
   });
 
-  // ---- Composer: model, thinking, mode and provider features ---------------------------------
   /** What the open agent can switch to. Modes/features come from the live directory (no round trip). */
   app.get("/api/hosts/:host/agents/:agent/config", async (c) => {
     const client = hosts.get(c.req.param("host"));
@@ -463,7 +453,6 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     }
   });
 
-  // ---- Controlling a running agent -----------------------------------------------------------
   app.post("/api/hosts/:host/agents/:agent/stop", async (c) => {
     await hosts.get(c.req.param("host")).driver.cancelAgent(c.req.param("agent"));
     return c.json({ status: "acknowledged" });
@@ -492,7 +481,6 @@ export function registerAgentRoutes(app: App, { store, hosts, attachments }: Rou
     return c.json({ ok: true });
   });
 
-  // ---- Plugins whose daemon side LitePaseo drives ------------------------------------------------
   /**
    * next-input: the daemon appends a placeholder row after a completed turn; prediction runs only
    * when a client that shows the row asks. Only this one plugin method is reachable from here.

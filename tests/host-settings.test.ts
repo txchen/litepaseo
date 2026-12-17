@@ -7,6 +7,11 @@ import { Store } from "../src/server/store.ts";
 import { Hosts } from "../src/server/hosts.ts";
 import { createApp } from "../src/server/app.ts";
 import { replacementReady, runLifecycle, type LifecycleJob } from "../src/server/host-lifecycle.ts";
+import { Hono } from "hono";
+import { registerHostSettings, projectProviderEntry } from "../src/server/host-settings.ts";
+import { hostRouteFixture } from "./host-route-fixture.ts";
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
+import { withHostPassword } from "../src/server/directory-routes.ts";
 
 test("host settings authenticate, isolate hosts, preserve secrets, reject stale/unsupported patches", async () => {
   const dir = mkdtempSync(join(tmpdir(), "lp-host-settings-")),
@@ -280,4 +285,113 @@ test("profile shortcut validates, serializes, preserves profiles and sanitizes f
     assert.equal(failed.status, 502);
     assert.ok(!(await failed.text()).includes("secret"));
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("projectProviderEntry retains safe http(s) docsUrl and drops unsafe schemes", () => {
+  const safe = projectProviderEntry({
+    provider: "claude",
+    status: "available",
+    docsUrl: "https://paseo.sh/docs/supported-providers/claude",
+    models: [],
+    modes: [],
+  });
+  assert.equal(safe.docsUrl, "https://paseo.sh/docs/supported-providers/claude");
+
+  const unsafe = projectProviderEntry({
+    provider: "custom",
+    status: "available",
+    docsUrl: "javascript:alert(1)",
+    models: [],
+    modes: [],
+  });
+  assert.equal(unsafe.docsUrl, undefined);
+});
+
+test("host-settings routes: public projection, retention, feature gates and fast Tailscale status/confirmation", async () => {
+  const hosts = new Hosts();
+  const features: Record<string, boolean> = { daemonToolsConfig: true, tailscale: true, providerShownModels: true, metadataGenerationInstructions: true };
+  let config: any = { tools: { enabled: true }, providers: { claude: { env: { SECRET: "hidden" }, shownModels: ["old"] } }, metadataGeneration: { providers: [], instructions: "Old" } };
+  const calls: unknown[] = [];
+  let fail = false;
+  hosts.clients.set("a", { driver: {
+    getLastServerInfoMessage: () => ({ features }),
+    getDaemonConfig: async () => ({ config }),
+    patchDaemonConfig: async (patch: any) => { config = { ...config, ...patch }; },
+    getDaemonStatus: async (options: unknown) => { calls.push(options); return { tailscale: { state: "on", ip: "100.0.0.1", address: null } }; },
+    setTailscaleEnabled: async (enabled: boolean, confirmed?: boolean) => {
+      calls.push({ enabled, confirmed });
+      if (fail) throw new Error("Locked by launch");
+      return { confirmationRequired: !enabled && !confirmed, tailscale: { state: enabled ? "on" : confirmed ? "off" : "on", ip: null, address: null }, extraListeners: [] };
+    },
+  } } as never);
+  const app = new Hono();
+  const stop = registerHostSettings(app, hosts);
+  const request = (path: string, body?: unknown, method = "POST") => app.request("/api/hosts/a/" + path, body === undefined ? {} : { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    const initial = await (await request("settings")).json();
+    assert.ok(!JSON.stringify(initial).includes("hidden"));
+    assert.deepEqual(initial.config.providers.claude.shownModels, ["old"]);
+    const patch = { tools: { enabled: false, groups: { browser: true } }, metadataGeneration: { instructions: "" }, providers: { claude: { shownModels: [] } } };
+    assert.equal((await request("settings", { revision: initial.revision, patch }, "PATCH")).status, 200);
+    features.daemonToolsConfig = false;
+    const current = await (await request("settings")).json();
+    assert.equal((await request("settings", { revision: current.revision, patch: { tools: { enabled: true } } }, "PATCH")).status, 409);
+    await request("status?includeProviders=0");
+    assert.deepEqual(calls.at(-1), { includeProviders: false });
+    assert.equal((await (await request("tailscale", { enabled: false })).json()).confirmationRequired, true);
+    assert.equal((await (await request("tailscale", { enabled: false, confirmed: true })).json()).tailscale.state, "off");
+    fail = true;
+    assert.equal((await request("tailscale", { enabled: true })).status, 409);
+    features.tailscale = false;
+    assert.equal((await request("tailscale", { enabled: true })).status, 409);
+    const provider = projectProviderEntry({ provider: "claude", shownModels: ["old"], models: [{ id: "old", label: "Old", legacy: true }, { id: "new", label: "New" }] });
+    assert.deepEqual(provider.shownModels, ["old"]);
+    assert.equal(provider.models[0]!.legacy, true);
+    assert.equal(provider.models[1]!.legacy, undefined);
+  } finally { stop(); }
+});
+
+test("host-settings empty clears tolerate daemon omission but reject stale values", async () => {
+  for (const omit of [true, false]) {
+    const hosts = new Hosts();
+    let config: any = { metadataGeneration: { instructions: "old" }, providers: { claude: { shownModels: ["old"] } } };
+    hosts.clients.set("a", { driver: {
+      getLastServerInfoMessage: () => ({ features: { metadataGenerationInstructions: true, providerShownModels: true } }),
+      getDaemonConfig: async () => ({ config }),
+      patchDaemonConfig: async () => { if (omit) config = {}; },
+    } } as never);
+    const app = new Hono();
+    const stop = registerHostSettings(app, hosts);
+    for (const patch of [{ metadataGeneration: { instructions: "" } }, { providers: { claude: { shownModels: [] } } }]) {
+      const initial = await (await app.request("/api/hosts/a/settings")).json();
+      const response = await app.request("/api/hosts/a/settings", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: initial.revision, patch }) });
+      assert.equal(response.status, omit ? 200 : 409);
+    }
+    stop();
+  }
+});
+
+test("password changes preserve endpoints and never turn IPC into a network connection", () => {
+  for (const address of ["6767", "wss://example.org/ws?password=old&extra=1", "ssh://user@host:2222?daemonPort=6789"]) {
+    const updated = withHostPassword(address, "a&b#c+?")!;
+    const { description: _, ...target } = parseHostTarget(updated);
+    const { description: __, ...original } = parseHostTarget(address);
+    assert.deepEqual(target, { ...original, password: "a&b#c+?" });
+    assert.equal(parseHostTarget(withHostPassword(updated, null)!).password, undefined);
+  }
+  assert.equal(withHostPassword("unix:///tmp/daemon.sock", "secret"), null);
+});
+
+test("connected clients project only public session fields and gate unsupported hosts", async (t) => {
+  const features = { connectedClients: true };
+  const f = hostRouteFixture(t, {
+    getLastServerInfoMessage: () => ({ features }),
+    listConnectedClients: async () => ({ sessions: [{ sessionId: "s", principalId: "private", isCurrentSession: true, name: "Browser", platform: "web", clientType: "browser", appVersion: "1", transport: "relay", permissions: ["daemon.read"], connectedAt: "2026-01-01", socketCount: 1, viaSessionId: "private" }] }),
+  });
+  const { sessions } = await (await f.request("/clients")).json();
+  assert.equal(sessions[0].isCurrentSession, true); assert.equal(sessions[0].transport, "relay");
+  assert.deepEqual(sessions[0].permissions, ["daemon.read"]);
+  assert.equal(Object.keys(sessions[0]).length, 10); assert.equal(sessions[0].principalId, undefined); assert.equal(sessions[0].viaSessionId, undefined);
+  features.connectedClients = false; assert.equal((await f.request("/clients")).status, 409);
+  features.connectedClients = true; f.driver.listConnectedClients = undefined; assert.equal((await f.request("/clients")).status, 409);
 });

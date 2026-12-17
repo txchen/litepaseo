@@ -36,7 +36,6 @@ const emit = defineEmits<{
   archiveMany: [threads: WorkspaceSummary[]];
 }>();
 
-// ---- Multi-select mode for batch archiving ------------------------------------------------------
 const selecting = ref(false);
 const selectedThreads = ref<Map<string, WorkspaceSummary>>(new Map());
 const selectedKeys = computed(() => selectedThreads.value);

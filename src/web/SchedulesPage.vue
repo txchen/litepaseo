@@ -55,7 +55,6 @@ async function act(hostId: string, s: Schedule, what: "run" | "pause" | "resume"
   }
 }
 
-// ---- run history ------------------------------------------------------------------------------
 const openLogs = ref<string | null>(null);
 const runs = ref<Run[]>([]);
 async function toggleLogs(hostId: string, s: Schedule) {
@@ -71,7 +70,6 @@ async function toggleLogs(hostId: string, s: Schedule) {
   }
 }
 
-// ---- cadence ----------------------------------------------------------------------------------
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 /** Common cron shapes in words; anything else is shown as the expression itself. */
 function describe(expression: string) {
@@ -89,7 +87,6 @@ function describe(expression: string) {
 }
 const when = (iso: string | null) => (iso ? formatMessageTimestamp(new Date(iso)) : "—");
 
-// ---- create -----------------------------------------------------------------------------------
 const creating = ref(false);
 const form = ref({ hostId: "", cwd: "", provider: "", model: "", name: "", prompt: "", preset: "daily", time: "09:00", day: "1", cron: "0 9 * * *", archive: true, runNow: false });
 const providers = ref<ProviderOption[] | null>(null);

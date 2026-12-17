@@ -65,7 +65,7 @@ export function tableToMarkdown(table: HTMLTableElement, selectedCells?: Readonl
   return result.join("\n");
 }
 
-export function canCopyElementImage(): boolean {
+function canCopyElementImage(): boolean {
   return globalThis.isSecureContext === true && typeof navigator.clipboard?.write === "function" &&
     typeof ClipboardItem !== "undefined" && (ClipboardItem.supports?.("image/png") ?? true);
 }
@@ -141,7 +141,7 @@ async function renderTablePng(table: HTMLTableElement, selectedRows?: ReadonlySe
   return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("PNG encoding failed")), "image/png"));
 }
 
-export async function copyTableAsPng(table: HTMLTableElement, options: { selectedRows?: ReadonlySet<HTMLTableRowElement> } = {}): Promise<void> {
+async function copyTableAsPng(table: HTMLTableElement, options: { selectedRows?: ReadonlySet<HTMLTableRowElement> } = {}): Promise<void> {
   if (!canCopyElementImage()) throw new Error("PNG clipboard is unavailable");
   // Pass the pending Blob to ClipboardItem so write() still runs in the click activation.
   const png = renderTablePng(table, options.selectedRows);

@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
+import { openaiBaseUrlSchema, sameOrigin } from "./openai-endpoint.ts";
 import type { Store } from "./store.ts";
 
 export const DEFAULT_SUGGESTION_BASE_URL = "https://api.openai.com/v1";
@@ -45,41 +46,11 @@ export class NextSuggestionError extends Error {
   }
 }
 
-const baseUrlSchema = z
-  .string()
-  .trim()
-  .max(500)
-  .transform((v) => (v || DEFAULT_SUGGESTION_BASE_URL).replace(/\/+$/, ""))
-  .refine((v) => {
-    try {
-      return ["http:", "https:"].includes(new URL(v).protocol);
-    } catch {
-      return false;
-    }
-  }, "Base URL must be an http(s) address")
-  .refine((v) => {
-    try {
-      const url = new URL(v);
-      return !url.username && !url.password && !url.search && !url.hash && !/[?#]/.test(v);
-    } catch {
-      return true;
-    }
-  }, "Base URL cannot contain credentials, a query or a fragment");
-
-export const NextSuggestionUpdate = z.object({
-  baseUrl: baseUrlSchema.optional().default(DEFAULT_SUGGESTION_BASE_URL),
-  /** Omitted or empty keeps the saved key for the same origin. */
+const NextSuggestionUpdate = z.object({
+  baseUrl: openaiBaseUrlSchema(DEFAULT_SUGGESTION_BASE_URL).optional().default(DEFAULT_SUGGESTION_BASE_URL),
   apiKey: z.string().trim().max(1000).optional(),
   model: z.string().trim().max(200).optional().transform((v) => v || DEFAULT_SUGGESTION_MODEL),
 });
-
-function sameOrigin(a: string, b: string): boolean {
-  try {
-    return new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
-  }
-}
 
 export function nextSuggestionConfig(store: Store): NextSuggestionConfig | null {
   const raw = store.setting(SETTING);

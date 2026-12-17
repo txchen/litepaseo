@@ -8,7 +8,6 @@ export const GROUP_PITCH = 36;
 // Touch screens get taller rows (finger targets); pointer devices get Paseo's compact rows.
 export const AGENT_PITCH = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches ? 44 : 36;
 
-/** What the directory views need from an item: agents and workspaces both fit. */
 export interface DirectoryItem {
   key: string;
   hostId: string;
@@ -18,7 +17,6 @@ export interface DirectoryItem {
   attention: boolean;
   state?: AgentState;
   status?: string;
-  /** Workspaces only: pinned items lead their project. */
   pinnedAt?: number;
 }
 
@@ -27,7 +25,6 @@ const byKey = (a: DirectoryItem, b: DirectoryItem) => (a.key < b.key ? -1 : a.ke
 export function compareAgents(a: DirectoryItem, b: DirectoryItem) {
   return b.activityAt - a.activityAt || byKey(a, b);
 }
-/** Pinned first (in the order they were pinned), then most recently used. */
 export function comparePinnedFirst(a: DirectoryItem, b: DirectoryItem) {
   const pa = a.pinnedAt ?? 0,
     pb = b.pinnedAt ?? 0;
@@ -45,23 +42,18 @@ export interface ProjectGroup<T extends DirectoryItem = DirectoryItem> {
   items: OrderedIndex<T>;
   /** Recency order regardless of pinning, for the group's own position. */
   byRecency: OrderedIndex<T> | null;
-  /** activityAt of the group's most recent member; the group's sort key. */
   recent: number;
   pinnedAt?: number;
   pinRanks?: Map<number, number>;
-  /** Members per state, so a collapsed project can show what it hides. */
   attention: number;
   failed: number;
   running: number;
   waiting: number;
   unread: number;
-  /** Members per host: the project row names the machine(s) it lives on. O(1) per change. */
   hosts: Map<string, number>;
-  /** Daemon projects in this group that currently have zero active workspaces. */
   emptyProjects?: Map<string, EmptyProjectSummary>;
 }
 
-/** The most urgent state a project holds (Paseo's order for collapsed projects). */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function groupState(group: ProjectGroup<any>): AgentState {
   if (group.attention) return "needs_input";
@@ -112,7 +104,6 @@ class View<T extends DirectoryItem> {
   readonly groups = new Map<string, ProjectGroup<T>>();
   readonly index = new WeightedIndex<ProjectGroup<T>>(compareGroups);
   readonly lanes: Map<Lane, OrderedIndex<T>>;
-  /** Items in this view that need the user. */
   waiting = 0;
   private readonly compare: (a: T, b: T) => number;
   private readonly isCollapsed: (key: string) => boolean;
@@ -363,7 +354,6 @@ export class DirectoryStore<T extends DirectoryItem = DirectoryItem> {
 
   private readonly collapsedFn = (key: string) => this.collapsed.has(key);
 
-  /** The host-scoped view the search runs over. */
   private get base() {
     return this.host === null ? this.all : this.hostView(this.host);
   }
@@ -392,7 +382,6 @@ export class DirectoryStore<T extends DirectoryItem = DirectoryItem> {
     return this.byKey.values();
   }
 
-  /** Items waiting for the user across all hosts (app badge). */
   get waiting() {
     return this.all.waiting;
   }
@@ -427,7 +416,6 @@ export class DirectoryStore<T extends DirectoryItem = DirectoryItem> {
     return bucket ? (this.buckets.get(bucket)?.size ?? 0) : 0;
   }
 
-  /** Flat order. */
   range(start: number, count: number) {
     return this.view.flat.range(start, count);
   }
@@ -470,7 +458,6 @@ export class DirectoryStore<T extends DirectoryItem = DirectoryItem> {
     return rows;
   }
 
-  /** Height of the grouped list in pixels. */
   get groupedHeight() {
     return this.view.index.total;
   }
@@ -568,7 +555,6 @@ export class DirectoryStore<T extends DirectoryItem = DirectoryItem> {
     this.version.value++;
   }
 
-  /** The agent directory's wire messages (kept for the agent store and its tests). */
   apply(message: { type: string; generation?: string; seq?: number; agents?: T[]; changes?: Change<T>[] }) {
     if (message.type === "snapshot")
       this.applyCollection({ type: "snapshot", generation: message.generation!, seq: message.seq!, items: message.agents! });

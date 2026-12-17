@@ -3,15 +3,12 @@ import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { createServer } from "node:net";
+import { findFreePort, isolatedCliEnv } from "./test-env.ts";
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const directory = mkdtempSync(join(tmpdir(), "lp-pack-"));
 const binary = join(directory, "prefix/bin/litepaseo");
-const portServer = createServer();
-await new Promise(resolve => portServer.listen(0, "127.0.0.1", resolve));
-const port = portServer.address().port;
-await new Promise(resolve => portServer.close(resolve));
-const env = { ...process.env, LITEPASEO_HOME: join(directory, "data"), LITEPASEO_PORT: String(port), LITEPASEO_BIND: "127.0.0.1" };
+const port = await findFreePort();
+const env = isolatedCliEnv(join(directory, "data"), { port });
 const run = (...args) => execFileSync(binary, args, { encoding: "utf8", env, timeout: 15000 });
 let started = false;
 try {
@@ -35,7 +32,13 @@ try {
   assert.match(run("--help"), /Usage: litepaseo <command>/);
   assert.match(run("help", "logs"), /--follow/);
   assert.equal(run("--version").trim(), version);
+  const packedPaths = new Set(archive.files.map((file) => file.path));
   assert.ok(archive.files.every(file => /^(dist\/|docs\/|README\.md$|CHANGELOG\.md$|package\.json$|LICENSE)/.test(file.path)), "Only release files belong in the tarball");
+  for (const required of ["docs/guide.md", "docs/troubleshooting.md", "docs/cloudflare-access.md", "docs/provider-message-delivery.md"]) {
+    assert.ok(packedPaths.has(required), `Missing required doc: ${required}`);
+  }
+  assert.equal(packedPaths.has("docs/markstream-integration-validation.md"), false);
+  assert.equal(packedPaths.has("docs/realtime-dictation-research.md"), false);
   run("start");
   started = true;
   const response = await fetch(`http://127.0.0.1:${port}/api/health`, { headers: { authorization: `Bearer ${run("token").trim()}` } });

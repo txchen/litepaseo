@@ -1,6 +1,3 @@
-/* ---------------------------------------------------------------------------------------------
-   Dock: approvals, the send queue and the composer
-   --------------------------------------------------------------------------------------------- */
 .dock {
   padding: 0 max(24px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) 24px;
   background: linear-gradient(to bottom, transparent, var(--surface-0) 18px);
@@ -80,7 +77,6 @@
 .uncertain span {
   color: var(--fg);
 }
-/* Messages waiting for the running turn, stuck to the top of the composer. */
 .send-queue {
   display: grid;
   gap: 4px;
@@ -271,7 +267,6 @@
   }
 }
 
-/* Composer: delivery mode selector and notices */
 .chip-behavior {
   position: relative;
   min-width: 0;
@@ -381,7 +376,6 @@
   .composer textarea {
     font-size: 16px; /* prevents iOS zoom on focus */
   }
-  /* Phone: the agent switches get their own scrollable row above the actions. */
   .composer-bar {
     gap: 4px 2px;
   }
@@ -404,7 +398,6 @@
   }
 }
 
-/* Background work & heartbeats bar */
 .bg-work {
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -499,7 +492,6 @@
   font-size: 11.5px;
 }
 
-/* Composer / and @ autocomplete popover */
 .composer {
   position: relative;
 }

@@ -25,10 +25,6 @@ const PredictRequest = z.object({
     .max(20),
 });
 
-/**
- * Centralized next-message suggestions through an OpenAI-compatible chat endpoint configured once
- * in LitePaseo, shared across every host without any daemon plugin.
- */
 export function registerSuggestionRoutes(app: App, { store, fetch, hosts }: RouteContext) {
   const cache = new NextSuggestionCache();
 

@@ -11,7 +11,7 @@ import type { Hosts } from "./hosts.ts";
 import type { HostProviderInfo, ProviderInstallationInfo, ProviderUpdateCheckResult, ProviderUpdateResult } from "../shared/wire.ts";
 
 // A deliberately bounded projection: never return daemon credentials or environment overrides.
-export const SETTINGS_KEYS = [
+const SETTINGS_KEYS = [
   "tools",
   "mcp",
   "browserTools",

@@ -24,7 +24,6 @@ const emit = defineEmits<{
 }>();
 const message = (e: unknown) => (e as Error).message || "Request failed";
 
-// ---- Skills -------------------------------------------------------------------------------------
 const skills = ref<any>(null);
 const skillsSaved = ref("");
 const skillsBusy = ref(false);
@@ -70,7 +69,6 @@ async function saveSkills() {
   }
 }
 
-// ---- Plugins ------------------------------------------------------------------------------------
 const plugins = ref<any[]>([]);
 const pluginSource = ref("");
 const pluginBusy = ref<string | null>(null);
@@ -106,7 +104,6 @@ async function managePlugin(id: string, action: string) {
   }
 }
 
-// ---- Plugin Gallery -----------------------------------------------------------------------------
 const galleryOpen = ref(false);
 const gallery = ref<PluginRegistryIndex | null>(null);
 const galleryLoading = ref(false);

@@ -8,7 +8,7 @@ import BackgroundWorkBar from "./BackgroundWorkBar.vue";
 import ComposerAutocomplete, { type AutocompleteTrigger } from "./ComposerAutocomplete.vue";
 import DictationButton from "./DictationButton.vue";
 import { prefs } from "./preferences.ts";
-import { insertDictatedText, shouldSubmitOnEnter } from "./composer-input.ts";
+import { extractClipboardFiles, insertDictatedText, insertTextAtSelection, shouldSubmitOnEnter } from "./composer-input.ts";
 import Icon from "./Icon.vue";
 import PermissionForm from "./PermissionForm.vue";
 import { agentPath as path, type Api } from "./use-api.ts";
@@ -46,7 +46,6 @@ const attachmentPanel = ref<InstanceType<typeof AttachmentPanel> | null>(null);
 const agentControls = ref<InstanceType<typeof AgentControls> | null>(null);
 const autocomplete = ref<InstanceType<typeof ComposerAutocomplete> | null>(null);
 
-// ---- Background work stop --------------------------------------------------------------------
 const stoppingBg = ref<string | null>(null);
 async function stopBackgroundWork(item: AgentBackgroundWorkItem) {
   stoppingBg.value = item.id;
@@ -59,7 +58,6 @@ async function stopBackgroundWork(item: AgentBackgroundWorkItem) {
   }
 }
 
-// ---- Composer / slash commands and @ file mentions autocomplete ------------------------------
 const acTrigger = ref<AutocompleteTrigger | null>(null);
 const acCommands = ref<SlashCommandOption[]>([]);
 const LOCAL_UI_COMMAND: SlashCommandOption = {
@@ -195,7 +193,6 @@ function onDragLeave(event: DragEvent) {
   const form = event.currentTarget as HTMLElement;
   if (!form.contains(event.relatedTarget as Node | null)) dragging.value = false;
 }
-// ---- Long paste collapse & prompt history recall (#7) ----------------------------------------
 const promptHistory: string[] = [];
 let historyIndex = -1;
 let historyDraft = "";
@@ -232,16 +229,10 @@ async function submitComposer() {
   }
 }
 
-/** Pasted screenshots/files become attachments; rich hyperlinks convert to Markdown; long pastes collapse. */
 function pasteFiles(event: ClipboardEvent) {
   const data = event.clipboardData;
   if (!data) return;
-  let files = Array.from(data.files);
-  if (!files.length)
-    files = Array.from(data.items)
-      .filter((item) => item.kind === "file")
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => !!file);
+  const files = extractClipboardFiles(data);
   if (files.length) {
     event.preventDefault();
     void attachmentPanel.value?.addFiles(files);
@@ -259,16 +250,7 @@ function pasteFiles(event: ClipboardEvent) {
   }
   if (mdFromHtml) {
     event.preventDefault();
-    const el = element.value;
-    const start = el?.selectionStart ?? prompt.value.length;
-    const end = el?.selectionEnd ?? start;
-    prompt.value = prompt.value.slice(0, start) + mdFromHtml + prompt.value.slice(end);
-    void nextTick(() => {
-      if (!el) return;
-      const at = start + mdFromHtml.length;
-      el.setSelectionRange(at, at);
-      autosize();
-    });
+    insertTextAtSelection(element.value, prompt.value, mdFromHtml, (v) => (prompt.value = v), autosize);
   }
 }
 

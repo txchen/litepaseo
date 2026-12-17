@@ -4,16 +4,12 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { createServer } from "node:net";
+import { findFreePort, isolatedCliEnv } from "./test-env.ts";
 test("packaged CLI background readiness, duplicate start, HTTP authentication and shutdown", async () => {
   const directory = mkdtempSync(join(tmpdir(), "lp-life-"));
-  const portServer = createServer();
-  await new Promise<void>((r) => portServer.listen(0, "127.0.0.1", r));
-  const port = (portServer.address() as { port: number }).port;
-  await new Promise<void>((r) => portServer.close(() => r()));
+  const port = await findFreePort();
   // The port comes from saved configuration, not the environment.
-  const env: NodeJS.ProcessEnv = { ...process.env, LITEPASEO_DATA_DIR: directory };
-  delete env.LITEPASEO_PORT;
+  const env = isolatedCliEnv(directory);
   const run = (command: string, ...args: string[]) =>
     execFileSync(process.execPath, [resolve("dist/server/cli.mjs"), command, ...args], {
       env,
@@ -81,7 +77,10 @@ test("packaged CLI background readiness, duplicate start, HTTP authentication an
     assert.equal((await fetch(recovered.url)).status, 200);
     // Killing the supervisor releases the kernel lock. Its worker exits on IPC disconnect.
     process.kill(recovered.pid, "SIGKILL");
-    await new Promise(r => setTimeout(r, 300));
+    for (let i = 0; i < 40; i++) {
+      if (JSON.parse(status()).running === false) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
     const restarted = JSON.parse(run("start", "--json"));
     assert.equal(restarted.ready, true);
     assert.notEqual(restarted.pid, first.pid);

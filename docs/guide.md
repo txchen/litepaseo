@@ -7,6 +7,7 @@ Detailed setup, feature configuration, security, and CLI reference for LitePaseo
 - [Interactive UI (`app` & `/ui`)](#interactive-ui-app--ui)
 - [HTTPS & remote access](#https--remote-access)
 - [Phone app, notifications & security](#phone-app-notifications--security)
+- [Paseo 0.21 features](#paseo-021-features)
 - [Navigation and search](#navigation-and-search)
 - [Host settings](#host-settings)
 - [Voice input](#voice-input)
@@ -67,7 +68,7 @@ Features requiring daemon support appear only on compatible hosts. Older daemons
 ## Navigation and search
 
 - Press **Cmd/Ctrl + K**. **Workspaces** and **Sessions** ignore sidebar filters. Sessions puts recent visits first. Type at least two characters to include archived workspaces or, on compatible hosts, archived agents. Check the host and the action label: **reopen** resumes an agent; **restore workspace** brings the workspace back.
-- **Messages** searches active sessions on connected hosts only after you submit. Each batch checks up to 12 sessions, three at a time, and lists the first hit per session. Select a hit to jump to the message. For all occurrences, use **Search conversation** and the previous/next controls. No conversation content is indexed or saved for search.
+- **Messages** searches connected hosts only after you submit, with separate **Active** and **Archived** scopes. Active search scans all active sessions on connected hosts (three at a time) and jumps directly to the matched message. Archived search is available on hosts supporting archived-agent filtering, paginates through archived history newest-first, and reopens or restores the chosen session. Use **Stop** / **Resume** to pause long scans; for all matches inside one thread, use **Search conversation**. No conversation content is indexed or saved for search.
 - In **Actions**, open a submenu to choose a model, thinking level, profile, theme, host filter or file, or use **Jump to prompt** to filter recent prompts. Escape or Backspace in an empty search returns to the previous level.
 - Hold **Alt** and press **backquote** (the key below Escape on US keyboards) to cycle through up to ten recent sessions in this tab. Shift reverses the direction. Release Alt to switch, or press Escape to cancel. On touch screens, long-press the conversation title for the sessions list.
 - **View options → Status** separates running turns, waiting agents, failures and unread results. **Hide done** works with all three views. Hover over a workspace for a short reply preview, or long-press the row on a phone. A preview never marks the session read.
@@ -175,10 +176,9 @@ node dist/server/cli.mjs token
 
 For frontend development, run `node dist/server/cli.mjs serve` and `npm run dev` in separate terminals. The development proxy targets port 8787.
 
-To test a local npm installation:
+To test a local npm installation (`npm pack` runs the build automatically via `prepack`):
 
 ```sh
-npm run build
 npm pack
 npm install --global ./litepaseo-<version>.tgz
 litepaseo start

@@ -14,10 +14,13 @@ import {
   rewriteFileImages,
   rewriteFileLinks,
   rewriteImageSources,
+  rewriteIssueLinks,
   rewriteMessageImages,
+  stepsOf,
   toolDisplay,
   toolOutput,
   turnFooters,
+  turnModels,
 } from "../src/web/timeline-display.ts";
 import { renderMarkdown } from "../src/web/markdown.ts";
 import { isLocalConnection, isMaterializedImagePath, readMaterializedImage } from "../src/server/media.ts";
@@ -25,6 +28,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TimelineRow } from "../src/shared/wire.ts";
+import { TimelineStore } from "../src/web/timeline-store.ts";
 
 test("tool calls read as Paseo's verb + subject, relative to the workspace", () => {
   const cwd = "/repo";
@@ -337,4 +341,99 @@ test("inline file references respect Markdown labels, workspace roots and runtim
   assert.match(rewriteFileLinks("`app.js:5`", ctx), /file=app.js&line=5/);
   for (const [name, suffix, line] of [["blocks.ts", "42:3", "42"], ["README.md", "10", "10"], ["example.html", "2", "2"]] as const)
     assert.ok(rewriteFileLinks(`[go](${name}:${suffix})`, ctx).includes(`file=docs%2F${name}&line=${line}`));
+});
+
+test("Antigravity steps, MCP and task actions", () => {
+  const item = { name: "update_steps", detail: { input: JSON.stringify({ steps: [{ title: "One", status: "done" }, { title: "Two", status: "running" }] }) } };
+  assert.equal(toolDisplay(item).summary, "1/2");
+  assert.equal(stepsOf(item)[1].status, "in_progress");
+  assert.equal(toolDisplay({ name: "call_mcp_tool", detail: { type: "shell", command: "MCP Tool find" } }).summary, "MCP / find");
+  assert.equal(toolDisplay({ name: "call_mcp_tool", detail: { type: "unknown", input: { server_name: "docs", tool_name: "find" } } }).summary, "docs / find");
+  assert.equal(toolDisplay({ name: "call_mcp_tool", detail: { input: { tool: "find", server: {} } } }).summary, "MCP / find");
+  for (const [Action, verb] of Object.entries({ kill: "Stop task", status: "Task status", list: "List tasks" })) {
+    const task = toolDisplay({ name: "manage_task", detail: { input: { Action, TaskId: "path/id" } } });
+    assert.equal(task.name, verb);
+    assert.equal(task.summary, "id");
+  }
+  const task = toolDisplay({ name: "manage_task", detail: { input: { TaskId: "tasks/42/" } } });
+  assert.deepEqual([task.name, task.summary], ["Task", "42"]);
+});
+
+test("turn snapshots prefer daemon fields, evict oldest turns and never inherit thinking from an unrelated model", () => {
+  const model = turnModels(2);
+  const old = { model: "m1", thinking: "low" }, next = { model: "m2", thinking: "high" };
+  model("one", old, "First");
+  assert.equal(model("one", next, "Next"), "First · low");
+  assert.equal(model("one", next, "Next", [{ label: "Model", value: "Actual" }, { label: "Reasoning effort", value: "medium" }]), "Actual · medium");
+  model("two", next, "");
+  model("three", next, "");
+  assert.equal(model("one", next, ""), "m2 · high");
+
+  const remember = turnModels();
+  const agent = { model: "provider/alpha", thinking: "high" };
+  const daemon = (value: string) => [{ label: "Model", value }];
+  assert.equal(remember("t", agent, ""), "alpha · high");
+  assert.equal(remember("t", agent, "Alpha", daemon("Alpha")), "Alpha · high");
+  assert.equal(remember("t", agent, "Alpha", daemon("provider/alpha")), "provider/alpha · high");
+  assert.equal(remember("t", agent, "Alpha", daemon("Beta")), "Beta");
+});
+
+test("TimelineStore updates rows when turnMetrics arrive and turnFooters propagates them to the turn footer", () => {
+  const store = new TimelineStore();
+  const baseRow = {
+    seqStart: 10,
+    seqEnd: 12,
+    timestamp: "2026-11-23T12:00:10Z",
+    provider: "pi",
+    turnId: "t1",
+    item: { type: "assistant_message", text: "Done." },
+  };
+  store.apply([{ type: "reset", epoch: "e1", rows: [baseRow], hasOlder: false, startCursor: null, seq: 12 }]);
+  assert.equal(store.rows[0]!.row.value.turnMetrics, undefined);
+
+  const metrics = [
+    { label: "Speed", value: "~12 tok/s" },
+    { label: "Tokens", value: "42K ↑ · 1.9K ↓" },
+  ];
+  store.apply([{ type: "reset", epoch: "e1", rows: [{ ...baseRow, turnMetrics: metrics }], hasOlder: false, startCursor: null, seq: 12 }]);
+  assert.deepEqual(store.rows[0]!.row.value.turnMetrics, metrics);
+
+  // Even when a later row in the same turn carries the footer, turnFooters keeps turnMetrics from the assistant row.
+  const footers = turnFooters(
+    [
+      { seqStart: 9, seqEnd: 9, timestamp: "2026-11-23T12:00:00Z", provider: "pi", turnId: "t1", item: { type: "user_message", text: "Hi" } },
+      { ...baseRow, turnMetrics: metrics },
+      { seqStart: 13, seqEnd: 13, timestamp: "2026-11-23T12:00:11Z", provider: "pi", turnId: "t1", item: { type: "tool_call", name: "done", status: "completed" } },
+    ],
+    true,
+  );
+  assert.deepEqual(footers.get(13)?.metrics, metrics);
+});
+
+test("rewriteIssueLinks turns cross-repo and local issue/PR references into links while skipping code and URLs", () => {
+  assert.equal(
+    rewriteIssueLinks("Fixes getpaseo/paseo#10798 and #42."),
+    "Fixes [getpaseo/paseo#10798](https://github.com/getpaseo/paseo/issues/10798) and #42.",
+  );
+  assert.equal(
+    rewriteIssueLinks("See #42 and owner/other#9", "https://github.com/txchen/litepaseo"),
+    "See [#42](https://github.com/txchen/litepaseo/issues/42) and [owner/other#9](https://github.com/owner/other/issues/9)",
+  );
+  assert.equal(
+    rewriteIssueLinks("GitLab #7", "https://gitlab.example.com/group/app"),
+    "GitLab [#7](https://gitlab.example.com/group/app/-/issues/7)",
+  );
+  // A GitHub repo whose slug contains "gitlab" must still use GitHub's /issues/ path.
+  assert.equal(
+    rewriteIssueLinks("See gitlabhq/gitlabhq#42"),
+    "See [gitlabhq/gitlabhq#42](https://github.com/gitlabhq/gitlabhq/issues/42)",
+  );
+  // Code blocks, inline code, existing Markdown links, and URL fragments must remain untouched.
+  const untouched = [
+    "Inline `owner/repo#123` and `#45` stay literal.",
+    "Link [already getpaseo/paseo#10](https://example.com/#10) stays literal.",
+    "URL https://github.com/a/b#12 stays literal.",
+    "```ts\n// owner/repo#99 and #88\n```",
+  ].join("\n\n");
+  assert.equal(rewriteIssueLinks(untouched, "https://github.com/txchen/litepaseo"), untouched);
 });

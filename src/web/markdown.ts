@@ -1,8 +1,6 @@
 /**
- * Small, safe Markdown renderer for agent messages. Every character of input is escaped before
- * any markup is produced, and only http(s)/mailto links are emitted, so the output is safe for
- * v-html. Supports fenced code, headings, lists, task items, quotes, rules, tables and inline
- * code/bold/italic/strike/links. One linear pass over the text.
+ * Escapes all input before emitting HTML, allowing only http(s), mailto, and app-internal
+ * session/copy links so the output is safe for v-html.
  */
 const ESCAPES: Record<string, string> = {
   "&": "&amp;",

@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { createServer } from "node:net";
 import { createHmac } from "node:crypto";
+import { findFreePort, isolatedCliEnv } from "./test-env.ts";
 
 // RFC 6238 TOTP, independent of the server implementation.
 const base32 = (text) => {
@@ -22,11 +22,8 @@ const totp = (secret, step) => {
   return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1e6).padStart(6, "0");
 };
 const directory = mkdtempSync(join(tmpdir(), "lp-ui-"));
-const portServer = createServer();
-await new Promise((r) => portServer.listen(0, "127.0.0.1", r));
-const port = portServer.address().port;
-await new Promise((r) => portServer.close(r));
-const env = { ...process.env, LITEPASEO_DATA_DIR: directory, LITEPASEO_PORT: String(port) };
+const port = await findFreePort();
+const env = isolatedCliEnv(directory, { port });
 const run = (c) =>
   execFileSync(process.execPath, [resolve("dist/server/cli.mjs"), c], {
     env,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, onUnmounted, ref, shallowRef, watch } from "vue";
 import Icon from "./Icon.vue";
 
 interface ReviewComment {
@@ -25,18 +25,19 @@ const baseRef = ref("");
 const editingBase = ref(false);
 const baseDraft = ref("");
 
-const files = ref<any[]>([]);
+const files = shallowRef<any[]>([]);
+const fileDiffs = shallowRef<Record<string, any>>({});
 const error = ref("");
 const notice = ref("");
 const busy = ref(false);
 const truncated = ref(false);
 let generation = 0;
 const expanded = ref(new Set<string>());
+const MAX_FILE_DIFF_CACHE = 30;
 
-// Commits & commit file diff
-const commits = ref<any[]>([]);
+const commits = shallowRef<any[]>([]);
 const commitsLoading = ref(false);
-const commitDiffs = ref<Record<string, any>>({});
+const commitDiffs = shallowRef<Record<string, any>>({});
 const expandedCommitFiles = ref(new Set<string>());
 const MAX_COMMIT_DIFF_CACHE = 30;
 
@@ -49,7 +50,6 @@ const prOpen = ref(false);
 const prTitle = ref("");
 const prBody = ref("");
 
-// Inline review comments (#3)
 const comments = ref<ReviewComment[]>([]);
 const activeCommentKey = ref<string | null>(null);
 const commentDraft = ref("");
@@ -63,17 +63,33 @@ onUnmounted(() => {
 
 const hostBase = () => `/hosts/${encodeURIComponent(props.hostId)}`;
 
+function pruneDiffCache(cache: Record<string, any>, active: ReadonlySet<string>, limit: number) {
+  const keys = Object.keys(cache);
+  if (keys.length <= limit) return cache;
+  const next = { ...cache };
+  let remaining = keys.length;
+  for (const k of keys) {
+    if (remaining <= limit) break;
+    if (!active.has(k)) {
+      delete next[k];
+      remaining--;
+    }
+  }
+  return next;
+}
+
 async function load() {
   const current = ++generation;
   busy.value = true;
   error.value = "";
   files.value = [];
+  fileDiffs.value = {};
   truncated.value = false;
   expanded.value = new Set();
   try {
-    const qs = new URLSearchParams({ cwd: props.cwd, mode: compareMode.value });
+    const qs = new URLSearchParams({ cwd: props.cwd, mode: compareMode.value, summary: "1" });
     if (compareMode.value === "base" && baseRef.value.trim()) qs.set("baseRef", baseRef.value.trim());
-    const result = await props.api(`${hostBase()}/changes?${qs}`);
+    const result = await props.api(`${hostBase()}/changes?${qs}`, "GET", undefined, 60_000);
     if (current !== generation) return;
     files.value = result.files ?? [];
     truncated.value = !!result.diffTooLarge;
@@ -83,6 +99,42 @@ async function load() {
   } finally {
     if (current === generation) busy.value = false;
   }
+}
+
+async function loadFileDiff(file: any) {
+  const current = generation;
+  const filePath = file.path as string;
+  if (Array.isArray(file.hunks) || file.status === "binary" || file.status === "too_large") return;
+  if (fileDiffs.value[filePath]) return;
+  try {
+    const qs = new URLSearchParams({ cwd: props.cwd, mode: compareMode.value, path: filePath });
+    if (compareMode.value === "base" && baseRef.value.trim()) qs.set("baseRef", baseRef.value.trim());
+    const res = await props.api(`${hostBase()}/changes?${qs}`, "GET", undefined, 60_000);
+    if (current !== generation) return;
+    const next = { ...fileDiffs.value, [filePath]: res.file ?? { status: "empty", hunks: [] } };
+    fileDiffs.value = pruneDiffCache(next, expanded.value, MAX_FILE_DIFF_CACHE);
+  } catch (e) {
+    if (current === generation) fileDiffs.value = { ...fileDiffs.value, [filePath]: { error: (e as Error).message } };
+  }
+}
+
+function toggleFile(file: any, open: boolean) {
+  const filePath = file.path as string;
+  const next = new Set(expanded.value);
+  if (open) {
+    next.add(filePath);
+    expanded.value = next;
+    void loadFileDiff(file);
+  } else {
+    next.delete(filePath);
+    expanded.value = next;
+    fileDiffs.value = pruneDiffCache(fileDiffs.value, next, MAX_FILE_DIFF_CACHE);
+  }
+}
+
+function resolvedFileDiff(file: any) {
+  if (Array.isArray(file.hunks)) return file;
+  return fileDiffs.value[file.path] ?? null;
 }
 
 async function loadPrStatus() {
@@ -112,12 +164,7 @@ async function loadCommits() {
 }
 
 function pruneCommitDiffCache() {
-  const keys = Object.keys(commitDiffs.value);
-  if (keys.length <= MAX_COMMIT_DIFF_CACHE) return;
-  for (const k of keys) {
-    if (Object.keys(commitDiffs.value).length <= MAX_COMMIT_DIFF_CACHE) break;
-    if (!expandedCommitFiles.value.has(k)) delete commitDiffs.value[k];
-  }
+  commitDiffs.value = pruneDiffCache(commitDiffs.value, expandedCommitFiles.value, MAX_COMMIT_DIFF_CACHE);
 }
 async function loadCommitFile(sha: string, filePath: string) {
   const ctx = contextGeneration;
@@ -128,10 +175,13 @@ async function loadCommitFile(sha: string, filePath: string) {
       `${hostBase()}/git/commit-diff?cwd=${encodeURIComponent(props.cwd)}&sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(filePath)}`,
     );
     if (ctx !== contextGeneration) return;
-    commitDiffs.value[key] = res.file ?? { status: "empty", hunks: [] };
-    pruneCommitDiffCache();
+    commitDiffs.value = pruneDiffCache(
+      { ...commitDiffs.value, [key]: res.file ?? { status: "empty", hunks: [] } },
+      expandedCommitFiles.value,
+      MAX_COMMIT_DIFF_CACHE,
+    );
   } catch (e) {
-    if (ctx === contextGeneration) commitDiffs.value[key] = { error: (e as Error).message };
+    if (ctx === contextGeneration) commitDiffs.value = { ...commitDiffs.value, [key]: { error: (e as Error).message } };
   }
 }
 function toggleCommitFile(sha: string, filePath: string, open: boolean) {
@@ -222,7 +272,6 @@ async function copy(path: string) {
   }
 }
 
-// ---- Review comments ---------------------------------------------------------------------------
 function openComment(filePath: string, lineLabel: string) {
   const key = `${filePath}::${lineLabel}`;
   if (activeCommentKey.value === key) {
@@ -266,6 +315,7 @@ const prInfo = computed(() => {
 watch(() => [props.hostId, props.cwd], () => {
   contextGeneration++;
   files.value = [];
+  fileDiffs.value = {};
   commits.value = [];
   commitDiffs.value = {};
   expandedCommitFiles.value = new Set();
@@ -379,9 +429,10 @@ watch(view, (v) => {
     </div>
 
     <template v-if="view === 'diff'">
+      <p v-if="busy && !files.length" class="row-sub" role="status"><span class="spinner"></span> Loading changes…</p>
       <p v-if="truncated" class="row-sub">Diff exceeds the host limit; some changes are omitted.</p>
       <p v-if="!busy && !error && !files.length" class="row-sub">No {{ compareMode === "uncommitted" ? "uncommitted " : "" }}changes.</p>
-      <details v-for="file in files" :key="file.path" @toggle="($event.target as HTMLDetailsElement).open ? expanded.add(file.path) : expanded.delete(file.path)">
+      <details v-for="file in files" :key="file.path" @toggle="toggleFile(file, ($event.target as HTMLDetailsElement).open)">
         <summary>
           <span class="file-sum-path">{{ file.oldPath ? file.oldPath + " → " : "" }}{{ file.path }}</span>
           <span class="file-sum-stat"><em class="stat-add">+{{ file.additions }}</em> <em class="stat-del">−{{ file.deletions }}</em></span>
@@ -399,8 +450,10 @@ watch(view, (v) => {
         </form>
         <p v-if="file.status === 'binary'" class="row-sub">Binary file changed.</p>
         <p v-else-if="file.status === 'too_large'" class="row-sub">File diff is too large to display.</p>
-        <template v-if="expanded.has(file.path)">
-          <div v-for="(hunk, i) in file.hunks" :key="i" class="diff-hunk-block">
+        <template v-else-if="expanded.has(file.path)">
+          <p v-if="!resolvedFileDiff(file)" class="row-sub"><span class="spinner"></span> Loading diff…</p>
+          <p v-else-if="resolvedFileDiff(file).error" class="setting-note is-error">{{ resolvedFileDiff(file).error }}</p>
+          <div v-else v-for="(hunk, i) in resolvedFileDiff(file).hunks ?? []" :key="i" class="diff-hunk-block">
             <div class="hunk">@@ −{{ hunk.oldStart }},{{ hunk.oldCount }} +{{ hunk.newStart }},{{ hunk.newCount }} @@</div>
             <template v-for="(line, j) in hunk.lines" :key="j">
               <div class="diff-line" :class="line.type">

@@ -38,11 +38,12 @@ test("rotation keeps bounded private files, retaining the newest bytes even for 
 test("autostart renders escaped platform configs; install/uninstall use argv and preserve data", () => {
   const root = mkdtempSync(join(tmpdir(), "lp-service-"));
   try {
-    const options = { platform: "linux", home: root, directory: join(root, "data % $x"), node: "/node path", cli: "/cli path", env: { PATH: "/bin", LITEPASEO_PORT: "9876", UNRELATED_SECRET: "not included" }, uid: 123 };
+    const options = { platform: "linux", home: root, directory: join(root, "data % $x"), node: "/node path", cli: "/cli path", env: { PATH: "/bin", LITEPASEO_PORT: "9876", LITEPASEO_COMPRESSION: "off", UNRELATED_SECRET: "not included" }, uid: 123 };
     const definition = serviceDefinition(options);
     assert.match(definition.content, /Restart=on-abnormal/);
     assert.doesNotMatch(definition.content, /StartLimitIntervalSec=0/);
     assert.match(definition.content, /%%/);
+    assert.match(definition.content, /LITEPASEO_COMPRESSION=off/);
     assert.doesNotMatch(definition.content, /not included/);
     const calls: [string, string[]][] = [];
     const run = (file: string, args: string[]) => { calls.push([file, args]); return ""; };
@@ -53,6 +54,7 @@ test("autostart renders escaped platform configs; install/uninstall use argv and
     assert.deepEqual(calls[2], ["systemctl", ["--user", "disable", "--now", definition.name]]);
     const mac = serviceDefinition({ ...options, platform: "darwin", directory: "/a&b<c" });
     assert.match(mac.content, /a&amp;b&lt;c/);
+    assert.match(mac.content, /<key>LITEPASEO_COMPRESSION<\/key><string>off<\/string>/);
     assert.match(mac.content, /<key>Crashed<\/key><true\/>/);
     assert.throws(() => serviceDefinition({ ...options, directory: "/bad\npath" }), /control characters/);
   } finally { rmSync(root, { recursive: true, force: true }); }

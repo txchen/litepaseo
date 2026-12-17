@@ -1,20 +1,12 @@
 import { constants, createBrotliCompress, createGzip, type BrotliCompress, type Gzip } from "node:zlib";
 
 const HEARTBEAT_MS = 20_000;
-/**
- * Some proxies hold a stream's latest bytes until more arrive, so every burst of writes is
- * followed by a tiny comment. It did not cure the 20 s waits seen on an iPhone behind a
- * Cloudflare Tunnel (rows arrived with the next heartbeat anyway); slow-open reports now carry
- * the browser's side of each stream to find out why.
- */
+/** Follow each write burst with a tiny comment so proxies buffering the latest bytes flush it. */
 const NUDGE_MS = 50;
-/** Bytes a stream may queue for a client that is not reading before it is dropped. */
 const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
 
-/** How a stream's body is compressed: brotli or gzip when the browser accepts it, else none. */
 export type StreamEncoding = "br" | "gzip" | null;
 
-/** The best encoding the request accepts, when compression is on. */
 export function streamEncoding(acceptEncoding: string | undefined, enabled: boolean): StreamEncoding {
   if (!enabled || !acceptEncoding) return null;
   const accepted = new Set<string>();
@@ -45,7 +37,6 @@ export function eventStream(
   let compressor: BrotliCompress | Gzip | null = null;
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
   let stopped = false;
-  /** Releases everything the stream holds; safe at any point, any number of times. */
   const stop = () => {
     if (stopped) return;
     stopped = true;
@@ -57,7 +48,6 @@ export function eventStream(
     close = undefined;
     release?.();
   };
-  /** Stops and ends the response. */
   function end() {
     stop();
     try {

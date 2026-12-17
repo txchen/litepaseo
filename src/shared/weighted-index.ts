@@ -95,21 +95,6 @@ export class WeightedIndex<T> {
     return null;
   }
 
-  /** Offset at which a present item's span starts, or -1. */
-  offsetOf(item: T) {
-    let node = this.root,
-      before = 0;
-    while (node) {
-      const c = this.compare(item, node.item);
-      if (c < 0) node = node.left;
-      else if (c > 0) {
-        before += sum(node.left) + node.weight;
-        node = node.right;
-      } else return before + sum(node.left);
-    }
-    return -1;
-  }
-
   private split(node: Node<T> | null, item: T, inclusive: boolean): [Node<T> | null, Node<T> | null] {
     if (!node) return [null, null];
     const c = this.compare(node.item, item);

@@ -63,12 +63,13 @@ include the fetched file names and byte counts.
 
 ## The tradeoff: fewer updates, lower CPU
 
-LitePaseo deliberately avoids rendering every incoming chunk. Its
-[status animation clock](../src/web/motion-clock.ts) advances once per second;
-[message updates](../src/server/timeline-view.ts) are batched every 500 ms.
-The 1 fps setting applies to persistent decorative animation, not to the entire
-page or to keyboard input. Its [Markdown configuration](../src/web/MarkdownMessage.vue)
-also disables typewriter effects and uses simplified code blocks.
+In the tested November 2026 build (`15d873c`), LitePaseo avoided rendering every incoming chunk:
+its [status animation clock](../src/web/motion-clock.ts) advanced once per second, and the server
+batched timeline updates every 500 ms. Its [Markdown configuration](../src/web/MarkdownMessage.vue)
+also disables typewriter effects. (Current LitePaseo retains the 1 fps decorative motion clock and
+bounded 150-row history window, while [timeline-view.ts](../src/server/timeline-view.ts) now fetches
+projected 60-row tails on active turns—1,500 ms steady-state, 300 ms fast bursts after actions—and
+streams changed rows or resets to browsers over SSE.)
 
 Batching adds visible waiting time. The benchmark records **every chunk's** time
 from provider emission until its text appears in the DOM, including the daemon,

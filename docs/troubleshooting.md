@@ -12,9 +12,9 @@ litepaseo logs -n 2000 | grep timeline_slow
 
 ### Server-side report (`timeline_slow`)
 
-- `subscribeMs`: daemon subscription setup time (when applicable).
 - `fetchMs`: daemon timeline history read time (a closed agent is resumed from disk first).
 - `attempts`, `failures`: retry counts during loading.
+- `subscribeMs`: legacy field (currently `null`; timeline views read projected tails on demand).
 
 ### Browser-side report (`timeline_slow_client`)
 

@@ -1,10 +1,6 @@
 import type { Store } from "./store.ts";
 
-/**
- * Settings that used to need an environment variable on every start. `litepaseo config set`
- * saves them with the rest of LitePaseo's data (so backups carry them); an environment
- * variable, when present, still wins for that run.
- */
+// Environment overrides take precedence for this run without changing the backed-up settings.
 export const CONFIG_KEYS = {
   port: {
     env: "LITEPASEO_PORT",

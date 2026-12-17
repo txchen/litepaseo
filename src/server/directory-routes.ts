@@ -39,10 +39,6 @@ type DirectoryStream = {
   send: (message: DirectoryMessage) => void;
 };
 
-/**
- * The live directory every page holds (hosts, agents, workspaces, project pins, the instance
- * name) and the routes that change its hosts, pins and name.
- */
 export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, streamValidity, encodingOf }: RouteContext) {
   const streams = new Set<DirectoryStream>();
   let agentFlush: ReturnType<typeof setTimeout> | undefined;
@@ -267,7 +263,6 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
   });
 
   return {
-    /** Open directory streams; lets tests prove that disconnects release them. */
     openStreams: () => streams.size,
     dispose: () => {
       disposed = true;

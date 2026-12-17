@@ -1,6 +1,3 @@
-/* ---------------------------------------------------------------------------------------------
-   Login
-   --------------------------------------------------------------------------------------------- */
 .login {
   min-height: 100%;
   display: grid;
@@ -62,9 +59,6 @@
   overflow-wrap: anywhere;
 }
 
-/* ---------------------------------------------------------------------------------------------
-   Pages: hosts, schedules, settings, boards, empty
-   --------------------------------------------------------------------------------------------- */
 .page {
   flex: 1;
   min-height: 0;
@@ -128,7 +122,6 @@
   margin-bottom: 6px;
 }
 
-/* Kanban (PlanBoard) */
 .add-card {
   display: flex;
   flex-wrap: wrap;
@@ -152,7 +145,6 @@
   height: 30px;
   color: var(--fg-muted);
 }
-/* The linked conversation, by name, with a way to unlink it. */
 .card-link {
   display: flex;
   align-items: center;
@@ -245,7 +237,6 @@
   font-size: 12px;
   color: var(--fg-faint);
 }
-/* The card's title and description excerpt open the task. */
 .kanban-open {
   display: grid;
   gap: 3px;
@@ -274,7 +265,6 @@
   color: var(--fg-muted);
 }
 
-/* Agent board */
 .head-toggle {
   margin-left: auto;
   align-self: center;
@@ -490,7 +480,6 @@
   }
 }
 
-/* Agent preview: an in-page sidebar on desktop and a teleported sheet below 1024px. */
 .board-detail-wrap { min-width: 0; position: sticky; top: 10px; }
 .board-detail {
   max-height: calc(100dvh - 20px);
@@ -551,7 +540,6 @@
   .board-toolbar .board-nest { min-height: 44px; }
 }
 
-/* Settings */
 .setting-icon {
   flex: none;
   display: grid;
@@ -661,7 +649,6 @@
   color: var(--danger);
 }
 
-/* Settings: palette picker */
 .palette-row {
   align-items: flex-start;
 }

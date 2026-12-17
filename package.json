@@ -11,7 +11,6 @@
     "CHANGELOG.md",
     "docs/cloudflare-access.md",
     "docs/guide.md",
-    "docs/markstream-integration-validation.md",
     "docs/performance-plan.md",
     "docs/provider-message-delivery.md",
     "docs/troubleshooting.md"
@@ -25,7 +24,7 @@
     "typecheck": "vue-tsc --noEmit",
     "typecheck:ts": "tsrs --noEmit --fast -p tsconfig.server.json",
     "test:browser": "node scripts/parallel.mjs \"node tests/browser.mjs\" \"node tests/browser-conversation.mjs\"",
-    "check": "node scripts/parallel.mjs \"npm run lint\" \"npm run typecheck\" \"npm run build\" && node scripts/parallel.mjs \"npm test\" \"node tests/browser.mjs\" \"node tests/browser-conversation.mjs\"",
+    "check": "node scripts/parallel.mjs \"npm run lint\" \"npm run typecheck\" \"npm run build\" && node scripts/parallel.mjs \"npm test\" \"npm run test:browser\"",
     "screens": "node tests/screens.mjs",
     "icons": "node scripts/make-icons.mjs",
     "prepack": "npm run build 1>&2"

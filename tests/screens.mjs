@@ -5,18 +5,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { createServer } from "node:net";
+import { findFreePort, isolatedCliEnv } from "./test-env.ts";
 
 /** SCREENS=mobile (or readme) renders only shots whose names contain that string. */
 const only = process.env.SCREENS;
 const out = resolve(process.argv[2] ?? join(tmpdir(), "litepaseo-screens"));
 mkdirSync(out, { recursive: true });
 const directory = mkdtempSync(join(tmpdir(), "lp-screens-"));
-const portServer = createServer();
-await new Promise((r) => portServer.listen(0, "127.0.0.1", r));
-const port = portServer.address().port;
-await new Promise((r) => portServer.close(r));
-const env = { ...process.env, LITEPASEO_DATA_DIR: directory, LITEPASEO_PORT: String(port) };
+const port = await findFreePort();
+const env = isolatedCliEnv(directory, { port });
 const run = (c) =>
   execFileSync(process.execPath, [resolve("dist/server/cli.mjs"), c], { env, encoding: "utf8", timeout: 15000 });
 

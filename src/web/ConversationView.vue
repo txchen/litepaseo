@@ -14,12 +14,11 @@ import { openStream } from "./event-stream.ts";
 import { TIMELINE_CONTEXT, dayDividers, turnModels, turnFooters, type TimelineContext } from "./timeline-display.ts";
 import { trackTimelineOpen, type OpenWait } from "./open-timing.ts";
 import { formatElapsed } from "./elapsed.ts";
-import { attachSelectionActions } from "./selection-actions.ts";
-import { dismissTableTools } from "./table-tools.ts";
-import { attachLinkPreview, HOVER_PREVIEW_MEDIA } from "./link-preview-card.ts";
+import { useTimelineActions } from "./use-timeline-actions.ts";
+import { useNextSuggestion } from "./use-next-suggestion.ts";
 import TimelineRowView from "./TimelineRowView.vue";
 import ChatOutline from "./ChatOutline.vue";
-import ProviderIcon from "./ProviderIcon.vue";
+import TurnFooter from "./TurnFooter.vue";
 import Icon from "./Icon.vue";
 import { prefs } from "./preferences.ts";
 import { plainUserMessageText } from "./structured-content.ts";
@@ -28,30 +27,17 @@ import { groupDisplayRows } from "./tool-grouping.ts";
 import { todoContent } from "./block-content.ts";
 import TodoChecklist from "./TodoChecklist.vue";
 
-
-/**
- * One agent's conversation: its live timeline stream, history paging in both directions, the
- * outline rail and jumps. One instance per conversation (keyed by the agent), so everything
- * here belongs to that conversation alone.
- *
- * The app keeps recently opened conversations alive (KeepAlive): switching back shows the
- * rendered rows at once. A conversation in the background is inert: no stream, no clock, no
- * reactive input. Back in view it reconnects, and the server's reset only re-renders rows
- * that changed meanwhile.
- */
+// One KeepAlive instance per agent. Cached views stop their stream and clock but retain
+// rendered rows and scroll position; on return the reset updates only changed rows.
 const props = defineProps<{
   agent: AgentSummary;
   api: (path: string, method?: string, body?: unknown, timeoutMs?: number) => Promise<any>;
-  /** Rows the timeline renders read file links, rewind and subagent links from here. */
   context: TimelineContext;
   hostLabel: string;
   /** The last row's Markdown is final: the turn ended and the streams are live. */
   settled: boolean;
-  /** Model name for turn footers, as the composer chip names it. */
   footerModel: { key: string; modelId?: string | null; label: string } | null;
-  /** Native LitePaseo next-message suggestion service is configured. */
   suggestionsReady?: boolean;
-  /** Optimistic user messages shown at 0 ms until daemon timeline rows replace them. */
   optimistic?: OptimisticStore;
   /** False when hidden behind a file/terminal tab or compact list view (stream stays alive when subagents panel is open). */
   paneActive?: boolean;
@@ -61,17 +47,14 @@ const props = defineProps<{
   onSendToChat?: (key: string, text: string) => void;
 }>();
 const emit = defineEmits<{
-  /** A failed history read or jump, for the app's error line. */
   error: [message: string];
   /** Both carry the agent key: a cached conversation's late event must not act for the open one. */
   subagents: [key: string, subagents: ProviderSubagent[]];
   backgroundWork: [key: string, items: AgentBackgroundWorkItem[]];
   /** The first rows arrived (read marking waits for them). */
   ready: [key: string];
-  /** A click in the timeline (images open full size, local links open in the app). */
   timelineClick: [event: MouseEvent];
   unauthorized: [];
-  /** A ready next-input suggestion in this conversation (the composer's Tab completion). */
   suggestion: [key: string, seqStart: number, text: string];
 }>();
 
@@ -113,52 +96,6 @@ const historyNewer = ref<number[]>([]);
 const paging = ref<"before" | "after" | null>(null);
 const timelineElement = ref<HTMLElement | null>(null);
 let disposed = false;
-let detachSelection: (() => void) | undefined;
-let detachPreview: (() => void) | undefined;
-let dismissRow: (() => void) | undefined;
-let hoverMedia: MediaQueryList | undefined;
-function syncHoverPreviews() {
-  const enabled = prefs.linkHoverPreviews && timelineElement.value && isTimelineVisible();
-  if (!enabled) {
-    hoverMedia?.removeEventListener("change", syncHoverPreviews);
-    hoverMedia = undefined;
-  } else if (!hoverMedia) {
-    hoverMedia = window.matchMedia(HOVER_PREVIEW_MEDIA);
-    hoverMedia.addEventListener("change", syncHoverPreviews);
-  }
-  if (!hoverMedia?.matches || !timelineElement.value) {
-    detachPreview?.();
-    detachPreview = undefined;
-    return;
-  }
-  if (detachPreview) return;
-  const root = timelineElement.value;
-  const links = attachLinkPreview({
-    onShow: () => dismissRow?.(),
-    root,
-    workspace: () => context.value.workspace || context.value.cwd,
-    session: () => context.value.session,
-    stat: (cwd, path) => props.api(`/hosts/${encodeURIComponent(props.agent.hostId)}/fs/stat?` + new URLSearchParams({ cwd, path })),
-    preview: (url) => props.api("/link-preview?" + new URLSearchParams({ url })),
-  });
-  let detachRows: (() => void) | undefined;
-  function cleanup() {
-    links.detach();
-    detachRows?.();
-    dismissRow = undefined;
-  }
-  detachPreview = cleanup;
-  void import("./row-hover-preview.ts").then(({ attachRowPreview }) => {
-    if (detachPreview !== cleanup) return;
-    const rows = attachRowPreview(root, (seq, step) => {
-      if (activeBlock.value) return;
-      const block = displayRows.value.find(r => r.seqStart === seq);
-      return (block?.members?.[step] ?? block?.row)?.value.item;
-    }, links.dismiss, () => context.value.cwd);
-    detachRows = rows.detach;
-    dismissRow = rows.dismiss;
-  }).catch(() => {});
-}
 function addToChat(text: string) {
   if (isTimelineVisible()) props.onAddToChat?.(props.agent.key, text);
 }
@@ -166,25 +103,6 @@ function sendToChat(text: string) {
   if (isTimelineVisible()) props.onSendToChat?.(props.agent.key, text);
 }
 const optimisticDisplayText = plainUserMessageText;
-function hideTimelineActions() {
-  detachSelection?.();
-  detachSelection = undefined;
-  dismissTableTools(timelineElement.value);
-  detachPreview?.();
-  detachPreview = undefined;
-  hoverMedia?.removeEventListener("change", syncHoverPreviews);
-  hoverMedia = undefined;
-}
-function showTimelineActions() {
-  if (!timelineElement.value || !isTimelineVisible()) return;
-  detachSelection ??= attachSelectionActions(timelineElement.value, props.onAddToChat ? addToChat : undefined);
-  syncHoverPreviews();
-}
-watch(timelineElement, () => {
-  hideTimelineActions();
-  showTimelineActions();
-}, { flush: "post" });
-watch(() => prefs.linkHoverPreviews, syncHoverPreviews);
 
 const visibleRows = computed(() => {
   if (historyRows.value) return historyRows.value;
@@ -192,7 +110,6 @@ const visibleRows = computed(() => {
   s.membership.value;
   return s.rows.slice(-RENDER_WINDOW);
 });
-/** Optimistic bubbles not yet represented in the daemon timeline (zero duplicate frames). */
 const pendingMessages = computed(() => {
   if (historyRows.value || !props.optimistic) return [];
   const list = props.optimistic.list(props.agent.key);
@@ -308,8 +225,17 @@ function closeBlock(restoreFocus = false) {
   if (restoreFocus) detailsTrigger?.focus({ preventScroll: true });
   detailsTrigger = null;
 }
+const { showTimelineActions, hideTimelineActions, dismissRow } = useTimelineActions({
+  timelineElement, context, isTimelineVisible, api: props.api, hostId: () => props.agent.hostId,
+  addToChat: props.onAddToChat ? addToChat : undefined,
+  lookup: (seq, step) => {
+    if (activeBlock.value) return;
+    const block = displayRows.value.find(r => r.seqStart === seq);
+    return (block?.members?.[step] ?? block?.row)?.value.item;
+  },
+});
 watch(activeBlock, (block) => {
-  if (block) dismissRow?.();
+  if (block) dismissRow();
   if (selectedBlock.value && !block) closeBlock();
 });
 
@@ -336,80 +262,20 @@ const pinnedTodo = computed(() => {
 });
 
 const openMetrics = ref<number | null>(null);
-function turnMetricsSummary(metrics: { label: string; value: string }[]) {
-  const skip = new Set(["model", "elapsed"]);
-  const picked = metrics.filter((m) => !skip.has(m.label.toLowerCase()));
-  const priority = ["speed", "tokens", "cost", "cache"];
-  const ordered = [
-    ...priority.flatMap((p) => picked.filter((m) => m.label.toLowerCase().startsWith(p))),
-    ...picked.filter((m) => !priority.some((p) => m.label.toLowerCase().startsWith(p))),
-  ];
-  return (ordered.length ? ordered : metrics).slice(0, 3).map((m) => m.value).join(" · ");
-}
 
-// ---- Native next-message suggestion (no daemon plugin required) ------------------------------
-const RISKY_SUGGESTION = /[`$|<>]|(^|\s)[.~]?\/[\w.-]|https?:|www\.|\b(rm|sudo|delete|drop|remove|reset|force|push|deploy|publish|release|merge|token|password|passwd|secret|credential|api[ _-]?key|ssh)\b|删除|推送|部署|发布|密码|密钥|令牌/i;
-const nativeSuggestion = ref<{ seqEnd: number; status: "loading" | "ready"; text: string } | null>(null);
-const nativeSuggestionRisky = computed(() => !!nativeSuggestion.value?.text && RISKY_SUGGESTION.test(nativeSuggestion.value.text));
-let suggestionTimer: ReturnType<typeof setTimeout> | undefined;
-let suggestionRequestedSeq = -1;
-
-const suggestionTarget = computed(() => {
-  const s = store.value;
-  // Subscribe to membership before checking plain `s.ready` so first-loaded settled chats trigger.
-  s.membership.value;
-  if (!props.suggestionsReady || !props.settled || historyRows.value || !s.ready) return null;
-  const rows = visibleRows.value.map((r) => r.row.value);
-  if (!rows.length) return null;
-  // Skip if the legacy next-input daemon plugin already appended a suggestion row at the tail.
-  const tail = rows.slice(-3);
-  if (tail.some((r) => r.item.type === "plugin" && (r.item as Record<string, unknown>).pluginId === "next-input")) return null;
-  const lastMsg = [...rows].reverse().find((r) => r.item.type === "assistant_message" || r.item.type === "user_message");
-  if (!lastMsg || lastMsg.item.type !== "assistant_message" || !String(lastMsg.item.text ?? "").trim()) return null;
-  const messages: { role: "user" | "assistant"; text: string }[] = [];
-  for (const r of rows) {
-    if (r.item.type === "user_message" && String(r.item.text ?? "").trim()) messages.push({ role: "user", text: String(r.item.text) });
-    else if (r.item.type === "assistant_message" && String(r.item.text ?? "").trim()) messages.push({ role: "assistant", text: String(r.item.text) });
-  }
-  if (!messages.some((m) => m.role === "user")) return null;
-  return { seqEnd: lastMsg.seqEnd, seqStart: lastMsg.seqStart, messages: messages.slice(-12) };
+const { nativeSuggestion, nativeSuggestionRisky, scheduleSuggestion, pauseSuggestion } = useNextSuggestion({
+  getRows: () => {
+    const s = store.value;
+    // Subscribe before checking plain `s.ready` so settled chats trigger on first load.
+    s.membership.value;
+    if (!props.suggestionsReady || !props.settled || historyRows.value || !s.ready) return null;
+    return visibleRows.value.map((r) => r.row.value);
+  },
+  isActivePane,
+  request: (lastSeqEnd, messages) => props.api(base() + "/next-suggestion", "POST", { lastSeqEnd, messages }, 20_000),
+  offer: (seqStart, text) => emit("suggestion", props.agent.key, seqStart, text),
 });
 
-function scheduleSuggestion() {
-  clearTimeout(suggestionTimer);
-  suggestionTimer = undefined;
-  const target = suggestionTarget.value;
-  if (!target) {
-    nativeSuggestion.value = null;
-    return;
-  }
-  if (!isActivePane() || target.seqEnd === suggestionRequestedSeq) return;
-  nativeSuggestion.value = null;
-  const seqEnd = target.seqEnd;
-  const seqStart = target.seqStart;
-  const messages = target.messages;
-  suggestionTimer = setTimeout(async () => {
-    suggestionTimer = undefined;
-    if (disposed || !isActivePane() || suggestionTarget.value?.seqEnd !== seqEnd) return;
-    suggestionRequestedSeq = seqEnd;
-    nativeSuggestion.value = { seqEnd, status: "loading", text: "" };
-    try {
-      const res = await props.api(base() + "/next-suggestion", "POST", { lastSeqEnd: seqEnd, messages }, 20_000);
-      if (disposed || suggestionTarget.value?.seqEnd !== seqEnd) return;
-      if (res?.status === "ready" && typeof res.text === "string" && res.text.trim()) {
-        nativeSuggestion.value = { seqEnd, status: "ready", text: res.text.trim() };
-        emit("suggestion", props.agent.key, seqStart, res.text.trim());
-      } else {
-        nativeSuggestion.value = null;
-      }
-    } catch {
-      if (!disposed && nativeSuggestion.value?.seqEnd === seqEnd) nativeSuggestion.value = null;
-    }
-  }, 600);
-}
-watch(suggestionTarget, scheduleSuggestion, { immediate: true });
-// Finished turns get a footer (copy, completion time, duration), as in Paseo. Recomputed per
-// timeline flush over the rendered window only (≤ RENDER_WINDOW rows).
 const rememberModel = turnModels();
 const turnMeta = computed(() => {
   const rows = visibleRows.value.map((r) => r.row.value);
@@ -466,7 +332,6 @@ async function copyTurn(seqStart: number, messages: number[]) {
   }
 }
 
-// ---- Working indicator: a 1 s clock runs only while the agent works and the page is visible ----
 const working = computed(() => !historyRows.value && props.agent.state === "running");
 const waitingForReply = computed(() => !historyRows.value && pendingMessages.value.some((m) => m.status === "sent"));
 const clockNow = ref(Date.now());
@@ -491,7 +356,6 @@ function syncElapsedClock() {
 watch(turnStartedAt, syncElapsedClock, { immediate: true });
 document.addEventListener("visibilitychange", syncElapsedClock);
 
-// ---- Opening, then the live stream --------------------------------------------------------------
 /** Times the first open only: a cached conversation coming back already shows its rows. */
 const opening = trackTimelineOpen(
   props.agent,
@@ -508,10 +372,8 @@ const onVisibleRecover = () => {
 document.addEventListener("visibilitychange", onVisibleRecover);
 void open();
 /**
- * The first rows come through a plain request, which has an end: no proxy holds its tail back
- * the way some held back a long-lived stream's first rows (seen on an iPhone web app behind a
- * Cloudflare Tunnel). The stream then resumes from those rows and only pushes what changes.
- * Should the request fail (an older server, say), the stream sends the rows itself, as before.
+ * Fetch the initial rows via a finite HTTP snapshot so proxies do not buffer the opening
+ * burst, then attach the live SSE stream to resume deltas. Falls back to the stream on error.
  */
 async function open() {
   await loadLatest();
@@ -607,7 +469,6 @@ function receive(data: unknown) {
   }
 }
 
-// ---- Scrolling --------------------------------------------------------------------------------
 // Async Markdown nodes and tail rows (turn footers, next-message suggestions) can acquire height
 // after an update's nextTick. Follow that layout only while the reader remains at the live tail:
 // any upward scroll—even a small wheel tick near the bottom—detaches immediately, and only
@@ -825,7 +686,6 @@ function showLatest() {
   scrollToBottom();
 }
 
-// ---- History pages ----------------------------------------------------------------------------
 function fetchHistoryPage(epoch: string, seq: number): Promise<TimelinePage> {
   return props.api(base() + "/timeline?cursor=" + encodeURIComponent(JSON.stringify({ epoch, seq })));
 }
@@ -967,7 +827,6 @@ async function moveHistory(direction: "before" | "after") {
   void nextTick(autoPage);
 }
 
-// ---- Outline rail: the conversation's prompts, with hover previews and jump-to ---------------
 const canHoverOutline = matchMedia("(hover: hover) and (pointer: fine)").matches;
 const outlineEnabled = computed(() => prefs.showChatOutline && canHoverOutline);
 /** The daemon's prompt index for this conversation (whole history, not just loaded rows). */
@@ -1111,7 +970,7 @@ function pauseLiveWork() {
   stream = null;
   clearTimeout(elapsedTimer);
   elapsedTimer = undefined;
-  clearTimeout(suggestionTimer);
+  pauseSuggestion();
   cancelAnimationFrame(activeFrame);
   activeFrame = 0;
   pagingIntent = null;
@@ -1178,7 +1037,6 @@ onUnmounted(() => {
   stream?.close();
   clearTimeout(elapsedTimer);
   clearTimeout(copiedTimer);
-  clearTimeout(suggestionTimer);
   cancelAnimationFrame(activeFrame);
   document.removeEventListener("visibilitychange", syncElapsedClock);
   document.removeEventListener("visibilitychange", onVisibleRecover);
@@ -1191,7 +1049,6 @@ defineExpose({
   epoch: () => store.value.epoch,
   /** Highest known seqEnd in the live timeline, for optimistic fallback deduplication. */
   latestSeqEnd: () => store.value.rows.at(-1)?.row.value.seqEnd ?? -1,
-  /** Latest user prompt that carries a daemon messageId, for Command Center Rewind. */
   latestRewindableMessage: () => {
     const rows = store.value.rows;
     for (let i = rows.length - 1; i >= 0; i--) {
@@ -1202,7 +1059,6 @@ defineExpose({
     }
     return null;
   },
-  /** True when the open thread already received GenUI instructions or rendered an ```app block. */
   hasGenUiHistory: () => {
     for (const entry of store.value.rows) {
       const item = entry.row.value.item as Record<string, unknown>;
@@ -1237,52 +1093,11 @@ defineExpose({
             :on-open-details="openBlock" :pinned="pinned" :on-toggle-pin="togglePin"
             :on-add-to-chat="onAddToChat ? addToChat : undefined"
             :on-send-to-chat="onSendToChat ? sendToChat : undefined" />
-          <div v-if="turnMeta.get(r.footerSeq)" class="turn-footer">
-            <button
-              v-if="turnMeta.get(r.footerSeq)!.messages.length"
-              type="button"
-              class="turn-item turn-copy"
-              :aria-label="copiedTurn === r.footerSeq ? 'Copied' : 'Copy turn'"
-              :title="copiedTurn === r.footerSeq ? 'Copied' : 'Copy turn'"
-              @click="copyTurn(r.footerSeq, turnMeta.get(r.footerSeq)!.messages)"
-            >
-              <Icon :name="copiedTurn === r.footerSeq ? 'check' : 'copy'" :size="14" />{{ copiedTurn === r.footerSeq ? "Copied" : "Copy" }}
-            </button>
-            <span v-if="turnMeta.get(r.footerSeq)!.model" class="turn-item" :title="'Model: ' + turnMeta.get(r.footerSeq)!.model">
-              <ProviderIcon :provider="r.footerRow.value.provider" />{{ turnMeta.get(r.footerSeq)!.model }}
-            </span>
-            <span class="turn-item" :title="'Finished ' + turnMeta.get(r.footerSeq)!.fullAt"><Icon name="clock" :size="14" />{{ turnMeta.get(r.footerSeq)!.at }}</span>
-            <span v-if="turnMeta.get(r.footerSeq)!.took" class="turn-item" :title="'Worked for ' + turnMeta.get(r.footerSeq)!.took">
-              <Icon name="hourglass" :size="14" />{{ turnMeta.get(r.footerSeq)!.took }}
-            </span>
-            <button
-              v-if="(turnMeta.get(r.footerSeq)!.metrics ?? r.footerRow.value.turnMetrics)?.length"
-              type="button"
-              class="turn-item turn-stats-btn"
-              :aria-expanded="openMetrics === r.footerSeq"
-              :title="(turnMeta.get(r.footerSeq)!.metrics ?? r.footerRow.value.turnMetrics)!.map((m) => m.label + ': ' + m.value).join(' · ')"
-              @click="openMetrics = openMetrics === r.footerSeq ? null : r.footerSeq"
-            >
-              <Icon name="gauge" :size="13" />{{ turnMetricsSummary((turnMeta.get(r.footerSeq)!.metrics ?? r.footerRow.value.turnMetrics)!) }}
-            </button>
-          </div>
-          <div v-else-if="r.footerRow.value.turnMetrics?.length" class="turn-footer">
-            <button
-              type="button"
-              class="turn-item turn-stats-btn"
-              :aria-expanded="openMetrics === r.footerSeq"
-              :title="r.footerRow.value.turnMetrics.map((m) => m.label + ': ' + m.value).join(' · ')"
-              @click="openMetrics = openMetrics === r.footerSeq ? null : r.footerSeq"
-            >
-              <Icon name="gauge" :size="13" />{{ turnMetricsSummary(r.footerRow.value.turnMetrics) }}
-            </button>
-          </div>
-          <div v-if="(turnMeta.get(r.footerSeq)?.metrics ?? r.footerRow.value.turnMetrics)?.length && openMetrics === r.footerSeq" class="turn-metrics-card" role="region" aria-label="Turn stats">
-            <div v-for="(m, mi) in (turnMeta.get(r.footerSeq)?.metrics ?? r.footerRow.value.turnMetrics)!" :key="mi" class="turn-metric" :class="m.tone && 'is-' + m.tone">
-              <span class="turn-metric-label">{{ m.label }}</span>
-              <span class="turn-metric-value">{{ m.value }}</span>
-            </div>
-          </div>
+          <TurnFooter v-if="turnMeta.has(r.footerSeq) || r.footerRow.value.turnMetrics?.length"
+            :meta="turnMeta.get(r.footerSeq)" :row="r.footerRow.value"
+            :copied="copiedTurn === r.footerSeq" :expanded="openMetrics === r.footerSeq"
+            @copy="copyTurn(r.footerSeq, $event)"
+            @toggle="openMetrics = openMetrics === r.footerSeq ? null : r.footerSeq" />
         </template>
         <div v-for="m in pendingMessages" :key="'opt:' + m.messageId" class="row row-user row-optimistic" :class="{ 'is-sending': m.status === 'sending' }">
           <div class="bubble" tabindex="-1">

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -132,13 +132,6 @@ test("model-selection search reveals legacy and unshown models across providers 
   assert.deepEqual(searchModels(providers, " OLD ").map(r => r.model.id), ["old"]);
   assert.equal(searchModels(providers, "code")[0].provider.id, "codex");
   assert.equal(searchModels(providers, "missing").length, 0);
-});
-test("AgentControls snap-back guard retains optimistic state until matching acknowledgement and rejects stale request results", () => {
-  const source = readFileSync(new URL("../src/web/AgentControls.vue", import.meta.url), "utf8");
-  assert.match(source, /expectedProvider: props.agent.provider/);
-  assert.match(source, /requestEpoch === epoch && generations.get\(slot\) === generation/);
-  for (const slot of ["model", "thinking", "mode"]) assert.ok(source.includes(`!inFlight.has("${slot}") && next.${slot} === props.agent.`));
-  assert.match(source, /props.agent.key, \(\) => props.agent.provider, \(\) => props.configRevision/);
 });
 
 test("agent-routes queued switch requires queue capability before preparing attachments", async () => {

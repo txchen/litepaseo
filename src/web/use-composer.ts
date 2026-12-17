@@ -8,6 +8,7 @@ import { OptimisticStore } from "./optimistic-messages.ts";
 import { prefs } from "./preferences.ts";
 import { newId } from "./id.ts";
 import { localStorageOrNull, safeSetItem } from "./safe-storage.ts";
+import { autosizeTextarea } from "./composer-input.ts";
 import { SUGGESTIONS } from "./suggestions.ts";
 import { agentPath as path, type Api } from "./use-api.ts";
 
@@ -59,16 +60,11 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
   const optimistic = new OptimisticStore();
   const pastedByAgent = reactive(new Map<string, PastedBlock[]>());
   let pasteSeq = 0;
-  /** The composer textarea (ComposerDock binds it). */
   const element = ref<HTMLTextAreaElement | null>(null);
   function autosize() {
-    const el = element.value;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4)) + "px";
+    autosizeTextarea(element.value);
   }
 
-  // ---- Send queue: messages waiting for the turn to end -----------------------------------------
   const queued = ref<QueuedMessage[]>([]);
   const queueAttempts = new Map<string, string>();
   const editingQueued = ref<string | null>(null), queuedText = ref("");
@@ -200,7 +196,6 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     });
   }
 
-  // ---- Voice input and notices --------------------------------------------------------------------
   /** Voice input shows only once a transcription service is set up in Settings. */
   const dictationReady = ref(false);
   async function loadDictation() {
@@ -215,7 +210,6 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     noticeTimer = setTimeout(() => (notice.value = ""), 8000);
   }
 
-  // ---- The draft ----------------------------------------------------------------------------------
   const selectedAttachments = computed(() => selectedKey.value ? attachments.get(selectedKey.value) : []);
   const pastedBlocks = computed(() => (selectedKey.value ? pastedByAgent.get(selectedKey.value) ?? [] : []));
   function addPastedBlock(text: string, lines: number) {
@@ -248,7 +242,6 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     if (selectedKey.value) drafts.restore(selectedKey.value, slot);
   }
 
-  // ---- Delivery check: messages whose outcome is unknown ------------------------------------------
   const checkingDelivery = ref(false), deliveryNotice = ref("");
   async function checkDelivery() {
     const agent = active.value;
@@ -319,7 +312,6 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
   }
   window.addEventListener("storage", onStorage);
 
-  // ---- Delivery mode ------------------------------------------------------------------------------
   const behavior = ref<MessageDeliveryMode>("steer");
   const running = computed(() => active.value?.status === "running");
   const deliveryModes = computed<MessageDeliveryMode[]>(() => active.value?.deliveryModes ?? ["queue", "interrupt"]);
@@ -330,7 +322,6 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     else behavior.value = canSteer ? "steer" : "queue";
   }, { immediate: true });
 
-  // ---- Next-input suggestions ---------------------------------------------------------------------
   // Rows ask through these; each conversation's newest ready one is its Tab completion, kept
   // while the conversation is cached out of view.
   const suggestions = reactive(new Map<string, { seqStart: number; text: string }>());
@@ -361,7 +352,6 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     return offered && !prompt.value ? offered.text : "";
   });
 
-  // ---- Sending ------------------------------------------------------------------------------------
   async function send(overrideText?: string, restoreText?: string) {
     await sendText(overrideText ?? prompt.value, true, restoreText);
   }

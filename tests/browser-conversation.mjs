@@ -8,14 +8,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { createServer } from "node:net";
+import { findFreePort, isolatedCliEnv } from "./test-env.ts";
 
 const directory = mkdtempSync(join(tmpdir(), "lp-conv-"));
-const portServer = createServer();
-await new Promise((r) => portServer.listen(0, "127.0.0.1", r));
-const port = portServer.address().port;
-await new Promise((r) => portServer.close(r));
-const env = { ...process.env, LITEPASEO_DATA_DIR: directory, LITEPASEO_PORT: String(port) };
+const port = await findFreePort();
+const env = isolatedCliEnv(directory, { port });
 const run = (c) => execFileSync(process.execPath, [resolve("dist/server/cli.mjs"), c], { env, encoding: "utf8", timeout: 15000 });
 
 const probeHtml = `<!doctype html>
@@ -867,7 +864,7 @@ try {
   await openModels();
   await page.getByRole("button", { name: "Save as profile…", exact: true }).click();
   await profileName.fill("Fresh draft");
-  while (!releaseProfileSave) await page.waitForTimeout(10);
+  await expect.poll(() => typeof releaseProfileSave).toBe("function");
   const delayedResponse = page.waitForResponse(response => response.url().endsWith("/profiles"));
   releaseProfileSave();
   await delayedResponse;
@@ -1118,7 +1115,7 @@ try {
     await page.locator(".queue-item", { hasText: text }).waitFor();
     deferWithdrawal = true;
     await page.getByRole("button", { name: "Edit queued message" }).click();
-    while (!deferredWithdrawals.length) await page.waitForTimeout(10);
+    await expect.poll(() => deferredWithdrawals.length).toBeGreaterThan(0);
     await page.locator("button.session", { hasText: "Other conversation" }).click();
     await textarea.fill("other draft");
     await textarea.blur();
@@ -1182,7 +1179,7 @@ try {
   deferConfigRead = true;
   provider = "claude";
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  while (!deferredConfigReads.length) await page.waitForTimeout(20);
+  await expect.poll(() => deferredConfigReads.length).toBeGreaterThan(0);
   deferConfigRead = false;
   provider = "cursor";
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -1226,7 +1223,7 @@ try {
   await textarea.press("Enter");
   await page.locator(".uncertain").waitFor();
   assert.equal(await textarea.inputValue(), "Keep this draft");
-  while (deliveryChecks === checksBefore) await page.waitForTimeout(20);
+  await expect.poll(() => deliveryChecks).toBeGreaterThan(checksBefore);
   await page.getByRole("button", { name: "I checked", exact: true }).click();
   queueIdleSwitch = true;
   await textarea.press("Enter");
@@ -1718,10 +1715,13 @@ try {
   await expect(wide).toHaveAttribute("data-scroll-left", "");
   await expect(wide).toHaveAttribute("data-scroll-right", "");
   assert.match(await wide.evaluate(el => getComputedStyle(el).maskImage), /linear-gradient/);
+  // Keep the same compositing layers: removing the mask changes Chromium's corner antialiasing.
+  await toolbar.getByRole("button", { name: "More table actions" }).blur();
   const maskedToolbar = await toolbar.screenshot();
+  await wide.evaluate(el => { el.style.maskImage = "linear-gradient(black, black), linear-gradient(black, black)"; });
+  assert.ok(maskedToolbar.equals(await toolbar.screenshot()), "scroll fades leave sticky toolbar pixels unchanged");
   await wide.evaluate(el => { el.style.maskImage = "none"; });
   assert.deepEqual(await copyWidePng(), maskedPng, "Copy PNG ignores scroll fades");
-  assert.ok(maskedToolbar.equals(await toolbar.screenshot()), "scroll fades leave sticky toolbar pixels unchanged");
   await wide.evaluate(el => { el.style.removeProperty("mask-image"); el.scrollLeft = el.scrollWidth; });
   await expect(wide).toHaveAttribute("data-scroll-left", "");
   await expect(wide).not.toHaveAttribute("data-scroll-right", "");

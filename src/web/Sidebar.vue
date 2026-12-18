@@ -17,7 +17,6 @@ export type Tab = "bot" | "chat" | "board" | "hosts" | "settings" | "schedules";
  * The default slot holds the resize handle.
  */
 const props = defineProps<{
-  instanceName: string;
   hosts: HostState[];
   store: DirectoryStore<WorkspaceSummary>;
   previewAgent: (workspace: string) => import("../shared/wire.ts").AgentSummary | undefined;
@@ -126,7 +125,6 @@ defineExpose({
 <template>
   <aside class="sidebar">
     <slot />
-    <div v-if="instanceName" class="instance-name" :title="instanceName">{{ instanceName }}</div>
     <div class="segmented mode-switch" role="tablist" aria-label="Sidebar mode" @keydown.left.right.prevent="changeMode">
       <button role="tab" aria-label="Projects" :aria-selected="mode === 'projects'" :class="{ chosen: mode === 'projects' }"
         :tabindex="mode === 'projects' ? 0 : -1" :title="countSummary" @click="emit('switchMode', 'projects')">

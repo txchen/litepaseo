@@ -1529,7 +1529,7 @@ try {
   await page.getByRole('button',{name:'Save instance name',exact:true}).click();
   await page.getByText('Instance name saved.',{exact:true}).waitFor();
   await expect(page).toHaveTitle(/Home · Build · LitePaseo$/);
-  assert.equal(await page.locator('.instance-name').textContent(),'Home · Build');
+  assert.equal(await page.locator('.instance-name').count(),0);
   const namedContext = await browser.newContext({ storageState: await page.context().storageState() });
   const namedInstance = await namedContext.newPage();
   await namedInstance.goto(`http://127.0.0.1:${port}`);
@@ -1539,7 +1539,6 @@ try {
   await expect(namedInstance).toHaveTitle('LitePaseo'); // actual SSE updates another open tab
   await namedContext.close();
   await expect(page).toHaveTitle(/LitePaseo$/);
-  assert.equal(await page.locator('.instance-name').count(),0);
 
   // Voice input is configured once here; the key is kept server-side and only hinted at.
   await page.getByRole("button", { name: "Set up" }).first().click();

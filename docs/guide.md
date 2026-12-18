@@ -114,7 +114,7 @@ Use **Test** in Settings to verify either backend.
 
 ## Instance name
 
-Set **Settings → Instance → Instance name** to distinguish multiple LitePaseo servers. The name appears in browser tabs, the sidebar, and the sign-in screen, and updates connected pages immediately. Clear the name to restore **LitePaseo**.
+Set **Settings → Instance → Instance name** to distinguish multiple LitePaseo servers. The name appears in browser tabs and the sign-in screen, and updates connected pages immediately. Clear the name to restore **LitePaseo**.
 
 ## Everyday commands & autostart
 

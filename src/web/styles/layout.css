@@ -52,15 +52,6 @@
   padding: 8px 8px 0 max(8px, env(safe-area-inset-left));
   font-size: 13px;
 }
-.instance-name {
-  flex: none;
-  margin: 12px 14px 2px;
-  font-size: 14px;
-  font-weight: 650;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .sidebar-resize {
   position: absolute;
   top: 0;

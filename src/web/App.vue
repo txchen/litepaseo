@@ -1086,7 +1086,6 @@ onUnmounted(() => {
       :preview-agent="previewAgent"
       v-model:host-filter="hostFilter"
       v-model:label-filter="labelFilter"
-      :instance-name="instanceName"
       :hosts="hosts"
       :store="directory"
       :counts="counts"

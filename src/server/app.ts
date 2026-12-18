@@ -14,7 +14,6 @@ import { MAX_DICTATION_BYTES } from "./dictation.ts";
 import { DictationStreams } from "./dictation-stream.ts";
 import { registerHostSettings } from "./host-settings.ts";
 import { UnknownHostError, type Hosts } from "./hosts.ts";
-import { notificationPreview } from "./notification-preview.ts";
 import { Notifier, webPushSender, type PushSender } from "./notifier.ts";
 import type { PiRunner } from "./pi-cli.ts";
 import { ServerSendQueue } from "./send-queue.ts";
@@ -89,8 +88,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
     isViewing: (key) => presence.isViewing(key),
     deviceActive: () => presence.anyActive(),
     viewedSince: (key, at) => presence.viewedSince(key, at),
-    replyPreview: (agent, previous) => notificationPreview(hosts.get(agent.hostId).driver, agent.id, previous.turnStartedAt, agent.attention ? undefined : agent.activityAt),
-    isBot: key => !!hosts.botAgents.get(key),
+    hosts,
     hostLabel: (id) => hosts.label(id) || store.hosts().find((h) => h.id === id)?.label || "",
   });
   const stopNotifying = hosts.onTransition((previous, next) => notifier.transition(previous, next));

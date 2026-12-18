@@ -69,6 +69,15 @@ export class Hosts {
   private botThreads = new Set<string>();
 
   findAgent(key: string) { return this.agents.get(key) ?? this.botAgents.get(key); }
+  findAgentByServer(fallbackHostId: string, agentId: string, serverId?: string) {
+    if (!serverId) return this.findAgent(`${fallbackHostId}:${agentId}`);
+    for (const [hostId, { driver }] of this.clients) {
+      if (driver.getLastServerInfoMessage?.()?.serverId === serverId && this.state(hostId) === "connected") {
+        const agent = this.findAgent(`${hostId}:${agentId}`);
+        if (agent) return agent;
+      }
+    }
+  }
   directoryQueues(local: Parameters<HostQueueWatcher["summary"]>[0]) {
     const summary = this.hostQueue.summary(local);
     if (this.bot) for (const key of Object.keys(summary)) {

@@ -1,6 +1,8 @@
 import webpush from "web-push";
 import { midSentence, type AgentSummary } from "../shared/wire.ts";
-import type { PushPrefs, PushSubscriptionRecord, Store } from "./store.ts";
+import type { Hosts } from "./hosts.ts";
+import { notificationPreview, type TurnInitiator } from "./notification-preview.ts";
+import type { DispatchOrigin, PushPrefs, PushSubscriptionRecord, Store } from "./store.ts";
 
 export type NotificationKind = "attention" | "turn-done" | "turn-failed";
 
@@ -97,15 +99,14 @@ export class Notifier {
   private readonly isViewing: (key: string) => boolean;
   private readonly deviceActive: () => boolean;
   private readonly viewedSince: (key: string, at: number) => boolean;
-  private readonly isBot: (key: string) => boolean;
+  private readonly hosts: Hosts;
   private readonly hostLabel: (hostId: string) => string;
   private readonly waiting = new Set<string>();
   private readonly recent = new Map<string, number>();
   private readonly digests = new Map<string, ProjectDigest>();
   private readonly now: () => number;
   private readonly schedule: (run: () => void, ms: number) => () => void;
-  private readonly replyPreview?: (agent: AgentSummary, previous: AgentSummary) => Promise<string | null>;
-  /** Events still preparing their reply preview, per conversation; settle() and forget() call them off. */
+  /** Events still inspecting the timeline, per conversation; settle() and forget() call them off. */
   private readonly preparing = new Map<string, Set<{ kind: NotificationKind; cancelled: boolean }>>();
   private closed = false;
 
@@ -117,18 +118,17 @@ export class Notifier {
     deviceActive?: () => boolean;
     /** The conversation was on a foreground screen at or after `at`. */
     viewedSince?: (key: string, at: number) => boolean;
-    isBot?: (key: string) => boolean;
+    hosts: Hosts;
     hostLabel: (hostId: string) => string;
     now?: () => number;
     schedule?: (run: () => void, ms: number) => () => void;
-    replyPreview?: (agent: AgentSummary, previous: AgentSummary) => Promise<string | null>;
   }) {
     this.store = options.store;
     this.sender = options.sender;
     this.isViewing = options.isViewing;
     this.deviceActive = options.deviceActive ?? (() => false);
     this.viewedSince = options.viewedSince ?? ((key) => options.isViewing(key));
-    this.isBot = options.isBot ?? (() => false);
+    this.hosts = options.hosts;
     this.hostLabel = options.hostLabel;
     this.now = options.now ?? Date.now;
     this.schedule =
@@ -138,7 +138,6 @@ export class Notifier {
         timer.unref();
         return () => clearTimeout(timer);
       });
-    this.replyPreview = options.replyPreview;
   }
 
   get waitingCount() {
@@ -181,11 +180,12 @@ export class Notifier {
       const failed = next.status === "error";
       // An agent that finished starting up without a turn has nothing to announce; one that failed to start does.
       if (!failed && previous.status === "initializing") return;
+      if (!failed && (next.state === "waiting" || (next.waitingOn ?? 0) > 0)) return;
       this.emitSafely(
         failed ? "turn-failed" : "turn-done",
         next,
         failed ? next.lastError || "The agent could not finish this turn." : "The agent finished this turn.",
-        failed ? undefined : previous,
+        previous,
       );
     }
   }
@@ -230,6 +230,32 @@ export class Notifier {
     if (digest?.entries.delete(agent.key) && !digest.entries.size) this.flush(tag);
   }
 
+  private hasBotCoordinator(origin: DispatchOrigin): boolean {
+    const config = this.store.botConfig();
+    if (config && (!config.enabled || config.hostId !== origin.hostId)) return false;
+    if (this.hosts.botAgents.get(`${origin.hostId}:${origin.agentId}`)?.workspaceId === origin.workspaceId) return true;
+    return config?.enabled === true && config.hostId === origin.hostId && !this.hosts.syncedGeneration(origin.hostId)
+      && !this.store.botAgentToken(origin.agentId)?.revokedAt;
+  }
+
+  private isDelegated(agent: AgentSummary, initiator: TurnInitiator | null, startedAt: number): boolean {
+    if (initiator?.kind === "agent") {
+      const sender = this.hosts.findAgentByServer(agent.hostId, initiator.agentId, initiator.serverId);
+      return !!sender && sender.key !== agent.key;
+    }
+    if (initiator?.kind === "user") {
+      if (!initiator.messageId) return false;
+      const origin = this.store.notifyingDispatchOrigin(agent.hostId, agent.id, initiator.messageId);
+      return !!origin && this.hasBotCoordinator(origin);
+    }
+    const origins = this.store.notifyingDispatchOriginsForTurn(agent.hostId, agent.id, startedAt);
+    if (origins.some(origin => this.hasBotCoordinator(origin))) return true;
+    // Parent labels can outlive delegation. Only trust them without a prompt and while the parent is busy.
+    if (!agent.parentAgentId) return false;
+    const parent = this.hosts.findAgentByServer(agent.hostId, agent.parentAgentId, agent.parentServerId);
+    return !!parent && parent.key !== agent.key && (parent.state === "waiting" || (parent.waitingOn ?? 0) > 0 || turnActive(parent));
+  }
+
   /** Notifications run detached from the transition that caused them: no failure may escape. */
   private emitSafely(kind: NotificationKind, agent: AgentSummary, body: string, previous?: AgentSummary) {
     this.emit(kind, agent, body, previous).catch((error) => {
@@ -240,31 +266,35 @@ export class Notifier {
   private async emit(kind: NotificationKind, agent: AgentSummary, body: string, previous?: AgentSummary) {
     if (this.closed) return;
     const dedupeKey = `${kind}:${agent.key}`;
-    const now = this.now();
-    if (now - (this.recent.get(dedupeKey) ?? -Infinity) < DEDUPE_MS) return;
-    this.recent.set(dedupeKey, now);
-    if (this.recent.size > 5000) this.recent.clear();
-    if (this.isViewing(agent.key) || !this.store.pushSubscriptions().some((s) => wants(s.prefs, kind))) return;
     // When the event happened, not when its preview was ready: a look meanwhile counts as seen.
     const at = this.now();
+    if (at - (this.recent.get(dedupeKey) ?? -Infinity) < DEDUPE_MS) return;
+    if (this.isViewing(agent.key) || !this.store.pushSubscriptions().some((s) => wants(s.prefs, kind))) return;
     const event = { kind, cancelled: false };
     let events = this.preparing.get(agent.key);
     if (!events) this.preparing.set(agent.key, (events = new Set()));
+    for (const pending of events) if (pending.kind === kind && !pending.cancelled) return;
     events.add(event);
-    if (previous && this.replyPreview) {
+    let initiator: TurnInitiator | null = null;
+    if (previous) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const preview = await Promise.race([
-          this.replyPreview(agent, previous),
+        const turn = await Promise.race([
+          notificationPreview(this.hosts.get(agent.hostId).driver, agent.id, previous.turnStartedAt,
+            kind === "attention" || previous.status === "initializing" ? undefined : agent.activityAt),
           new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 5000); timer.unref(); }),
         ]);
-        if (preview?.trim()) body = preview.replace(/\s+/g, " ").trim();
-      } catch { /* A missing timeline must not suppress the notification. */ }
+        initiator = turn?.initiator ?? null;
+        if (kind !== "turn-failed" && turn?.preview) body = turn.preview;
+      } catch { /* Missing timeline: keep the default body and check dispatches or the parent. */ }
       finally { clearTimeout(timer); }
     }
     events.delete(event);
     if (!events.size && this.preparing.get(agent.key) === events) this.preparing.delete(agent.key);
     if (this.closed || event.cancelled || this.isViewing(agent.key) || this.viewedSince(agent.key, at)) return;
+    if (kind !== "attention" && this.isDelegated(agent, initiator, previous?.turnStartedAt ?? 0)) return;
+    this.recent.set(dedupeKey, at);
+    if (this.recent.size > 5000) this.recent.clear();
     const tag = projectTag(agent);
     let digest = this.digests.get(tag);
     if (!digest) this.digests.set(tag, (digest = { entries: new Map(), lastSent: -Infinity }));
@@ -325,7 +355,7 @@ export class Notifier {
     const host = this.hostLabel(hostId);
     const target = entries.find((e) => e.kind === "attention") ?? newest;
     const base = { tag, url: `/?session=${encodeURIComponent(target.agent.key)}`, kind: target.kind, badge: this.waiting.size };
-    if (target.agent.workspaceId && this.isBot(target.agent.key)) {
+    if (target.agent.workspaceId && this.hosts.botAgents.get(target.agent.key)) {
       return { ...base, title: "Bot", url: `/?bot=${encodeURIComponent(target.agent.workspaceId)}`, body: clip(target.detail, 240) };
     }
     if (entries.length === 1) {

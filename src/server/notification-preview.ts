@@ -1,22 +1,53 @@
-/** A bounded timeline read; never use the user's prompt or a previous turn as the preview. */
+import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
+
+export type TurnInitiator =
+  | { kind: "agent"; agentId: string; serverId?: string }
+  | { kind: "user"; messageId?: string };
+
+interface TimelineReader {
+  fetchAgentTimeline(agent: string, options: { direction: "tail"; limit: number; projection: "projected"; wholeTurns: false }): Promise<{
+    entries: {
+      timestamp: string;
+      item: { type: string; text?: string; name?: string; agentMessage?: AgentMessage; clientMessageId?: string; messageId?: string };
+    }[];
+  }>;
+}
+
+const TAIL_LIMIT = 200;
+const notifications = new Set(["agent_finished", "agent_errored", "agent_needs_permission", "agent_closed"]);
+
+/** A wake-up can start a new turn, but the prompt that delegated the work may be much older. */
 export async function notificationPreview(
-  driver: { fetchAgentTimeline(agent: string, options: any): Promise<{ entries: {
-    timestamp: string; item: { type: string; text?: string };
-  }[] }> },
+  driver: TimelineReader,
   agent: string,
   startedAt?: number | null,
   endedAt?: number,
-): Promise<string | null> {
-  const page = await driver.fetchAgentTimeline(agent, { direction: "tail", limit: 200, projection: "projected" });
-  for (let i = page.entries.length - 1; i >= 0; i--) {
-    const entry = page.entries[i];
-    const at = Date.parse(entry.timestamp);
+): Promise<{ preview: string | null; initiator: TurnInitiator | null }> {
+  const { entries } = await driver.fetchAgentTimeline(agent, { direction: "tail", limit: TAIL_LIMIT, projection: "projected", wholeTurns: false });
+  const start = Math.max(0, entries.length - TAIL_LIMIT);
+  let preview: string | null = null;
+  let currentTurn = true;
+  for (let i = entries.length - 1; i >= start; i--) {
+    const { timestamp, item } = entries[i];
+    const at = Date.parse(timestamp);
     if (endedAt && at > endedAt) continue;
-    if (startedAt && at < startedAt) return null;
-    if (entry.item.type === "user_message") return null;
-    if (entry.item.type !== "assistant_message") continue;
-    const text = entry.item.text?.replace(/\s+/g, " ").trim();
-    if (text) return text.slice(0, 240);
+    if ((startedAt && at < startedAt) || isTimelineTurnTrigger(item)) currentTurn = false;
+    if (item.type === "user_message") {
+      return { preview, initiator: { kind: "user", messageId: item.clientMessageId ?? item.messageId } };
+    }
+    if (item.type === "tool_call") {
+      const notification = item.name && notifications.has(item.name);
+      if (!notification && item.agentMessage?.event === "message") {
+        const { id, serverId } = item.agentMessage.sender;
+        return { preview, initiator: { kind: "agent", agentId: id, serverId } };
+      }
+      if (item.agentMessage) currentTurn = false;
+    }
+    if (currentTurn && !preview && item.type === "assistant_message") {
+      const text = item.text?.replace(/\s+/g, " ").trim();
+      if (text) preview = text.slice(0, 240);
+    }
   }
-  return null;
+  return { preview, initiator: null };
 }

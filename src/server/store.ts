@@ -73,6 +73,18 @@ const dispatchSelect = `SELECT id,bot_host_id AS botHostId,bot_workspace_id AS b
   title,trigger_message_id AS triggerMessageId,baseline_activity_at AS baselineActivityAt,notify_on_finish AS notifyOnFinish,
   outcome,callback_status AS callbackStatus,callback_message_id AS callbackMessageId,callback_payload AS callbackPayload,
   created_at AS createdAt,settled_at AS settledAt,last_error AS lastError FROM bot_dispatches`;
+export interface DispatchOrigin {
+  hostId: string;
+  agentId: string;
+  workspaceId: string;
+}
+const notifyingDispatchSelect = `SELECT d.bot_host_id AS hostId,d.bot_agent_id AS agentId,d.bot_workspace_id AS workspaceId
+  FROM bot_dispatches d JOIN bot_threads t ON t.workspace_id=d.bot_workspace_id AND t.host_id=d.bot_host_id
+  WHERE d.target_host_id=? AND d.target_agent_id=? AND d.notify_on_finish=1 AND d.callback_status!='detached'
+  AND t.archived_at IS NULL AND t.deleted_at IS NULL`;
+const toDispatchOrigin = (row: Record<string, unknown>): DispatchOrigin => ({
+  hostId: String(row.hostId), agentId: String(row.agentId), workspaceId: String(row.workspaceId),
+});
 const activeDispatch = "outcome IN ('queued','running')";
 const toDispatch = (r: Record<string, unknown>) => ({ ...r, notifyOnFinish: !!r.notifyOnFinish }) as DispatchRow;
 
@@ -396,6 +408,18 @@ export class Store {
       ON d.bot_workspace_id=t.workspace_id AND t.host_id=d.bot_host_id WHERE d.bot_host_id=? AND d.target_host_id=?
       AND d.target_workspace_id=? AND t.deleted_at IS NULL AND t.archived_at IS NULL ORDER BY d.created_at DESC,d.rowid DESC LIMIT 1`)
       .get(botHostId, host, workspace) ?? null;
+  }
+  /** Match the exact prompt even after the dispatcher has settled it and delivered the callback. */
+  notifyingDispatchOrigin(hostId: string, agentId: string, messageId: string) {
+    const row = this.db.prepare(`${notifyingDispatchSelect} AND d.trigger_message_id=?
+      AND (d.outcome IN ('queued','running') OR d.callback_status!='none')`).get(hostId, agentId, messageId);
+    return row && toDispatchOrigin(row);
+  }
+  /** Without a prompt, a queued dispatch may still be waiting behind a human turn. */
+  notifyingDispatchOriginsForTurn(hostId: string, agentId: string, startedAt: number) {
+    return this.db.prepare(`${notifyingDispatchSelect} AND (d.outcome='running' OR
+      (d.outcome IN ('completed','failed','uncertain') AND d.callback_status!='none' AND d.settled_at>=?))`)
+      .all(hostId, agentId, startedAt).map(toDispatchOrigin);
   }
   queueDispatch(id: string) {
     this.db.prepare("UPDATE bot_dispatches SET outcome='queued',updated_at=? WHERE id=? AND outcome='running'").run(Date.now(), id);

@@ -85,6 +85,10 @@ const stream = openStream({
   },
 });
 const thread = computed(() => threads.list.value.find(t => t.workspaceId === threadId.value));
+const waitingDispatches = computed(() => dispatches.list.value.filter(d => d.notifyOnFinish !== false && d.callbackStatus !== "detached"
+  && !d.settledAt && (d.outcome === "queued" || d.outcome === "running")));
+const threadWaitingDispatches = computed(() => waitingDispatches.value.filter(d => d.botWorkspaceId === thread.value?.workspaceId));
+const needsInput = computed(() => threadWaitingDispatches.value.filter(d => d.state === "needs_input").length);
 const members = computed(() => agents.list.value.filter(a => a.workspaceId === thread.value?.workspaceId).sort((a,b) => b.activityAt - a.activityAt));
 const active = computed(() => members.value.find(a => a.key === agentKey.value) ?? members.value[0] ?? null);
 defineExpose({ dock, conversation, agentCount: computed(() => members.value.length) });
@@ -106,7 +110,16 @@ watch(() => active.value?.key, key => {
   readyKey.value = null;
 });
 function push(pane: "chat" | "panel" | "settings") {
-  if (props.isCompact) history.pushState({ litepaseoDetail: true, botPane: pane }, "");
+  if (!props.isCompact) return;
+  const current = history.state?.botPane;
+  if (current === pane) return;
+  if (pane === "chat" && current) {
+    // A link from a panel over chat can reuse that chat; from the list, replace the tool.
+    if (history.state.botDepth === 2) history.back();
+    else history.replaceState({ litepaseoDetail: true, botPane: pane, botDepth: 1 }, "");
+    return;
+  }
+  history.pushState({ litepaseoDetail: true, botPane: pane, botDepth: current ? 2 : 1 }, "");
 }
 function pop() {
   if (!props.isCompact) return;
@@ -124,7 +137,7 @@ function select(id: string) {
   settings.value = false;
   if (id !== threadId.value) agentKey.value = null;
   threadId.value = id;
-  if (!chat.value) push("chat");
+  push("chat");
   chat.value = true;
   if (props.isCompact) panel.value = false;
   void loadMarkstream();
@@ -134,7 +147,8 @@ function back() {
   else if (settings.value) settings.value = false;
   else emit("back");
 }
-watch([link, threads.list], ([id, list]) => {
+watch([link, threads.list, () => props.visible], ([id, list, visible]) => {
+  if (!visible) return;
   if (id && list.some(t => t.workspaceId === id)) {
     select(id);
     link.value = null;
@@ -246,16 +260,31 @@ onUnmounted(() => {
   <section v-if="!state" class="empty"><span class="spinner"></span><p>Connecting to Bot…</p></section>
   <BotOnboarding v-else-if="!config?.enabled || settings" :key="String(config?.enabled)" :state="state" :api="api" :busy="busy" @back="back" @save="save" @repair="manage('repair')" @disable="manage('disable')" />
   <div v-else class="chat-split bot-page">
-    <BotThreadList v-show="!isCompact || (!chat && !panel)" :api="api" :threads="threads.list.value" :agents="agents.list.value" :dispatches="dispatches.list.value" :selected="threadId" :busy="busy"
+    <BotThreadList v-show="!isCompact || (!chat && !panel)" :api="api" :threads="threads.list.value" :agents="agents.list.value" :waiting-dispatches="waitingDispatches" :selected="threadId" :busy="busy"
       @back="back" @new="create()" @select="select" @menu="actions" @error="emit('error', $event)" @restore="update($event, 'restore')"
       :schedule-alerts="alerts.length" @schedules="side = 'Schedules'; if (!panel) togglePanel()"
       @settings="settings = true; push('settings')" @knowledge="togglePanel" />
     <section v-show="!isCompact || (chat && !panel)" class="chat">
-      <template v-if="thread && active">
-        <ChatHeader mode="bot" :agent="active" :thread="{ name: thread.title, pinnedAt: thread.pinned ? thread.updatedAt : 0, branch: null }"
+      <ChatHeader v-if="thread && active" mode="bot" :agent="active" :thread="{ name: thread.title, pinnedAt: thread.pinned ? thread.updatedAt : 0, branch: null }"
           :host-label="host?.label" show-host :parent="null" :subagents="null" :agents="members" :selected-key="active.key" :tabs="tabs"
           @back="back" @select-agent="agentKey = $event" @new-agent="create(true)" @menu="actions(thread)" @knowledge="togglePanel"
           @rename-agent="emit('renameAgent', $event)" @close-agent="emit('closeAgent', $event)" @agent-menu="(a,e) => emit('agentMenu', a, e)" />
+      <div v-if="threadWaitingDispatches.length" class="bot-waiting">
+        <span role="status">
+          <span class="status-dot" :class="needsInput ? 'is-attention' : 'is-waiting'"></span>
+          <template v-if="needsInput">Waiting · {{ needsInput }} need{{ needsInput === 1 ? 's' : '' }} input</template>
+          <template v-else>Waiting on {{ threadWaitingDispatches.length }} agent{{ threadWaitingDispatches.length === 1 ? '' : 's' }}</template>
+        </span>
+        <div class="dispatch-chips">
+          <button v-for="d in threadWaitingDispatches" :key="d.id" class="chat-chip" :class="{ 'is-attention': d.state === 'needs_input' }"
+            :disabled="!d.state || !d.workspaceTitle" :title="d.workspaceTitle || d.title" @click="emit('open', `${d.targetHostId}:${d.targetAgentId}`)">
+            <span>{{ d.hostLabel }} · {{ d.targetProject }}</span>
+            {{ !d.connected ? 'offline' : d.state === 'needs_input' ? 'needs input' : d.outcome }}
+          </button>
+        </div>
+        <button v-if="!panel || side !== 'Dispatched'" class="btn btn-sm" @click="side = 'Dispatched'; if (!panel) togglePanel()">Dispatched</button>
+      </div>
+      <template v-if="thread && active">
         <ConversationView ref="conversation" :key="active.key" :agent="active" :pane-active="!!showing" :timeline-visible="!!showing"
           :api="api" :context="context" :host-label="host?.label ?? ''" :settled="live && host?.state === 'connected' && !active.turnActive"
           :footer-model="footerModel" :suggestions-ready="suggestionsReady" :optimistic="composer.optimistic"
@@ -317,7 +346,18 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.bot-page { container-type: inline-size; }
+.bot-page, .bot-page > .chat { container-type: inline-size; }
+.bot-waiting, .bot-waiting [role=status], .dispatch-chips { display: flex; align-items: center; gap: 6px; }
+.bot-waiting { flex: none; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface-1); font-size: 12px; }
+.bot-waiting [role=status] { white-space: nowrap; font-weight: 500; }
+.dispatch-chips { flex: 1; overflow-x: auto; }
+.dispatch-chips .chat-chip { flex: none; max-width: 260px; background: var(--surface-0); }
+.dispatch-chips .chat-chip:hover { background: var(--selected); }
+.dispatch-chips span { overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
+@container (max-width: 660px) {
+  .bot-waiting { flex-wrap: wrap; justify-content: space-between; }
+  .dispatch-chips { order: 1; flex-basis: 100%; }
+}
 .bot-panel { display: flex; flex-direction: column; width: min(36%, 540px); min-width: 330px; background: var(--surface-1); border-left: 1px solid var(--border); }
 .bot-panel nav { min-height: 44px; display: flex; align-items: center; padding: 4px 6px; gap: 3px; overflow-x: auto; border-bottom: 1px solid var(--border); }
 .bot-panel nav .btn { padding-inline: 6px; white-space: nowrap; }

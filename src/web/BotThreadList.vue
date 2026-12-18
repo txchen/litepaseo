@@ -4,7 +4,7 @@ import { AGENT_STATE_PRIORITY, type AgentState, type AgentSummary, type BotThrea
 import type { Api } from "./use-api.ts";
 import Icon from "./Icon.vue";
 
-const props = defineProps<{ api: Api; scheduleAlerts: number; dispatches: BotDispatch[]; threads: BotThread[]; agents: AgentSummary[]; selected: string | null; busy: boolean }>();
+const props = defineProps<{ api: Api; scheduleAlerts: number; waitingDispatches: BotDispatch[]; threads: BotThread[]; agents: AgentSummary[]; selected: string | null; busy: boolean }>();
 const emit = defineEmits<{ select: [id: string]; new: []; back: []; settings: []; knowledge: []; schedules: []; menu: [t: BotThread]; restore: [t: BotThread]; error: [message: string] }>();
 const archived = shallowRef<BotThread[] | null>(null);
 const offset = ref<number | null>(null), loading = ref(false);
@@ -20,7 +20,7 @@ async function load(start = 0) {
 const dot = (state?: AgentState) => state === "needs_input" ? "attention" : state === "failed" ? "error" : state;
 const activityByThread = computed(() => {
   const result = new Map<string, { count: number; attention: boolean }>();
-  for (const d of props.dispatches) if (!d.settledAt) {
+  for (const d of props.waitingDispatches) {
     const pill = result.get(d.botWorkspaceId) ?? { count: 0, attention: false };
     pill.count++;
     pill.attention ||= d.state === "needs_input";
@@ -31,6 +31,7 @@ const activityByThread = computed(() => {
 const groups = computed(() => {
   const activity = new Map<string, number>();
   const status = new Map<string, AgentState>();
+  for (const [id, { attention }] of activityByThread.value) status.set(id, attention ? "needs_input" : "waiting");
   for (const a of props.agents) if (a.workspaceId) {
     const id = a.workspaceId;
     activity.set(id, Math.max(activity.get(id) ?? 0, a.activityAt));
@@ -87,6 +88,7 @@ p { padding: 12px 4px 4px; }
 .bot-row { border-radius: 7px; }
 .bot-row:hover, .bot-row.chosen { background: var(--surface-3); }
 .bot-row > :first-child { flex: 1; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 5px 2px; }
+.status-dot { display: inline-block; margin-right: 6px; vertical-align: 1px; }
 .attention { color: var(--warn); }
 .archive-drawer { max-height: 50%; overflow: auto; border-top: 1px solid var(--border); }
 @media (max-width: 760px) { .bot-threads { width: 100%; } }

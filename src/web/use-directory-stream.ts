@@ -29,11 +29,13 @@ export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: ()
     ],
   });
   const directoryState = ref<StreamState>("closed");
+  const directorySynced = ref(false);
   const serverVersion = ref("");
   let directoryStream: { close(): void } | null = null;
 
   function openDirectory(composer: Pick<Composer, "resetQueueSync" | "applyQueueSummary">, applyProjectPins: (pins: Record<string, number>) => void) {
     directoryStream?.close();
+    directorySynced.value = false;
     directoryStream = openStream({
       url: () =>
         `/api/stream?queues=1&generation=${encodeURIComponent(agentDirectory.generation)}&since=${agentDirectory.seq}` +
@@ -41,6 +43,7 @@ export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: ()
         `&pgeneration=${encodeURIComponent(directory.emptyGeneration)}&psince=${directory.emptySeq}`,
       onState: (state) => {
         directoryState.value = state;
+        if (state !== "live") directorySynced.value = false;
         if (state === "connecting") composer.resetQueueSync();
         if (state === "unauthorized") onUnauthorized();
       },
@@ -48,7 +51,10 @@ export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: ()
         const message = data as DirectoryMessage;
         if (message.type === "bot-summary") botSummary.value = message;
         else if (message.type === "project-pins") applyProjectPins(message.pins);
-        else if (message.type === "queue-summary") composer.applyQueueSummary(message.summary, message.version);
+        else if (message.type === "queue-summary") {
+          composer.applyQueueSummary(message.summary, message.version);
+          if (agentDirectory.generation) directorySynced.value = true;
+        }
         else if (message.type === "hosts") {
           hosts.value = message.hosts;
           if (message.instanceName !== undefined) instanceName.value = message.instanceName;
@@ -62,7 +68,10 @@ export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: ()
           directory.applyEmptyProjects({ type: "snapshot", generation: message.generation, seq: message.seq, items: message.projects });
         else if (message.type === "empty-projects-changes")
           directory.applyEmptyProjects({ type: "changes", generation: message.generation, seq: message.seq, changes: message.changes });
-        else agentDirectory.apply(message);
+        else {
+          agentDirectory.apply(message);
+          directorySynced.value = true;
+        }
       },
     });
   }
@@ -70,7 +79,8 @@ export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: ()
   function closeDirectory() {
     directoryStream?.close();
     directoryStream = null;
+    directorySynced.value = false;
   }
   onUnmounted(closeDirectory);
-  return { botSummary, hosts, directory, agentDirectory, directoryState, serverVersion, openDirectory, closeDirectory };
+  return { botSummary, hosts, directory, agentDirectory, directoryState, directorySynced, serverVersion, openDirectory, closeDirectory };
 }

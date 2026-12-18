@@ -181,6 +181,7 @@ export class Notifier {
       // An agent that finished starting up without a turn has nothing to announce; one that failed to start does.
       if (!failed && previous.status === "initializing") return;
       if (!failed && (next.state === "waiting" || (next.waitingOn ?? 0) > 0)) return;
+      if (!failed && this.isBot(next.key) && next.workspaceId && this.store.hasActiveBotDispatches(next.hostId, next.workspaceId, next.id)) return;
       this.emitSafely(
         failed ? "turn-failed" : "turn-done",
         next,
@@ -228,6 +229,10 @@ export class Notifier {
     const tag = projectTag(agent);
     const digest = this.digests.get(tag);
     if (digest?.entries.delete(agent.key) && !digest.entries.size) this.flush(tag);
+  }
+
+  private isBot(key: string) {
+    return !!this.hosts.botAgents.get(key);
   }
 
   private hasBotCoordinator(origin: DispatchOrigin): boolean {
@@ -355,7 +360,7 @@ export class Notifier {
     const host = this.hostLabel(hostId);
     const target = entries.find((e) => e.kind === "attention") ?? newest;
     const base = { tag, url: `/?session=${encodeURIComponent(target.agent.key)}`, kind: target.kind, badge: this.waiting.size };
-    if (target.agent.workspaceId && this.hosts.botAgents.get(target.agent.key)) {
+    if (target.agent.workspaceId && this.isBot(target.agent.key)) {
       return { ...base, title: "Bot", url: `/?bot=${encodeURIComponent(target.agent.workspaceId)}`, body: clip(target.detail, 240) };
     }
     if (entries.length === 1) {

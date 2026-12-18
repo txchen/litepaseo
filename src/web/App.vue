@@ -101,12 +101,9 @@ const {
     botLink.value = workspaceId;
     openTab("bot");
   },
-  openSession(key, link) {
-    if (link !== undefined) pendingLink.value = link;
-    select(key);
-  },
+  openSession,
 });
-const { botSummary, hosts, directory, agentDirectory, directoryState, serverVersion, openDirectory, closeDirectory } =
+const { botSummary, hosts, directory, agentDirectory, directoryState, directorySynced, serverVersion, openDirectory, closeDirectory } =
   useDirectoryStream(instanceName, () => signOut("ended"));
 
 const selectedThread = ref<string | null>(null),
@@ -158,7 +155,12 @@ watch([tab, selectedThread, () => botSummary.value?.enabled, authenticated], asy
 const botPage = ref<InstanceType<typeof BotPage> | null>(null);
 const botAgent = shallowRef<AgentSummary | null>(null);
 const botReady = ref<string | null>(null);
-watch(tab, next => {
+function unwindBotPanes() {
+  // Keep the ordinary detail entry for the destination, not Bot's nested panes.
+  if (compact.matches && history.state?.botPane) history.go(-(history.state.botDepth ?? 1));
+}
+watch(tab, (next, previous) => {
+  if (previous === "bot") unwindBotPanes();
   if (next !== "bot") {
     botAgent.value = null;
     botReady.value = null;
@@ -466,7 +468,10 @@ function selectThread(key: string) {
 // An agent that arrives after its selection (new session, notification tap) finds its thread;
 // a thread whose agent is not known yet picks one when it arrives.
 watch(active, (a) => {
-  if (a?.workspaceId && !selectedThread.value) selectedThread.value = `${a.hostId}:${a.workspaceId}`;
+  if (a?.workspaceId && !selectedThread.value) {
+    selectedThread.value = `${a.hostId}:${a.workspaceId}`;
+    if (!pendingLink.value) showConversation();
+  }
 });
 watch(threadAgents, (list) => {
   if (selectedThread.value && list.length && !list.some((a) => a.key === selectedKey.value))
@@ -474,7 +479,7 @@ watch(threadAgents, (list) => {
 });
 
 function openDetail() {
-  if (!detailOpen.value && compact.matches) history.pushState({ litepaseoDetail: true }, "");
+  if (compact.matches && !history.state?.litepaseoDetail) history.pushState({ litepaseoDetail: true }, "");
   detailOpen.value = true;
 }
 function closeDetail() {
@@ -485,6 +490,7 @@ function onPopState() {
   if (detailOpen.value && !history.state?.litepaseoDetail) {
     detailOpen.value = false;
     newSession.value = null;
+    botLink.value = null;
   }
 }
 window.addEventListener("popstate", onPopState);
@@ -845,13 +851,40 @@ const viewingConversation = computed(
     !terminalActive.value,
 );
 
-function openSession(key: string) {
-  if (!agentDirectory.get(key)) { error.value = "Session is no longer available."; return; }
+function sessionUnavailable(key: string) {
+  // Wait for the current stream connection's agent sync, not a stale pre-pause generation.
+  if (directoryState.value !== "live" || !directorySynced.value || agentDirectory.get(key)) return false;
+  const state = hostStates.value.get(key.split(":", 1)[0]);
+  return state === undefined || state === "connected";
+}
+let deferredSession: string | null = null;
+watch([directoryState, directorySynced, agentDirectory.version, hostStates, selectedKey, tab], () => {
+  const key = deferredSession;
+  if (!key) return;
+  if (key !== selectedKey.value || tab.value !== "chat" || agentDirectory.get(key)) deferredSession = null;
+  else if (sessionUnavailable(key)) {
+    deferredSession = null;
+    selectedKey.value = null;
+    pendingLink.value = null;
+    error.value = "Session is no longer available.";
+    if (compact.matches && detailOpen.value) closeDetail();
+  }
+});
+function openSession(key: string, link: typeof pendingLink.value = null) {
+  if (sessionUnavailable(key)) { error.value = "Session is no longer available."; return; }
+  // A notification can arrive before the directory snapshot. Keep its exact key until then.
+  deferredSession = agentDirectory.get(key) ? null : key;
+  pendingLink.value = link;
   select(key);
   showConversation();
+  if (compact.matches) panel.value = null;
+}
+function openKnownSession(key: string) {
+  if (!agentDirectory.get(key)) { error.value = "Session is no longer available."; return; }
+  openSession(key);
 }
 const navigation = useSessionNavigation(agentDirectory, () =>
-  viewingConversation.value && !newSession.value ? active.value?.key ?? null : null, openSession);
+  viewingConversation.value && !newSession.value ? active.value?.key ?? null : null, openKnownSession);
 const pendingJump = shallowRef<{ key: string; seq: number; epoch: string } | null>(null);
 async function openMatch(key: string, seq: number, epoch: string) {
   if (!agentDirectory.get(key)) { error.value = "Session is no longer available."; return; }
@@ -942,6 +975,7 @@ trackViewingPresence(() => {
   return timelineVisible.value ? active.value?.key ?? null : visibleBot.value?.key ?? null;
 }, () => authenticated.value);
 
+if (history.state?.litepaseoDetail) history.replaceState(null, "");
 void loadAuth();
 const waiting = computed(() => {
   agentDirectory.version.value;
@@ -1051,12 +1085,14 @@ onUnmounted(() => {
         <Icon name="refresh" :size="15" /><span>LitePaseo {{ serverVersion }} is installed. Reload to use it.</span
         ><button class="btn btn-sm" @click="reloadPage">Reload</button>
       </div>
-      <div v-if="error" class="toast" role="alert">
-        <Icon name="alert" :size="15" /><span>{{ error }}</span
-        ><button class="icon-btn" aria-label="Dismiss" @click="error = ''">
-          <Icon name="close" :size="14" />
-        </button>
-      </div>
+      <Teleport to="body" :disabled="!isCompact || detailOpen">
+        <div v-if="error" class="toast" role="alert">
+          <Icon name="alert" :size="15" /><span>{{ error }}</span
+          ><button class="icon-btn" aria-label="Dismiss" @click="error = ''">
+            <Icon name="close" :size="14" />
+          </button>
+        </div>
+      </Teleport>
 
       <Settings
         v-if="tab === 'settings'"
@@ -1085,7 +1121,7 @@ onUnmounted(() => {
         ref="botPage" v-model:link="botLink" :api="api" :action="action" :busy="busy" :hosts="hosts"
         :is-compact="isCompact" :visible="!isCompact || detailOpen" :suggestions-ready="suggestionsReady" :composer="composer"
         :on-add-to-chat="addTimelineTextToChat" :on-send-to-chat="sendTimelineTextToChat"
-        @open="openSession" @view="botAgent = $event" @ready="botReady = $event" @back="closeDetail" @timeline-click="onTimelineClick"
+        @open="openKnownSession" @view="botAgent = $event" @ready="botReady = $event" @back="closeDetail" @timeline-click="onTimelineClick"
         @error="error = $event" @unauthorized="signOut('ended')" @rename-agent="renamingAgent = $event"
         @close-agent="closeAgent" @agent-menu="openAgentTabMenu"
       />
@@ -1289,6 +1325,7 @@ onUnmounted(() => {
       </section>
 
       <section v-else-if="tab === 'chat' && pendingSelection" class="empty">
+        <button class="icon-btn back" aria-label="Back to sessions" @click="closeDetail"><Icon name="back" :size="18" /></button>
         <span class="spinner"></span>
         <p>Starting session…</p>
       </section>
@@ -1381,7 +1418,7 @@ onUnmounted(() => {
       :recent="navigation.recent.value"
       :start-recent="startRecent"
       :picker="commandPicker"
-      @select-agent="openSession"
+      @select-agent="openKnownSession"
       @jump="openMatch"
       @reopen="reopenArchived"
       :hosts="hosts"

@@ -403,6 +403,14 @@ export class Store {
     return this.db.prepare(`${dispatchSelect}${where} ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?`)
       .all(...args, filter.limit ?? -1, filter.offset ?? 0).map(toDispatch);
   }
+  hasActiveBotDispatches(botHostId: string, botWorkspaceId: string, botAgentId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM bot_dispatches d
+      JOIN bot_threads t ON t.workspace_id=d.bot_workspace_id AND t.host_id=d.bot_host_id
+      WHERE d.bot_host_id=? AND d.bot_workspace_id=? AND d.bot_agent_id=?
+      AND d.notify_on_finish=1 AND d.callback_status!='detached'
+      AND (${activeDispatch} OR d.callback_status='pending')
+      AND t.archived_at IS NULL AND t.deleted_at IS NULL LIMIT 1`).get(botHostId, botWorkspaceId, botAgentId);
+  }
   dispatchOrigin(botHostId: string, host: string, workspace: string) {
     return this.db.prepare(`SELECT t.workspace_id AS workspaceId,t.title FROM bot_dispatches d JOIN bot_threads t
       ON d.bot_workspace_id=t.workspace_id AND t.host_id=d.bot_host_id WHERE d.bot_host_id=? AND d.target_host_id=?

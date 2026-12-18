@@ -582,6 +582,61 @@ function dispatch(t: ReturnType<typeof setup>, notifyOnFinish = true) {
   return bot;
 }
 
+test("Bot waits silently for notifying dispatches, then pushes its final summary", async ctx => {
+  const t = setup(async () => [fromUser(), reply("Final summary")]);
+  ctx.after(t.cleanup);
+  t.subscribe("phone");
+  const bot = dispatch(t);
+  endTurn(t, bot);
+  await t.settle();
+  assert.equal(t.sent.length, 0, "running");
+  t.store.queueDispatch("dispatch");
+  endTurn(t, { ...bot, unread: true });
+  await t.settle();
+  assert.equal(t.sent.length, 0, "queued");
+  t.store.settleDispatch("dispatch", "completed", null, "report");
+  endTurn(t, bot);
+  await t.settle();
+  assert.equal(t.sent.length, 0, "callback pending");
+  t.store.finishCallback("dispatch", "delivered");
+  endTurn(t, bot);
+  await t.settle();
+  assert.deepEqual(t.sent.map(s => [s.message.kind, s.message.url, s.message.body]), [["turn-done", "/?bot=thread", "Final summary"]]);
+});
+
+test("hasActiveBotDispatches only suppresses the dispatching agent on its host and active thread", ctx => {
+  const t = setup();
+  ctx.after(t.cleanup);
+  dispatch(t);
+  const thread = t.store.botThread("thread")!;
+  assert.equal(t.store.hasActiveBotDispatches("h", "thread", "bot"), true);
+  assert.equal(t.store.hasActiveBotDispatches("h", "thread", "other"), false);
+  assert.equal(t.store.hasActiveBotDispatches("other", "thread", "bot"), false);
+  assert.equal(t.store.hasActiveBotDispatches("h", "other", "bot"), false);
+  t.store.saveBotThread({ ...thread, archivedAt: 2 });
+  assert.equal(t.store.hasActiveBotDispatches("h", "thread", "bot"), false);
+  t.store.saveBotThread({ ...thread, deletedAt: 2 });
+  assert.equal(t.store.hasActiveBotDispatches("h", "thread", "bot"), false);
+});
+
+test("Bot failures and attention still notify while waiting; detached and non-notifying work do not delay completion", async ctx => {
+  const t = setup();
+  ctx.after(t.cleanup);
+  t.subscribe("phone");
+  const bot = dispatch(t);
+  endTurn(t, { ...bot, status: "error" });
+  await t.settle();
+  endTurn(t, { ...bot, attention: true, state: "needs_input" });
+  await t.settle();
+  assert.deepEqual(t.sent.map(s => s.message.kind), ["turn-failed", "attention"]);
+  t.store.detachCallbacks("h");
+  t.store.insertDispatch({ ...t.store.dispatch("dispatch")!, id: "silent", notifyOnFinish: false, triggerMessageId: "silent" });
+  t.tick(PROJECT_COOLDOWN_MS);
+  endTurn(t, { ...bot, activityAt: 1000 + PROJECT_COOLDOWN_MS });
+  await t.settle();
+  assert.equal(t.sent[2].message.kind, "turn-done");
+});
+
 test("Bot worker notifications stay suppressed across callback delivery, but the Bot summary reaches the user", async ctx => {
   const t = setup(async id => id === "bot" ? [fromUser("callback"), reply("Bot summary")] : [fromUser("provider", "trigger")]);
   ctx.after(t.cleanup);

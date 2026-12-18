@@ -1560,10 +1560,15 @@ try {
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   const codeInput = page.getByLabel("Authenticator code");
   await codeInput.waitFor();
+  // A notification delivered while signed out must survive the login form.
+  await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", {
+    data: { type: "open-session", key: "alpha:shared-id" },
+  })));
   // The enrollment code is spent; the next step's code is accepted (±1 step window).
   await page.getByLabel("Server access token").fill(readFileSync(join(directory, "token"), "utf8"));
   await codeInput.fill(totp(secret, step + 1));
   await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.locator(".chat-title")).toHaveText("alpha conversation");
   await page.getByRole("button", { name: "Schedules" }).waitFor();
   assert.deepEqual(errors, []);
 
@@ -1583,9 +1588,27 @@ try {
   botPage.on("pageerror", e => errors.push(e.message));
   const botThread = { workspaceId: "release", hostId: "coordinator", title: "Release checks", pinned: false, createdAt: 1 };
   const worker = summary("beta", [{ id: "p", name: "Approve", kind: "tool" }]);
-  await botPage.route("**/api/stream**", route => route.fulfill(sse(hostsEvent, workspacesEvent,
-    { type: "bot-summary", enabled: true, counts: { running: 0, needs_input: 1, review: 0 }, dispatchedNeedsInput: 1, alerts: [] },
-    { type: "snapshot", generation: "ordinary", seq: 1, agents: [worker] })));
+  const dispatch = { id: "check", botWorkspaceId: "release", targetHostId: "beta", targetWorkspaceId: worker.workspaceId,
+    targetAgentId: worker.id, targetProject: "infra", hostLabel: "Beta", platform: "darwin", workspaceTitle: "Build release",
+    state: "needs_input", outcome: "running", connected: true, notifyOnFinish: true, callbackStatus: "none", createdAt: Date.now() };
+  const ownStates = { running: "running", failed: "error", needs_input: "attention" };
+  const ownThreads = Object.keys(ownStates).map(state => ({ ...botThread, workspaceId: state, title: `Bot ${state}` }));
+  // Keep the mock directory live after its snapshot, like the server's SSE connection.
+  await botPage.addInitScript(() => {
+    const request = window.fetch;
+    window.fetch = async (url, options) => {
+      const response = await request(url, options);
+      if (!String(url).startsWith("/api/stream?")) return response;
+      return new Response(response.body.pipeThrough(new TransformStream(), { preventClose: true, signal: options.signal }));
+    };
+  });
+  let directoryGate;
+  await botPage.route("**/api/stream**", async route => {
+    await directoryGate;
+    await route.fulfill(sse(hostsEvent, workspacesEvent,
+      { type: "bot-summary", enabled: true, counts: { running: 0, needs_input: 1, review: 0 }, dispatchedNeedsInput: 1, alerts: [] },
+      { type: "snapshot", generation: "ordinary", seq: 1, agents: [worker, helper, summary("alpha", [])] }));
+  });
   let botSchedule, archiveChoice, scheduleSeq = 0;
   const botRuns = [];
   await botPage.route("**/api/bot/schedules**", route => {
@@ -1608,20 +1631,47 @@ try {
   await botPage.route("**/api/bot/stream**", route => route.fulfill(sse(
     { type: "schedules", generation: "schedules", seq: scheduleSeq, snapshot: botSchedule ? [botSchedule] : [] },
     { type: "state", state: { config: { enabled: true, hostId: "coordinator" }, hosts: [] } },
-    { type: "threads", generation: "threads", seq: 1, snapshot: [{ ...botThread, workspaceId: "other", title: "Other thread" }, botThread] },
-    { type: "agents", generation: "agents", seq: 0, snapshot: [] },
-    { type: "dispatches", generation: "dispatches", seq: 1, snapshot: [{ id: "check", botWorkspaceId: "release", targetHostId: "beta",
-      targetWorkspaceId: worker.workspaceId, targetAgentId: worker.id, targetProject: "infra", hostLabel: "Beta", platform: "darwin",
-      workspaceTitle: "Build release", state: "needs_input", outcome: "running", connected: true, callbackStatus: "none", createdAt: Date.now() }] })));
+    { type: "threads", generation: "threads", seq: 1, snapshot: [{ ...botThread, workspaceId: "other", title: "Other thread" }, botThread, ...ownThreads] },
+    { type: "agents", generation: "agents", seq: 0, snapshot: ["other", "release", ...Object.keys(ownStates)].map(id => ({
+      ...summary("coordinator", []), key: `coordinator:${id}`, id, workspaceId: id, unread: id === "other", state: ownStates[id] ? id : "done",
+    })) },
+    { type: "dispatches", generation: "dispatches", seq: 1, snapshot: [dispatch,
+      ...ownThreads.map(t => ({ ...dispatch, id: t.workspaceId, botWorkspaceId: t.workspaceId, state: "running" })),
+      { ...dispatch, id: "offline", state: null, connected: false, targetProject: "offline worker" },
+      { ...dispatch, id: "unavailable", state: "running", workspaceTitle: null, targetProject: "missing workspace" },
+      { ...dispatch, id: "silent", botWorkspaceId: "other", notifyOnFinish: false, workspaceTitle: "Silent" },
+      { ...dispatch, id: "detached", botWorkspaceId: "other", callbackStatus: "detached", workspaceTitle: "Detached" },
+      { ...dispatch, id: "queue", targetAgentId: helper.id, botWorkspaceId: "other", state: "done", outcome: "queued" },
+      { ...dispatch, id: "old", workspaceTitle: "Earlier", botWorkspaceId: "other", outcome: "completed", settledAt: Date.now() },
+    ] })));
   await botPage.route("**/api/bot/dispatch-origin?*", route => route.fulfill({ json: botThread }));
   await botPage.route("**/timeline/stream*", route => route.fulfill(sse({ type: "ops", ops: [] })));
   await botPage.goto(`http://127.0.0.1:${port}`);
   await botPage.getByRole("button", { name: "Bot", exact: true }).click();
   await expect(botPage).toHaveTitle(/^\(1\)/);
+  await expect(botPage.locator(".bot-row", { hasText: "Other thread" }).locator(".status-dot.is-waiting")).toBeVisible();
+  await expect(botPage.locator(".bot-row", { hasText: "Release checks" }).locator(".status-dot.is-attention")).toBeVisible();
+  for (const [state, dot] of Object.entries(ownStates)) {
+    const row = botPage.locator(".bot-row", { hasText: `Bot ${state}` });
+    await expect(row.locator(`.status-dot.is-${dot}`)).toBeVisible();
+    await expect(row.locator(".badge")).toContainText("↗ 1");
+  }
+  const waitingBar = botPage.locator(".bot-waiting");
+  await expect(waitingBar).toContainText("Waiting on 1 agent");
+  await expect(waitingBar.getByRole("button", { name: /Beta · infra.*queued/ })).toBeVisible();
+  await expect(waitingBar.locator(".chat-chip")).toHaveCount(1);
+  await expect(botPage.getByLabel("Dispatched agents")).toContainText("Silent");
+  await expect(botPage.getByLabel("Dispatched agents")).toContainText("Detached");
   await botPage.getByRole("button", { name: "All threads" }).click();
   await botPage.getByRole("button", { name: /darwin.*Build release.*needs input/ }).click();
   await botPage.getByRole("button", { name: "← Bot · Release checks" }).click();
   await expect(botPage.locator(".bot-row.chosen")).toContainText("Release checks");
+  await expect(waitingBar).toContainText("Waiting · 1 needs input");
+  await expect(waitingBar.getByRole("button", { name: /offline worker.*offline/ })).toBeDisabled();
+  await expect(waitingBar.getByRole("button", { name: /missing workspace/ })).toBeDisabled();
+  await waitingBar.getByRole("button", { name: /Beta · infra.*needs input/ }).click();
+  await expect(botPage.locator(".agent-tab.chosen")).toContainText(worker.title);
+  await botPage.getByRole("button", { name: "← Bot · Release checks" }).click();
   await botPage.locator(".bot-panel").getByRole("button", { name: /Schedules/ }).click();
   const schedulesPanel = botPage.getByLabel("Bot schedules");
   await schedulesPanel.getByRole("button", { name: "Create schedule" }).click();
@@ -1656,6 +1706,129 @@ try {
   await boundDialog.getByRole("button", { name: "Retarget schedules & archive" }).click();
   await expect(boundDialog).toBeHidden();
   assert.deepEqual(archiveChoice, { scheduleAction: "retarget", retargetWorkspaceId: "other" });
+
+  // A suspended mobile PWA may get only the cached tap, or both it and the worker message.
+  await botPage.setViewportSize({ width: 390, height: 844 });
+  const cacheTap = data => botPage.evaluate(async payload => {
+    const tap = { at: Date.now(), id: crypto.randomUUID(), ...payload };
+    await (await caches.open("litepaseo-nav")).put(`/__sw-pending-nav?id=${tap.id}`, new Response(JSON.stringify(tap)));
+    return tap;
+  }, data);
+  const tapConsumed = id => botPage.waitForFunction(async id => {
+    const keys = await (await caches.open("litepaseo-nav")).keys("/__sw-pending-nav", { ignoreSearch: true });
+    return !keys.some(key => !id || new URL(key.url).searchParams.get("id") === id);
+  }, id);
+  const workerMessage = data => botPage.evaluate(payload => {
+    navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: payload }));
+  }, data);
+  const focusApp = () => botPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const revealApp = () => botPage.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const back = () => botPage.evaluate(() => history.back());
+  const mobileTitle = botPage.locator(".detail-open .chat:visible .chat-title");
+  const botTap = { type: "open-bot", workspaceId: "release" };
+  const sessionTap = { type: "open-session", key: helper.key };
+  // Cold enter: hold the directory until the notification has selected a non-default agent.
+  const gate = Promise.withResolvers();
+  directoryGate = gate.promise;
+  await cacheTap(sessionTap);
+  await botPage.reload();
+  await expect(botPage.locator(".detail-open .empty")).toContainText("Starting session");
+  await expect(botPage.getByRole("button", { name: "Back to sessions" })).toBeVisible();
+  gate.resolve();
+  await expect(mobileTitle).toHaveText("beta conversation");
+  await expect(botPage.locator(".agent-tab.chosen")).toContainText(helper.title);
+  await tapConsumed();
+  await workerMessage({ type: "open-session", key: "beta:missing" });
+  await expect(botPage.locator(".toast[role=alert]")).toHaveText("Session is no longer available.");
+  await expect(mobileTitle).toHaveText("beta conversation");
+  await botPage.getByRole("button", { name: "Dismiss", exact: true }).click();
+  for (const invalid of [{ ...botTap, at: Date.now() - 31_000 }, { ...botTap, workspaceId: 42 }]) {
+    await cacheTap(invalid);
+    await focusApp();
+    await tapConsumed();
+    await expect(mobileTitle).toHaveText("beta conversation");
+  }
+  // Consuming an earlier postMessage must leave the next tap available for resume.
+  const firstTap = await cacheTap({ type: "open-session", key: "alpha:shared-id" });
+  const cachedBot = await cacheTap(botTap);
+  await workerMessage(firstTap);
+  await tapConsumed(firstTap.id);
+  await expect(mobileTitle).toHaveText("alpha conversation");
+  await revealApp();
+  await expect(mobileTitle).toHaveText(botThread.title);
+  await waitingBar.getByRole("button", { name: "Dispatched" }).click();
+  await expect(botPage.getByLabel("Dispatched agents")).toBeVisible();
+  // A late postMessage for the same tap must not reopen the chat over the panel.
+  await workerMessage(cachedBot);
+  await expect(botPage.getByLabel("Dispatched agents")).toBeVisible();
+  await cacheTap({ type: "open-bot", workspaceId: "other" });
+  await focusApp();
+  await expect(mobileTitle).toHaveText("Other thread");
+  await back();
+  await expect(botPage.locator(".detail-open .bot-threads")).toBeVisible();
+  await botPage.getByRole("button", { name: "Bot settings" }).click();
+  await expect(botPage.locator(".bot-setup")).toBeVisible();
+  await workerMessage(await cacheTap(botTap));
+  await tapConsumed();
+  await expect(mobileTitle).toHaveText(botThread.title);
+  await back();
+  await expect(botPage.locator(".detail-open .bot-threads")).toBeVisible();
+  await focusApp();
+  await revealApp();
+  await botPage.locator(".bot-row").getByRole("button", { name: "Other thread", exact: true }).click();
+  await expect(mobileTitle).toHaveText("Other thread");
+  await cacheTap(sessionTap);
+  await focusApp();
+  await expect(botPage.locator(".detail-open .agent-tab.chosen")).toContainText(helper.title);
+  await back();
+  await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
+  await botPage.getByRole("button", { name: "Settings", exact: true }).click();
+  await workerMessage({ type: "open-session", key: "alpha:shared-id" });
+  await expect(mobileTitle).toHaveText("alpha conversation");
+  await workerMessage(sessionTap);
+  await expect(botPage.locator(".detail-open .agent-tab.chosen")).toContainText(helper.title);
+  await back();
+  await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
+  await botPage.getByRole("button", { name: "Kanban", exact: true }).click();
+  await expect(botPage.locator(".board-view")).toBeVisible();
+  await workerMessage({ type: "open-session", key: "alpha:shared-id" });
+  await expect(mobileTitle).toHaveText("alpha conversation");
+  const beforeLoad = await cacheTap(sessionTap);
+  const authGate = Promise.withResolvers();
+  await botPage.route("**/api/auth", async route => { await authGate.promise; await route.continue(); }, { times: 1 });
+  await botPage.goto(`http://127.0.0.1:${port}/?bot=release`);
+  await cacheTap(sessionTap);
+  authGate.resolve();
+  await tapConsumed(beforeLoad.id);
+  await expect(mobileTitle).toHaveText(botThread.title);
+  assert.equal(new URL(botPage.url()).search, "");
+  await focusApp();
+  await expect(botPage.locator(".detail-open .agent-tab.chosen")).toContainText(helper.title);
+  await botPage.waitForFunction(() => history.state?.litepaseoDetail && !history.state.botPane);
+  // A reload keeps history.state, but the next detail still needs its own Back entry.
+  await botPage.reload();
+  await expect(botPage.getByRole("button", { name: "Bot", exact: true })).toBeVisible();
+  await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
+  assert.equal(await botPage.evaluate(() => history.state), null);
+  await cacheTap({ ...botTap, at: Date.now() + 3_000 });
+  await cacheTap(sessionTap); // Older despite being stored last.
+  await focusApp();
+  await expect(mobileTitle).toHaveText(botThread.title);
+  await tapConsumed();
+  // Leaving nested Bot panes via a non-notification path also keeps just one detail entry.
+  await waitingBar.getByRole("button", { name: "Dispatched" }).click();
+  await expect(botPage.getByLabel("Dispatched agents")).toBeVisible();
+  await botPage.keyboard.press("n");
+  await expect(botPage.locator("section.new-session")).toBeVisible();
+  await botPage.waitForFunction(() => history.state?.litepaseoDetail && !history.state.botPane);
+  await back();
+  await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
+  // A stale cold link must also resolve after the first snapshot, not strand the PWA.
+  await botPage.goto(`http://127.0.0.1:${port}/?session=beta%3Amissing`);
+  await expect(botPage.locator(".toast[role=alert]")).toHaveText("Session is no longer available.");
+  await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
+  await expect(botPage.locator(".toast[role=alert]")).toBeVisible();
+  await expect(botPage.getByText("Starting session…")).toHaveCount(0);
   await botPage.close();
 
   // Brave refuses push until a setting is on; the error names that setting, not the raw one.

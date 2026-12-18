@@ -1,5 +1,5 @@
 // LitePaseo service worker: delivers push notifications and opens the right session on tap.
-// It deliberately caches nothing: every screen is live data from the console server.
+// Only the pending tap is cached; every screen is live data from the console server.
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
@@ -44,12 +44,25 @@ self.addEventListener("notificationclick", (event) => {
   const key = url.searchParams.get("session");
   event.waitUntil(
     (async () => {
+      const at = Date.now();
+      const id = `${at}-${Math.random().toString(36).slice(2)}`;
+      const nav = bot ? { type: "open-bot", workspaceId: bot, at, id }
+        : key ? { type: "open-session", key, at, id } : null;
+      // A suspended PWA can miss postMessage, or resume before focus() resolves.
+      if (nav) {
+        try {
+          const cache = await caches.open("litepaseo-nav");
+          await cache.put(`/__sw-pending-nav?id=${id}`, new Response(JSON.stringify(nav)));
+        } catch { /* Storage may be unavailable. Still focus or open the app. */ }
+      }
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      for (const client of windows) {
-        if (new URL(client.url).origin !== url.origin) continue;
-        await client.focus();
-        if (bot) client.postMessage({ type: "open-bot", workspaceId: bot });
-        else if (key) client.postMessage({ type: "open-session", key });
+      const priority = client => (client.visibilityState === "visible" ? 2 : 0) + (client.focused ? 1 : 0);
+      const candidates = windows.filter(client => {
+        try { return new URL(client.url).origin === url.origin; } catch { return false; }
+      });
+      for (const client of candidates.sort((a, b) => priority(b) - priority(a))) {
+        try { await client.focus(); } catch { continue; }
+        if (nav) client.postMessage(nav);
         return;
       }
       await self.clients.openWindow(url.href);

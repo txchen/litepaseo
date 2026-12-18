@@ -58,6 +58,54 @@ export function useAppSession({ onEnter, onSignedOut, openSession, openBot }: {
   }
   let pendingBot: string | null = null;
   let pendingNotificationSession: string | null = null;
+  const pendingPath = "/__sw-pending-nav";
+  const pageLoadAt = performance.timeOrigin;
+  let navQueue = Promise.resolve();
+  let lastTap = "", lastTapAt = 0;
+  type Tap = ({ type: "open-bot"; workspaceId: string } | { type: "open-session"; key: string }) & { id?: string; at?: number };
+  function validTap(data: Tap | null) {
+    const id = data?.type === "open-bot" ? data.workspaceId : data?.type === "open-session" ? data.key : null;
+    return typeof id === "string" && !!id.trim();
+  }
+  function routeNotification(data: Tap) {
+    const bot = data.type === "open-bot";
+    const id = bot ? data.workspaceId : data.key;
+    // Focus and postMessage can arrive in either order, even across consecutive taps.
+    const tap = data.id || (data.at ? `${data.at}:${data.type}:${id}` : "");
+    if ((tap && tap === lastTap) || (data.at !== undefined && data.at < lastTapAt)) return;
+    lastTap = tap;
+    lastTapAt = data.at ?? Date.now();
+    if (authenticated.value) {
+      if (bot) openBot(id);
+      else openSession(id);
+    } else {
+      pendingBot = bot ? id : null;
+      pendingNotificationSession = bot ? null : id;
+    }
+  }
+  function claimPendingNav(clearOnly = false) {
+    // Serialize focus/visibility claims. URL navigation only supersedes pre-load taps.
+    if (clearOnly) lastTapAt = Math.max(lastTapAt, pageLoadAt);
+    navQueue = navQueue.then(async () => {
+      if (typeof caches === "undefined") return;
+      const cache = await caches.open("litepaseo-nav");
+      let newest: (Tap & { at: number }) | undefined;
+      for (const request of await cache.keys(pendingPath, { ignoreSearch: true })) {
+        const response = await cache.match(request);
+        if (!response) continue;
+        const data = await response.json().catch(() => null);
+        if (clearOnly) {
+          if (Number.isFinite(data?.at) && data.at <= pageLoadAt) await cache.delete(request);
+          continue;
+        }
+        if (!await cache.delete(request) || !Number.isFinite(data?.at) || !validTap(data)) continue;
+        const age = Date.now() - data.at;
+        if (age >= -5_000 && age <= 30_000 && (!newest || data.at >= newest.at)) newest = data;
+      }
+      if (newest) routeNotification(newest);
+    }).catch(() => { /* Cache Storage is optional; discard unreadable entries. */ });
+    return navQueue;
+  }
   async function enter() {
     authenticated.value = true;
     error.value = "";
@@ -73,8 +121,12 @@ export function useAppSession({ onEnter, onSignedOut, openSession, openBot }: {
     // A notification tap opens /?session=<key>; select it once and clean the address.
     // A file link opened in a new tab adds &file= (or &dir=): open it once the session is shown.
     const search = new URLSearchParams(location.search);
-    const bot = pendingBot || search.get("bot");
-    const wanted = pendingNotificationSession || search.get("session");
+    const urlBot = search.get("bot"), urlSession = search.get("session");
+    const hasPendingPostLoad = !!(pendingBot || pendingNotificationSession) && lastTapAt > pageLoadAt;
+    const hasUrlTarget = !!(urlBot || urlSession) && !hasPendingPostLoad;
+    const bot = hasUrlTarget ? urlBot : pendingBot;
+    const wanted = hasUrlTarget ? urlSession : pendingNotificationSession;
+    void claimPendingNav(hasUrlTarget);
     pendingBot = null;
     pendingNotificationSession = null;
     if (bot) {
@@ -87,20 +139,24 @@ export function useAppSession({ onEnter, onSignedOut, openSession, openBot }: {
     }
   }
   function onServiceWorkerMessage(event: MessageEvent) {
-    if (event.data?.type === "open-bot" && event.data.workspaceId) {
-      pendingNotificationSession = null;
-      if (authenticated.value) openBot(event.data.workspaceId);
-      else pendingBot = event.data.workspaceId;
-      return;
+    const data = event.data;
+    if (!validTap(data) || (data.at !== undefined && !Number.isFinite(data.at))) return;
+    routeNotification(data);
+    if (typeof data.id === "string" && data.id && typeof caches !== "undefined") {
+      void caches.open("litepaseo-nav").then(cache => cache.delete(`${pendingPath}?id=${encodeURIComponent(data.id)}`)).catch(() => {});
     }
-    if (event.data?.type !== "open-session") return;
-    pendingBot = null;
-    const key = String(event.data.key || "");
-    if (!key) return;
-    if (authenticated.value) openSession(key);
-    else pendingNotificationSession = key;
+  }
+  function onFocus() { void claimPendingNav(); }
+  function onVisibilityChange() {
+    if (document.visibilityState === "visible") void claimPendingNav();
   }
   navigator.serviceWorker?.addEventListener("message", onServiceWorkerMessage);
-  onUnmounted(() => navigator.serviceWorker?.removeEventListener("message", onServiceWorkerMessage));
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("focus", onFocus);
+  onUnmounted(() => {
+    navigator.serviceWorker?.removeEventListener("message", onServiceWorkerMessage);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("focus", onFocus);
+  });
   return { authInfo, authenticated, instanceName, instanceLabel, board, suggestionsReady, autoTitleReady, api, action, busy, error, loadAuth, login, signOut };
 }

@@ -27,7 +27,7 @@
   <img src="docs/images/readme-dark.png" alt="LitePaseo showing multi-host workspaces, syntax-highlighted code with wrap/copy actions, usage indicators, and model, thinking, and access controls in the composer." width="1280" />
 </picture>
 
-*Multi-host workspaces, Bot & Kanban navigation, usage summary, and full agent controls in one lightweight console. Shown with demo data.*
+*Multi-host workspaces, Bot & Tasks navigation, usage summary, and full agent controls in one lightweight console. Shown with demo data.*
 
 ---
 
@@ -75,7 +75,7 @@ An agent dashboard stays open all day. In our local comparison against the **off
 | Browser memory | **55–73% less** sampled peak PSS |
 | Compressed JS + CSS | **92% less** — 290 KiB vs. 3,764 KiB |
 
-Browser streams carry only changed rows, idle sessions stop polling, heavy views (Bot, Kanban, Interactive UI, terminals) load lazily, and everything ships in one npm package with SQLite built in. **[Benchmark & methodology →](docs/performance-plan.md)**
+Browser streams carry only changed rows, idle sessions stop polling, heavy views (Bot, Tasks, Interactive UI, terminals) load lazily, and everything ships in one npm package with SQLite built in. **[Benchmark & methodology →](docs/performance-plan.md)**
 
 ---
 
@@ -83,7 +83,7 @@ Browser streams carry only changed rows, idle sessions stop polling, heavy views
 
 | Area | What's included |
 | --- | --- |
-| **Multi-host console** | Connect multiple Paseo daemons (direct, pairing offer, SSH), live **Kanban Board**, **Command Center (`Cmd/Ctrl+K`)**, archived workspace & agent search/restore, conversation forking, CLI session import, and cross-host quota forecasts. |
+| **Multi-host console** | Connect multiple Paseo daemons (direct, pairing offer, SSH), drag-and-drop **Tasks** with live Bot & agent status, **Command Center (`Cmd/Ctrl+K`)**, archived workspace & agent search/restore, conversation forking, CLI session import, and cross-host quota forecasts. |
 | **Fast reading & composer** | Instant thread switching with preserved scroll anchors, mid-chat provider switching, cross-provider Model Picker (`Cmd/Ctrl+/`), Agent Profiles, native message queues / Steer / Interrupt, Rewind, prompt outline, selection quotes, and auto-resized image/file attachments. |
 | **Code, Git & terminals** | Diff / commit / PR **Changes** panel with inline review comments, searchable **Files** viewer, xterm terminals, and `paseo.json` script runner with public HTTPS tunnels. |
 | **Mobile PWA, Voice & AI helper** | Installable PWA with per-device Web Push & reliable deep links, centralized **Voice input** (Realtime / Whisper), **AI helper** (next-message suggestions & auto-title via OpenAI-compatible API or local Pi CLI), TOTP 2FA, and Cloudflare Access compatibility. |
@@ -140,7 +140,7 @@ node dist/server/cli.mjs token
 ## How it fits together
 
 ```text
-Browser / Mobile PWA (Vue 3 · Bot · Kanban · Interactive ```app views)
+Browser / Mobile PWA (Vue 3 · Bot · Tasks · Interactive ```app views)
         │  HTTP + Server-Sent Events + Web Push
         ▼
 LitePaseo server (Node.js + Hono + SQLite · Bot bridge & scheduler)

@@ -347,6 +347,25 @@
   min-width: 0;
   flex: 1;
 }
+.task-link .link-btn {
+  min-width: 0;
+}
+.task-order-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.task-order-btns .icon-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--fg-muted);
+}
+.task-order-btns .icon-btn:hover:not(:disabled) {
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
 .task-link .card-link-select {
   width: auto;
   max-width: 260px;
@@ -426,6 +445,11 @@
 }
 .task-foot {
   justify-content: space-between;
+}
+.task-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .task-delete {
   color: var(--danger);

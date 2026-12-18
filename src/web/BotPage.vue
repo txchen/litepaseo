@@ -1,29 +1,46 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, provide, ref, shallowRef, watch } from "vue";
-import type { AgentBackgroundWorkItem, AgentSummary, BotLaunch, HostState, RewindMode } from "../shared/wire.ts";
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, shallowRef, watch, watchEffect } from "vue";
+import {
+  boardTags,
+  type AgentBackgroundWorkItem,
+  type AgentSummary,
+  type Board,
+  type BoardCard,
+  type BotLaunch,
+  type HostState,
+  type RewindMode,
+  type WorkspaceSummary,
+} from "../shared/wire.ts";
 import BotDispatchedPanel from "./BotDispatchedPanel.vue";
 import BotKnowledgePanel from "./BotKnowledgePanel.vue";
 import BotOnboarding from "./BotOnboarding.vue";
 import BotSchedulesPanel from "./BotSchedulesPanel.vue";
+import type { DirectoryStore } from "./directory-store.ts";
 import type { BotSession } from "./use-bot-session.ts";
 import ChatHeader from "./ChatHeader.vue";
 import ComposerDock from "./ComposerDock.vue";
 import ConversationView from "./ConversationView.vue";
 import Icon from "./Icon.vue";
+import TaskDialog from "./TaskDialog.vue";
 import { confirmAction } from "./confirm.ts";
 import { loadMarkstream } from "./markstream-loader.ts";
+import { agentLiveStatus, botThreadLiveStatus } from "./tasks.ts";
 import { TIMELINE_CONTEXT, parseFileLink, type TimelineContext } from "./timeline-display.ts";
 import { agentPath, type Api } from "./use-api.ts";
+import type { BoardActions } from "./use-board-actions.ts";
 import type { Composer } from "./use-composer.ts";
 import { useWorkspaceTabs } from "./use-workspace-tabs.ts";
 
 const props = defineProps<{
   session: BotSession; api: Api; busy: boolean; action: (fn: () => Promise<void>) => Promise<void>;
   hosts: HostState[]; composer: Composer; suggestionsReady: boolean; visible: boolean; isCompact: boolean;
+  board: Board; boardActions: BoardActions;
+  agentStore: DirectoryStore<AgentSummary>; workspaceStore: DirectoryStore<WorkspaceSummary>;
+  hostLabels: Map<string, string>;
   onAddToChat: (key: string, text: string) => void; onSendToChat: (key: string, text: string) => void;
 }>();
 const emit = defineEmits<{
-  open: [key: string]; select: [id: string]; new: []; togglePanel: [];
+  open: [key: string]; select: [id: string]; new: []; togglePanel: []; openTasks: [];
   view: [agent: AgentSummary | null]; ready: [key: string | null]; back: []; error: [message: string]; unauthorized: [];
   timelineClick: [event: MouseEvent]; renameAgent: [a: AgentSummary]; closeAgent: [a: AgentSummary]; agentMenu: [a: AgentSummary, event: MouseEvent];
 }>();
@@ -39,6 +56,74 @@ const backgroundWork = shallowRef<AgentBackgroundWorkItem[]>([]);
 
 const threadWaitingDispatches = computed(() => waitingDispatches.value.filter(d => d.botWorkspaceId === thread.value?.workspaceId));
 const needsInput = computed(() => threadWaitingDispatches.value.filter(d => d.state === "needs_input").length);
+const threadTasks = computed(() => {
+  const ws = thread.value?.workspaceId;
+  return ws ? props.board.cards.filter(c => c.botWorkspaceId === ws) : [];
+});
+const openTaskId = ref<string | null>(null);
+const openTask = computed(() => props.board.cards.find(c => c.id === openTaskId.value) ?? null);
+watch(threadId, () => { openTaskId.value = null; });
+const allTaskTags = computed(() =>
+  boardTags(props.board.cards.flatMap(card => card.tags ?? [])).sort((a, b) => a.localeCompare(b)),
+);
+const taskLinkChoices = computed(() => {
+  props.agentStore.version.value;
+  const many = props.hostLabels.size > 1;
+  return props.agentStore.range(0, 30).map(a => ({
+    key: a.key,
+    label: (a.title || `${a.provider} · ${a.project}`) + (many ? ` (${props.hostLabels.get(a.hostId) ?? a.hostId})` : ""),
+  }));
+});
+function taskAgent(card: BoardCard) {
+  props.agentStore.version.value;
+  return card.hostId && card.agentId ? props.agentStore.get(`${card.hostId}:${card.agentId}`) ?? null : null;
+}
+function taskAgentStatus(card: BoardCard) {
+  const a = taskAgent(card);
+  if (!a) return null;
+  props.workspaceStore.version.value;
+  const ws = a.workspaceId ? props.workspaceStore.get(`${a.hostId}:${a.workspaceId}`) : undefined;
+  return agentLiveStatus(a, ws);
+}
+const openTaskBotTitle = computed(() => {
+  const ws = openTask.value?.botWorkspaceId;
+  if (!ws) return null;
+  return threads.value.find(t => t.workspaceId === ws)?.title || "Bot thread";
+});
+const openTaskBotStatus = computed(() => {
+  const ws = openTask.value?.botWorkspaceId;
+  if (!ws) return null;
+  return botThreadLiveStatus(ws, agents.value, waitingDispatches.value, threads.value.find(t => t.workspaceId === ws));
+});
+const taskNow = ref(Date.now());
+const taskPageHidden = ref(document.hidden);
+const openTaskRunning = computed(() => {
+  const task = openTask.value;
+  if (!task) return false;
+  const botRunning = !!(openTaskBotStatus.value?.state === "running" && openTaskBotStatus.value.turnStartedAt);
+  const agentStatus = taskAgentStatus(task);
+  const agentRunning = !!(agentStatus?.state === "running" && agentStatus.turnStartedAt);
+  return botRunning || agentRunning;
+});
+watchEffect((cleanup) => {
+  if (taskPageHidden.value || !openTaskRunning.value) return;
+  taskNow.value = Date.now();
+  const timer = setInterval(() => { taskNow.value = Date.now(); }, 1000);
+  cleanup(() => clearInterval(timer));
+});
+function onTaskVisibilityChange() {
+  taskPageHidden.value = document.hidden;
+  if (!document.hidden) taskNow.value = Date.now();
+}
+onMounted(() => document.addEventListener("visibilitychange", onTaskVisibilityChange));
+async function removeTask(card: BoardCard) {
+  const ok = await props.boardActions.removeCard(card);
+  if (ok && openTaskId.value === card.id) openTaskId.value = null;
+}
+function openTaskBot(workspaceId: string) {
+  openTaskId.value = null;
+  if (workspaceId !== thread.value?.workspaceId) emit("select", workspaceId);
+}
 const members = computed(() => agents.value.filter(a => a.workspaceId === thread.value?.workspaceId).sort((a,b) => b.activityAt - a.activityAt));
 const active = computed(() => members.value.find(a => a.key === agentKey.value) ?? members.value[0] ?? null);
 defineExpose({ dock, conversation, agentCount: computed(() => members.value.length) });
@@ -134,6 +219,7 @@ function createAgent() {
 }
 onUnmounted(() => {
   disposed = true;
+  document.removeEventListener("visibilitychange", onTaskVisibilityChange);
   emit("view", null);
   emit("ready", null);
 });
@@ -148,6 +234,39 @@ onUnmounted(() => {
           :host-label="host?.label" show-host :parent="null" :subagents="null" :agents="members" :selected-key="active.key" :tabs="tabs"
           @back="emit('back')" @select-agent="agentKey = $event" @new-agent="createAgent" @menu="openMenu(thread, $event)" :bot-panel="panel" @knowledge="emit('togglePanel')"
           @rename-agent="emit('renameAgent', $event)" @close-agent="emit('closeAgent', $event)" @agent-menu="(a,e) => emit('agentMenu', a, e)" />
+      <div v-if="threadTasks.length" class="bot-tasks" role="region" aria-label="Linked tasks">
+        <div class="bot-task-list">
+          <div v-for="task in threadTasks" :key="task.id" class="bot-task-item">
+            <span class="bot-task-col" :class="'col-' + task.column.toLowerCase()">{{ task.column }}</span>
+            <button type="button" class="bot-task-open" :title="'Open task: ' + task.title" @click="openTaskId = task.id">
+              {{ task.title }}
+            </button>
+            <button
+              v-if="task.column !== 'Done'"
+              type="button"
+              class="btn btn-sm bot-task-action"
+              :disabled="busy"
+              title="Mark task Done"
+              @click="boardActions.patchCard(task, { column: 'Done' })"
+            >
+              <Icon name="check" :size="13" />Done
+            </button>
+            <button
+              v-else
+              type="button"
+              class="btn btn-sm btn-ghost bot-task-action"
+              :disabled="busy"
+              title="Move task back to Doing"
+              @click="boardActions.patchCard(task, { column: 'Doing' })"
+            >
+              Reopen
+            </button>
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost bot-tasks-link" title="Open Tasks" @click="emit('openTasks')">
+          <Icon name="board" :size="13" />Tasks
+        </button>
+      </div>
       <div v-if="threadWaitingDispatches.length" class="bot-waiting">
         <span role="status">
           <span class="status-dot" :class="needsInput ? 'is-attention' : 'is-waiting'"></span>
@@ -193,11 +312,45 @@ onUnmounted(() => {
       <BotSchedulesPanel v-if="panel && side === 'Schedules'" :api="api" :items="schedules" :threads="threads" :selected="threadId" />
       <BotKnowledgePanel v-if="openedKnowledge || (panel && side === 'Knowledge')" v-show="side === 'Knowledge'" ref="knowledge" :api="api" />
     </aside>
+    <TaskDialog
+      v-if="openTask"
+      :key="openTask.id"
+      :card="openTask"
+      :tags="allTaskTags"
+      :links="taskLinkChoices"
+      :bot-title="openTaskBotTitle"
+      :bot-available="!!openTask.botWorkspaceId && threads.some(t => t.workspaceId === openTask!.botWorkspaceId)"
+      :bot-status="openTaskBotStatus"
+      :linked-name="taskAgent(openTask) ? taskAgent(openTask)!.title || taskAgent(openTask)!.provider : null"
+      :agent-status="taskAgentStatus(openTask)"
+      :show-open-tasks="true"
+      :now="taskNow"
+      :busy="busy"
+      @close="openTaskId = null"
+      @patch="boardActions.patchCard(openTask, $event)"
+      @comment="boardActions.commentCard(openTask, $event)"
+      @uncomment="boardActions.uncommentCard(openTask, $event)"
+      @remove="removeTask(openTask)"
+      @open="openTask.hostId && openTask.agentId && emit('open', `${openTask.hostId}:${openTask.agentId}`); openTaskId = null"
+      @open-bot="openTaskBot"
+      @open-tasks="openTaskId = null; emit('openTasks')"
+    />
   </div>
 </template>
 
 <style scoped>
 .bot-page, .bot-page > .chat { container-type: inline-size; }
+.bot-tasks { display: flex; align-items: flex-start; gap: 8px; flex: none; max-height: 96px; overflow-y: auto; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface-1); font-size: 12.5px; }
+.bot-task-list { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.bot-task-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 2px 4px 2px 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-0); }
+.bot-task-col { flex: none; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--surface-2); color: var(--fg-muted); }
+.bot-task-col.col-todo { color: var(--accent); background: var(--accent-soft); }
+.bot-task-col.col-doing { color: var(--running); background: var(--running-soft); }
+.bot-task-col.col-done { color: var(--unread); background: color-mix(in srgb, var(--unread) 12%, transparent); }
+.bot-task-open { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; color: var(--fg); padding: 2px 2px; border-radius: 4px; text-align: left; }
+.bot-task-open:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.bot-task-action { flex: none; height: 24px; padding: 0 7px; font-size: 11.5px; gap: 3px; }
+.bot-tasks-link { flex: none; height: 26px; padding: 0 8px; font-size: 12px; gap: 4px; color: var(--fg-muted); }
 .bot-waiting, .bot-waiting [role=status], .dispatch-chips { display: flex; align-items: center; gap: 6px; }
 .bot-waiting { flex: none; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface-1); font-size: 12px; }
 .bot-waiting [role=status] { white-space: nowrap; font-weight: 500; }

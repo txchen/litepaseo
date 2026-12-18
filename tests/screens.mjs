@@ -578,29 +578,14 @@ try {
     await login(page);
     await page.getByRole("button", { name: /Hosts/ }).click();
   });
-  const openPlan = async page => {
+  const openTasks = async (page) => {
     await login(page);
-    await page.getByRole("tab", { name: "Board", exact: true }).click();
-    await page.getByRole("radio", { name: "Plan" }).click();
-    await page.locator(".plan-bot").waitFor();
+    await page.getByRole("tab", { name: "Tasks", exact: true }).click();
+    await page.locator(".task-board-card").first().waitFor();
   };
-  await shoot("desktop-board-plan", desktop, openPlan);
-  await shoot("mobile-board-plan", mobile, openPlan);
-  await shoot("desktop-board", desktop, async (page) => {
-    await login(page);
-    await page.getByRole("tab", { name: "Board", exact: true }).click();
-    await page.locator(".task-card").first().waitFor();
-  });
-  await shoot("desktop-board-dark", { ...desktop, colorScheme: "dark" }, async (page) => {
-    await login(page);
-    await page.getByRole("tab", { name: "Board", exact: true }).click();
-    await page.locator(".task-card").first().waitFor();
-  });
-  await shoot("mobile-board", mobile, async (page) => {
-    await login(page);
-    await page.getByRole("tab", { name: "Board", exact: true }).click();
-    await page.locator(".task-card").first().waitFor();
-  });
+  await shoot("desktop-tasks", desktop, openTasks);
+  await shoot("desktop-tasks-dark", { ...desktop, colorScheme: "dark" }, openTasks);
+  await shoot("mobile-tasks", mobile, openTasks);
   await shoot("usage-open", desktop, async (page) => {
     await login(page);
     await page.locator(".usage-summary").click();

@@ -44,6 +44,7 @@ const emit = defineEmits<{
   menu: [thread: WorkspaceSummary, x: number, y: number];
   projectMenu: [group: ProjectGroup<WorkspaceSummary>, x: number, y: number];
   switchMode: [mode: Mode];
+  openProjectsStatus: [];
   openTab: [tab: Tab];
   refreshUsage: [reportId?: string, hostIds?: string[]];
   openUsage: [];
@@ -135,8 +136,13 @@ defineExpose({
       <button role="tab" aria-label="Projects" :aria-selected="selectedMode === 'projects'" :class="{ chosen: selectedMode === 'projects' }"
         :tabindex="selectedMode === 'projects' ? 0 : -1" :title="countSummary" @click="emit('switchMode', 'projects')">
         <Icon name="folder" :size="15" />Projects
-        <span v-if="selectedMode !== 'projects' && (counts.needs_input || counts.running)" class="mode-badge"
-          :class="counts.needs_input ? 'needs_input' : 'running'">{{ compactCount(counts.needs_input || counts.running) }}</span>
+        <span
+          v-if="selectedMode !== 'projects' && (counts.needs_input || counts.running)"
+          class="mode-badge is-clickable"
+          :class="counts.needs_input ? 'needs_input' : 'running'"
+          title="Show active workspaces by status"
+          @click.stop="emit('openProjectsStatus')"
+        >{{ compactCount(counts.needs_input || counts.running) }}</span>
       </button>
       <button role="tab" aria-label="Bot" :aria-selected="selectedMode === 'bot'" :class="{ chosen: selectedMode === 'bot' }"
         :tabindex="selectedMode === 'bot' ? 0 : -1" :title="botStatus" @click="emit('switchMode', 'bot')">
@@ -147,9 +153,9 @@ defineExpose({
             :class="botSummary.counts.needs_input ? 'needs_input' : 'running'">{{ compactCount(botSummary.counts.needs_input || botSummary.counts.running) }}</span>
         </template>
       </button>
-      <button role="tab" aria-label="Board" :aria-selected="selectedMode === 'board'" :class="{ chosen: selectedMode === 'board' }"
-        :tabindex="selectedMode === 'board' ? 0 : -1" :title="countSummary" @click="emit('openTab', 'board')">
-        <Icon name="board" :size="15" />Board
+      <button role="tab" aria-label="Tasks" :aria-selected="selectedMode === 'board'" :class="{ chosen: selectedMode === 'board' }"
+        :tabindex="selectedMode === 'board' ? 0 : -1" title="Tasks" @click="emit('openTab', 'board')">
+        <Icon name="board" :size="15" />Tasks
       </button>
     </div>
     <slot v-if="mode === 'bot'" name="bot-sidebar" />
@@ -339,6 +345,8 @@ defineExpose({
 }
 .mode-badge.needs_input { color: var(--warn); }
 .mode-badge.running { color: var(--running); }
+.mode-badge.is-clickable { cursor: pointer; transition: background 0.12s; }
+.mode-badge.is-clickable:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
 @container (max-width: 280px) {
   .mode-switch button > .icon { display: none; }
 }

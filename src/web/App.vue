@@ -45,11 +45,12 @@ import SchedulesPage from "./SchedulesPage.vue";
 import { TIMELINE_CONTEXT, parseFileLink, type FileLink, type TimelineContext } from "./timeline-display.ts";
 import { applyTheme, theme } from "./theme.ts";
 import { useSessionNavigation } from "./session-navigation.ts";
+import { useBoardActions } from "./use-board-actions.ts";
 import { clearPreviews } from "./ResultPreview.vue";
 import type { CommandAction } from "./CommandCenter.vue";
 const BotThreadList = defineAsyncComponent(() => import("./BotThreadList.vue"));
 const BotPage = defineAsyncComponent(() => import("./BotPage.vue"));
-const KanbanPage = defineAsyncComponent(() => import("./KanbanPage.vue"));
+const TasksPage = defineAsyncComponent(() => import("./TasksPage.vue"));
 const HostSettings = defineAsyncComponent(() => import("./HostSettings.vue"));
 const FileViewer = defineAsyncComponent(() => import("./FileViewer.vue"));
 const TerminalPanel = defineAsyncComponent(() => import("./TerminalPanel.vue"));
@@ -107,6 +108,7 @@ const {
 });
 const { board, applyBoard, botSummary, hosts, directory, agentDirectory, directoryState, directorySynced, serverVersion, openDirectory, closeDirectory } =
   useDirectoryStream(instanceName, () => signOut("ended"));
+const boardActions = useBoardActions(board, applyBoard, api, action);
 
 const selectedThread = ref<string | null>(null),
   hideDone = ref(safeGetItem("litepaseo-hide-done") === "true"),
@@ -510,6 +512,11 @@ function switchMode(next: Mode) {
   setTab(view);
   newSession.value = null;
 }
+function openProjectsStatus() {
+  listMode.value = "status";
+  switchMode("projects");
+  if (compact.matches && detailOpen.value) closeDetail();
+}
 function openTab(next: Tab) {
   setTab(next);
   if (next !== "chat") newSession.value = null;
@@ -562,7 +569,7 @@ function startInBot(card: BoardCard) {
     const path = `/board/cards/${encodeURIComponent(card.id)}`;
     applyBoard(await api(path, "PATCH", { botWorkspaceId: workspaceId, column: "Doing" }));
     if (!authenticated.value || tab.value !== "board") return;
-    const text = [current.title, current.description, `Kanban Plan card ID: ${card.id}`].filter(Boolean).join("\n\n");
+    const text = [current.title, current.description, `Task ID: ${card.id}`].filter(Boolean).join("\n\n");
     pendingBotDraft = { workspaceId, text };
     openBot(workspaceId, true);
   });
@@ -675,7 +682,8 @@ const commandActions = computed<CommandAction[]>(() => {
     { id: "import-session", label: "Import CLI session", sub: "Resume an existing Claude, Codex, Pi or Antigravity session", icon: "download", run: () => { importSessionOpen.value = true; } },
     { id: "add-project", label: "Add project", sub: "Open existing folder, clone from GitHub, or create new folder", icon: "folder", run: () => { addProjectOpen.value = true; } },
     { id: "archived", label: "Archived workspaces", sub: "View and restore archived workspaces", icon: "archive", run: () => { archivedOpen.value = true; } },
-    { id: "board", label: "Open Kanban board", icon: "board", run: () => openTab("board") },
+    { id: "status-view", label: "Show workspaces by status", sub: "Group active workspaces by Needs you, Running and Unread", icon: "activity", run: () => openProjectsStatus() },
+    { id: "board", label: "Open Tasks", icon: "board", run: () => openTab("board") },
     { id: "schedules", label: "Open Schedules", icon: "clock", run: () => openTab("schedules") },
     { id: "hosts", label: "Manage Hosts", icon: "server", run: () => openTab("hosts") },
     { id: "settings", label: "Open Settings", icon: "gear", run: () => openTab("settings") },
@@ -1166,6 +1174,7 @@ onUnmounted(() => {
       :directory-state="directoryState"
       :mode="mode"
       @switch-mode="switchMode"
+      @open-projects-status="openProjectsStatus"
       :tab="tab"
       :bot-summary="botSummary"
       @select="selectThread"
@@ -1246,34 +1255,30 @@ onUnmounted(() => {
         v-else-if="tab === 'bot'"
         ref="botPage" :session="bot" :api="api" :action="action" :busy="busy" :hosts="hosts"
         :is-compact="isCompact" :visible="!isCompact || detailOpen" :suggestions-ready="suggestionsReady" :composer="composer"
+        :board="board" :board-actions="boardActions" :agent-store="agentDirectory" :workspace-store="directory" :host-labels="hostLabels"
         :on-add-to-chat="addTimelineTextToChat" :on-send-to-chat="sendTimelineTextToChat"
-        @select="openBot" @new="createBotThread" @toggle-panel="toggleBotPanel" @back="backFromBot"
+        @select="openBot" @new="createBotThread" @toggle-panel="toggleBotPanel" @back="backFromBot" @open-tasks="openTab('board')"
         @open="openKnownSession" @view="botAgent = $event" @ready="botReady = $event" @timeline-click="onTimelineClick"
         @error="error = $event" @unauthorized="signOut('ended')" @rename-agent="renamingAgent = $event"
         @close-agent="closeAgent" @agent-menu="openAgentTabMenu"
       />
 
-      <!-- Kanban -->
-      <KanbanPage
+      <!-- Tasks -->
+      <TasksPage
         v-else-if="tab === 'board'"
         :board="board"
-        @update:board="applyBoard"
+        :board-actions="boardActions"
         :bot-enabled="!!botSummary?.enabled"
         :bot-threads="bot.threads.value"
         :bot-threads-loaded="!!bot.state.value"
+        :bot-agents="bot.agents.value"
+        :bot-waiting-dispatches="bot.waitingDispatches.value"
         @open-bot="openCardBot"
         @start-in-bot="startInBot"
-        :hosts="hosts"
-        @rename="renamingAgent = $event"
-        @file="pendingLink = $event; select($event.session)"
         :store="agentDirectory"
         :workspace-store="directory"
-        :host-by-server="hostByServer"
         :active="active"
         :host-labels="hostLabels"
-        :host-filter="hostFilter"
-        :query="query"
-        :api="api"
         :action="action"
         :busy="busy"
         @back="closeDetail"

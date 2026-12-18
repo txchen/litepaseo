@@ -61,11 +61,11 @@ From any Bot thread, you can ask Bot to:
 - **Dispatch parallel cross-host workers**: for example, run builds and smoke tests for a cross-platform app on Linux and macOS in parallel from one Bot thread.
 - **Step into details anytime**: dispatched workers run as **ordinary, visible Paseo workspaces** under their target projects (default `local` checkout, with `--worktree` available on request). Click any card in **Dispatched** or the **Waiting** bar to inspect live logs, Changes diffs, Files, and Terminals, then click **`← Bot`** in the header to jump straight back.
 
-## Kanban Plan
+## Tasks
 
-From a Bot thread, run `node .local/bin/lpbot.mjs board --help` for all card commands. Use `board list` to find a card and `board show <id>` to check it. For finished work, use `board update <id> --column Done`.
+From a Bot thread, run `node .local/bin/lpbot.mjs board --help` for all task commands. Use `board list` to find a task and `board show <id>` to check it. For finished work, use `board update <id> --column Done`.
 
-To permanently remove a card and its comments, run `node .local/bin/lpbot.mjs board delete <id>`. This leaves linked conversations and Bot threads intact. The command prints `{"ok":true}` on success and exits with an error if the card does not exist.
+To permanently remove a task and its comments, run `node .local/bin/lpbot.mjs board delete <id>`. This leaves linked conversations and Bot threads intact. The command prints `{"ok":true}` on success and exits with an error if the task does not exist.
 
 ## Quiet, Outer-Thread Notifications
 

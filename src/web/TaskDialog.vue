@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { BOARD_COLUMNS, CARD_TAG_MAX, CARD_TAGS_MAX, type BoardCard, type CardPatch } from "../shared/wire.ts";
 import { renderMarkdown } from "./markdown.ts";
+import { formatLiveStatus, type TaskLiveStatus } from "./tasks.ts";
 import { formatMessageTimestamp } from "./timeline-display.ts";
 import Icon from "./Icon.vue";
 import { confirmAction, confirmDeleteTask } from "./confirm.ts";
@@ -17,7 +18,15 @@ const props = defineProps<{
   links: { key: string; label: string }[];
   /** The linked conversation's name, or null when it is not available any more. */
   linkedName: string | null;
+  agentStatus?: TaskLiveStatus | null;
   botTitle: string | null;
+  botAvailable?: boolean;
+  botStatus?: TaskLiveStatus | null;
+  botEnabled?: boolean;
+  showOpenTasks?: boolean;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  now?: number;
   busy: boolean;
 }>();
 const emit = defineEmits<{
@@ -28,6 +37,10 @@ const emit = defineEmits<{
   remove: [];
   open: [];
   openBot: [workspaceId: string];
+  startInBot: [];
+  openTasks: [];
+  moveUp: [];
+  moveDown: [];
 }>();
 const DESCRIPTION_MAX = 20_000, COMMENT_MAX = 5_000;
 
@@ -159,9 +172,20 @@ useDialog(sheet, () => void close());
           <select :value="card.column" aria-label="Column" :disabled="busy" @change="emit('patch', { column: ($event.target as HTMLSelectElement).value as BoardCard['column'] })">
             <option v-for="c in BOARD_COLUMNS" :key="c">{{ c }}</option>
           </select>
+          <div v-if="canMoveUp || canMoveDown" class="task-order-btns" role="group" aria-label="Task order">
+            <button type="button" class="icon-btn" aria-label="Move task up" title="Move up" :disabled="busy || !canMoveUp" @click="emit('moveUp')">
+              <Icon name="arrow-up" :size="14" />
+            </button>
+            <button type="button" class="icon-btn" aria-label="Move task down" title="Move down" :disabled="busy || !canMoveDown" @click="emit('moveDown')">
+              <Icon name="arrow-down" :size="14" />
+            </button>
+          </div>
           <div class="task-link">
             <button v-if="linkKey && linkedName" type="button" class="link-btn" :title="'Open ' + linkedName" @click="emit('open')">
               <Icon name="chat" :size="13" /><span class="card-link-name">{{ linkedName }}</span>
+              <span v-if="agentStatus && agentStatus.tone !== 'idle'" class="task-live-badge" :class="'is-' + agentStatus.tone">
+                <span class="task-live-dot"></span>{{ formatLiveStatus(agentStatus, now ?? Date.now()) }}
+              </span>
             </button>
             <span v-else-if="linkKey" class="subtle small">Conversation unavailable</span>
             <select class="card-link-select" aria-label="Link to conversation" :value="linkKey" :disabled="busy" @change="relink(($event.target as HTMLSelectElement).value)">
@@ -173,11 +197,19 @@ useDialog(sheet, () => void close());
         </div>
 
         <div v-if="card.botWorkspaceId" class="card-link">
-          <button type="button" class="link-btn" aria-label="Open in Bot" title="Open in Bot" @click="emit('openBot', card.botWorkspaceId)">
+          <button type="button" class="link-btn" :aria-label="'Open in Bot: ' + (botTitle || 'Bot thread')" :title="botTitle || 'Open in Bot'" @click="emit('openBot', card.botWorkspaceId)">
             <Icon name="bot" :size="15" /><span class="card-link-name">{{ botTitle }}</span>
+            <span v-if="botAvailable !== false && botStatus && botStatus.tone !== 'idle'" class="task-live-badge" :class="'is-' + botStatus.tone">
+              <span class="task-live-dot"></span>{{ formatLiveStatus(botStatus, now ?? Date.now()) }}
+            </span>
           </button>
           <button type="button" class="icon-btn" aria-label="Unlink Bot thread" title="Unlink Bot thread" :disabled="busy" @click="emit('patch', { botWorkspaceId: null })">
             <Icon name="close" :size="13" />
+          </button>
+        </div>
+        <div v-else-if="botEnabled" class="card-link">
+          <button type="button" class="btn btn-sm btn-outline" :disabled="busy" @click="emit('startInBot')">
+            <Icon name="bot" :size="14" />Start in Bot
           </button>
         </div>
 
@@ -254,7 +286,12 @@ useDialog(sheet, () => void close());
       </div>
       <footer class="sheet-foot task-foot">
         <span class="subtle small">{{ stamp }}</span>
-        <button type="button" class="btn btn-ghost task-delete" :disabled="busy" @click="remove"><Icon name="trash" :size="14" />Delete task</button>
+        <div class="task-foot-actions">
+          <button v-if="showOpenTasks" type="button" class="btn btn-sm btn-ghost" @click="emit('openTasks')">
+            <Icon name="board" :size="14" />View in Tasks
+          </button>
+          <button type="button" class="btn btn-ghost task-delete" :disabled="busy" @click="remove"><Icon name="trash" :size="14" />Delete task</button>
+        </div>
       </footer>
     </section>
   </div>

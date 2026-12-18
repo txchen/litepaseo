@@ -528,6 +528,21 @@ test("Bot schedules REST + SSE: stop cancels every active run, settles failures 
   await http(path + "/stop", "POST", undefined, 409);
 });
 
+test("BotScheduler recovery confirms a completed timeline even after 12h", async t => {
+  const { scheduler, store, bot } = await fixture(t);
+  const s = scheduler.write({ ...threadJob, maxRuns: 1 });
+  const old = Date.now() - 13 * 3_600_000;
+  store.saveBotSchedule({ ...s, nextRunAt: old });
+  const claim = store.claimBotSchedule(s.id, old, Date.now() + 60_000, old)!;
+  store.bindBotScheduleRun(claim.id, workspaceId, agentId);
+  bot.turn(agentId, claim.messageId, "Completed overnight");
+  bot.agent(agentId, workspaceId, { status: "idle" });
+  scheduler.configure(store.botConfig()!);
+  await until(() => store.botScheduleRun(claim.id)?.endedAt);
+  assert.equal(store.botScheduleRun(claim.id)?.outcome, "completed");
+  assert.equal(store.botSchedule(s.id)?.runCount, 1);
+});
+
 test("BotScheduler recovery releases stale maxRuns reservations after 12h but keeps a live turn", async t => {
   const { scheduler, store, bot } = await fixture(t);
   const s = scheduler.write({ ...job, maxRuns: 1, targetMode: "new" });

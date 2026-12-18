@@ -14,7 +14,7 @@ const MAX_CONTEXT_CHARS = 12_000;
 const MAX_MESSAGE_CHARS = 4_000;
 const MAX_CACHE_ENTRIES = 128;
 
-const defaultPiRunner = createPiRunner();
+export const defaultPiRunner = createPiRunner();
 
 const INSTRUCTION = `You predict the user's next message from a conversation.
 Write one short, specific sentence in the user's language and voice. Do not answer questions, perform tasks, or invent facts. Continue the user's current intent when appropriate.

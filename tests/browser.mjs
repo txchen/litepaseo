@@ -2245,13 +2245,17 @@ try {
   await expect(botMode).toHaveAttribute("aria-selected", "true");
   await projectsMode.click();
 
-  // Disabled Bot has a sidebar prompt and opens onboarding directly in the detail pane.
+  // Disabled Bot has a sidebar prompt, auto-refreshes a cold provider cache, and opens onboarding cleanly.
   const disabledBot = { config: null, hosts: [{ id: "alpha", label: "Alpha", problem: null }] };
-  let enabled = false;
+  let enabled = false, providersRefreshed = false;
   await botPage.route("**/api/bot/stream**", route => enabled ? route.fallback() : route.fulfill(sse({ type: "state", state: disabledBot })));
-  await botPage.route("**/api/hosts/alpha/providers", route => route.fulfill({ json: [
-    { id: "codex", label: "Codex", modes: [], models: [{ id: "gpt-5", label: "GPT-5", thinking: [] }] },
-  ] }));
+  await botPage.route("**/api/hosts/alpha/settings/providers/refresh", route => {
+    providersRefreshed = true;
+    return route.fulfill({ json: [] });
+  });
+  await botPage.route("**/api/hosts/alpha/providers", route => route.fulfill({ json: providersRefreshed
+    ? [{ id: "codex", label: "Codex", modes: [], models: [{ id: "gpt-5", label: "GPT-5", thinking: [] }] }]
+    : [] }));
   await botPage.route("**/api/bot/enable", route => {
     enabled = true;
     return route.fulfill({ json: { ...disabledBot, config: { enabled: true, hostId: "alpha" }, thread: botThread } });
@@ -2259,7 +2263,11 @@ try {
   await botMode.click();
   await expect(botThreads).toContainText("Bot not enabled yet");
   await botThreads.getByRole("button", { name: "Enable Bot" }).click();
-  await botPage.locator("main .bot-setup").getByRole("button", { name: "Enable Bot" }).click();
+  const setupSubmit = botPage.locator("main .bot-setup").getByRole("button", { name: "Enable Bot" });
+  await expect(setupSubmit).toBeEnabled();
+  assert.equal(providersRefreshed, true);
+  assert.ok(await botPage.locator("main .bot-setup input.switch").first().evaluate(el => el.getBoundingClientRect().width < 60));
+  await setupSubmit.click();
   await expect(mobileTitle).toHaveText(botThread.title);
   await botPage.getByRole("button", { name: "Back to threads" }).click();
   await expect(botThreads).toBeVisible();

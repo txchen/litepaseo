@@ -25,14 +25,27 @@ const seconds = timeout >= 0 ? Number(argv[timeout] === '--timeout' ? argv[timeo
   cmd === 'project' && sub === 'clone' ? 360 :
   cmd === 'dispatch' || cmd === 'send' || (cmd === 'schedule' && sub === 'run') || (cmd === 'project' && ['add', 'create'].includes(sub)) ? 180 : 30;
 if (!Number.isFinite(seconds) || seconds <= 0) invalid('Expected --timeout <seconds>');
+const promptFile = argv.findIndex(arg => arg === '--prompt-file' || arg.startsWith('--prompt-file='));
+let file;
+if (promptFile >= 0) {
+  const [flag, value] = argv.splice(promptFile, argv[promptFile] === '--prompt-file' ? 2 : 1);
+  file = flag === '--prompt-file' ? value : flag.slice('--prompt-file='.length);
+  if (!file || file.startsWith('--')) invalid('Expected --prompt-file <path>');
+  const prompt = argv.findIndex(arg => arg === '--prompt' || arg.startsWith('--prompt='));
+  if (prompt < 0) argv.push('--prompt', '-');
+  else if (argv[prompt] !== '--prompt=-' && !(argv[prompt] === '--prompt' && argv[prompt + 1] === '-'))
+    invalid('Use --prompt-file instead of an inline --prompt');
+}
 let stdin = '';
-if (argv.includes('--stdin') || argv.some((arg, i) => /^--[\w-]+=-$/.test(arg) || (arg === '-' && argv[i-1]?.startsWith('--')))) {
+if (file || argv.includes('--stdin') || argv.some((arg, i) => /^--[\w-]+=-$/.test(arg) || (arg === '-' && argv[i-1]?.startsWith('--')))) {
   let size = 0;
-  const chunks = [];
-  for await (const chunk of process.stdin) {
-    if ((size += chunk.length) > 262144) invalid('stdin exceeds 256 KiB');
-    chunks.push(chunk);
-  }
+  const chunks = [], source = file ? '--prompt-file ' + file : 'stdin';
+  try {
+    for await (const chunk of file ? fs.createReadStream(file, { end: 262144 }) : process.stdin) {
+      if ((size += chunk.length) > 262144) invalid(source + ' exceeds 256 KiB');
+      chunks.push(chunk);
+    }
+  } catch (e) { invalid('Cannot read ' + source + ': ' + e.message); }
   stdin = Buffer.concat(chunks).toString('utf8');
 }
 const id = randomUUID();

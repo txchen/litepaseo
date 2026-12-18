@@ -335,9 +335,8 @@ export class BotScheduler {
       const live = (await driver.fetchAgent(run.botAgentId))?.agent;
       if (!current()) return;
       if (live?.status === "running" || live?.activeTurn) return;
-      if (stale) return timeout();
-      if (!live || !a) return orphan();
-      if (live.status === "initializing" || live.pendingPermissions?.length || getAgentWaitingOn(live)) return;
+      if (!live || !a || !run.messageId || a.workspaceId !== run.botWorkspaceId) return orphan();
+      if (live.status === "initializing" || live.pendingPermissions?.length || getAgentWaitingOn(live)) return stale ? timeout() : undefined;
       const entries: Awaited<ReturnType<typeof driver.fetchAgentTimeline>>["entries"] = [];
       let cursor: TimelineCursor | null = null, index = -1;
       for (let i = 0; i < 3; i++) {
@@ -352,7 +351,7 @@ export class BotScheduler {
         cursor = page.startCursor;
       }
       if (index < 0) {
-        if (supportsHostMessageQueue(driver) && (await driver.listAgentQueue(a.id)).items.some(m => m.id === run.messageId)) return;
+        if (!stale && supportsHostMessageQueue(driver) && (await driver.listAgentQueue(a.id)).items.some(m => m.id === run.messageId)) return;
         if (current()) orphan();
         return;
       }

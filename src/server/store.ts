@@ -422,7 +422,12 @@ export class Store {
   /** Match the exact prompt even after the dispatcher has settled it and delivered the callback. */
   notifyingDispatchOrigin(hostId: string, agentId: string, messageId: string) {
     const row = this.db.prepare(`${notifyingDispatchSelect} AND d.trigger_message_id=?
-      AND (d.outcome IN ('queued','running') OR d.callback_status!='none')`).get(hostId, agentId, messageId);
+      AND (d.outcome IN ('queued','running') OR d.callback_status!='none' OR EXISTS (
+        SELECT 1 FROM bot_dispatches c
+        WHERE c.target_host_id=d.target_host_id AND c.target_agent_id=d.target_agent_id
+          AND c.bot_host_id=d.bot_host_id AND c.bot_workspace_id=d.bot_workspace_id AND c.bot_agent_id=d.bot_agent_id
+          AND c.callback_status NOT IN ('none','detached') AND c.settled_at=d.settled_at
+      ))`).get(hostId, agentId, messageId);
     return row && toDispatchOrigin(row);
   }
   /** Without a prompt, a queued dispatch may still be waiting behind a human turn. */
@@ -434,20 +439,21 @@ export class Store {
   queueDispatch(id: string) {
     this.db.prepare("UPDATE bot_dispatches SET outcome='queued',updated_at=? WHERE id=? AND outcome='running'").run(Date.now(), id);
   }
-  settleDispatch(id: string, outcome: DispatchAttempt["outcome"], error: string | null, payload: string | null) {
-    const now = Date.now();
+  settleDispatch(id: string, outcome: DispatchAttempt["outcome"], error: string | null, payload: string | null, now = Date.now()) {
     this.db.prepare(`UPDATE bot_dispatches SET outcome=?,last_error=?,settled_at=?,updated_at=?,
       callback_status=CASE WHEN callback_status='detached' THEN 'detached' ELSE ? END,
       callback_message_id=CASE WHEN callback_status!='detached' THEN ? END,callback_payload=CASE WHEN callback_status!='detached' THEN ? END
       WHERE id=? AND ${activeDispatch}`).run(outcome, error, now, now, payload ? "pending" : "none", payload ? randomUUID() : null, payload, id);
   }
   finishCallback(id: string, status: "delivered" | "uncertain" | "detached", error: string | null = null) {
-    this.db.prepare(`UPDATE bot_dispatches SET callback_status=?,updated_at=?,last_error=COALESCE(?,last_error),
+    this.db.prepare(`UPDATE bot_dispatches SET callback_status=?,updated_at=?,
+      last_error=CASE WHEN outcome='failed' THEN last_error ELSE COALESCE(?,last_error) END,
       callback_payload=CASE WHEN ?='uncertain' THEN callback_payload END WHERE id=? AND callback_status='pending'`)
       .run(status, Date.now(), error, status, id);
   }
   confirmCallback(id: string) {
-    this.db.prepare(`UPDATE bot_dispatches SET callback_status='delivered',callback_payload=NULL,last_error=NULL,updated_at=?
+    this.db.prepare(`UPDATE bot_dispatches SET callback_status='delivered',callback_payload=NULL,
+      last_error=CASE WHEN outcome='failed' THEN last_error END,updated_at=?
       WHERE id=? AND callback_status='uncertain'`).run(Date.now(), id);
   }
   detachCallbacks(host: string, workspace?: string) {

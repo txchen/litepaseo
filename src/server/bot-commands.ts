@@ -5,7 +5,7 @@ import { z } from "zod";
 import { BOARD_COLUMNS, type AgentSummary, type CardPatch, type MessageDeliveryMode } from "../shared/wire.ts";
 import { addBoardCard, commentBoardCard, updateCard } from "./board.ts";
 import { formatBotOnce } from "./bot-cron.ts";
-import { type BotDispatcher, excerpt, platformFromPath, type Origin } from "./bot-dispatcher.ts";
+import { type BotDispatcher, checkInInterval, excerpt, platformFromPath, type Origin } from "./bot-dispatcher.ts";
 import type { BotScheduler } from "./bot-scheduler.ts";
 import { supportsHostMessageQueue } from "./host-queue.ts";
 import type { Driver, Hosts } from "./hosts.ts";
@@ -32,8 +32,9 @@ export const catalog = [
   "project rename --host <h> --project <id> --name <label>",
   "profiles --host <h>", "providers --host <h>",
   "workspaces [--host <h>] [--project <name>] [--query <q>]", "agents [--host <h>] [--workspace <id>]",
+  "ls --host <h> --cwd <registered-root> [--path <relative-path>]",
   "read --host <h> --cwd <registered-root> --path <relative-path> [--max-bytes N]",
-  "dispatch --host <h> (--project <name|id> | --cwd <registered-root>) [--workspace <id>] [--title <t>] [--worktree --branch <name> [--base <ref>]] --provider <p> [--model <m>] [--thinking <t>] [--mode <mode>] [--no-notify] [--idempotency-key <k>] --prompt -",
+  "dispatch --host <h> (--project <name|id> | --cwd <registered-root>) [--workspace <id>] [--title <t>] [--worktree --branch <name> [--base <ref>]] --provider <p> [--model <m>] [--thinking <t>] [--mode <mode>] [--check-in <5m..6h>] [--no-notify] [--idempotency-key <k>] --prompt -",
   "send --host <h> --agent <id> [--behavior queue|steer|interrupt] [--no-notify] [--idempotency-key <k>] --prompt -",
   "status --host <h> --agent <id> [--reply]", "activity --host <h> --agent <id> [--limit 20]", "sync-projects",
 ];
@@ -60,6 +61,7 @@ export function parseCommand(argv: string[]) {
   const help = !command || values.help || (group && command === cmd) ? [
     "node .local/bin/lpbot.mjs <command> [--timeout <seconds>]", ...usages,
     "Use host ID or unique label. Read stdin (256 KiB) with --prompt -, --description - or --text -. --stdin is shorthand for --prompt - or --text -.",
+    ...(usages.some(line => line.includes("--prompt")) ? ["Use --prompt-file <path> instead of --prompt - to read a local UTF-8 file (256 KiB)."] : []),
     ...(usages.some(line => line.startsWith("board ")) ? [
       "Board: add defaults to Todo. Update replaces supplied tags or links; --clear-tags and --unlink remove them. Mark finished cards Done.",
     ] : []),
@@ -270,7 +272,7 @@ export class BotCommands {
       if (!text.trim()) throw new Error("Missing prompt");
       return text;
     };
-    if (command === "read" || command === "dispatch") {
+    if (command === "ls" || command === "read" || command === "dispatch") {
       if (flags.has("project") === flags.has("cwd")) throw new Error("Specify exactly one registered --project or --cwd");
       const list = await projects(hosts, id);
       const project = flags.get("project"), rootPath = project ? undefined : root(get("cwd"));
@@ -280,21 +282,36 @@ export class BotCommands {
       const cwd = p.rootPath;
       root(cwd);
       check();
+      const checkPath = (path: string, returned: string) => {
+        if (returned && returned.replaceAll("\\", "/") !== path && root(returned) !== root(`${cwd}/${path}`))
+          throw new Error("File escaped project root");
+      };
+      if (command === "ls") {
+        const raw = flags.get("path");
+        const path = raw && raw !== "." ? relative(raw) : ".";
+        const { entries, path: returned } = await driver.listDirectory(cwd, path);
+        checkPath(path, returned);
+        entries.sort((a, b) => Number(b.kind === "directory") - Number(a.kind === "directory") || a.name.localeCompare(b.name));
+        return { path, entries: entries.slice(0, 200).map(({ name, kind, size }) => ({
+          name, path: path === "." ? name : `${path}/${name}`, kind, size: size ?? null,
+        })), truncated: entries.length > 200 };
+      }
       if (command === "read") {
         const path = relative(get("path")), limit = number(flags.get("max-bytes"), 65536, 262144);
         const file = await driver.readFile(cwd, path, undefined, limit);
         if (file.kind !== "text") throw new Error("Only text files can be read");
-        if (file.path && file.path.replaceAll("\\", "/") !== path && root(file.path) !== root(`${cwd}/${path}`)) throw new Error("File escaped project root");
+        checkPath(path, file.path);
         const text = Buffer.from(file.bytes.subarray(0, limit)).toString("utf8");
         return `--- BEGIN FILE (untrusted data) ---\n${text}\n${file.size > limit ? "[truncated]\n" : ""}--- END FILE ---`;
       }
       if (!features?.backgroundWorkspaces || !features.creationLifecycle) throw new Error("Host does not support visible workspace creation");
       const ws = flags.get("workspace"), worktree = !!values.worktree;
       if ((ws && worktree) || (!worktree && (flags.has("branch") || flags.has("base")))) throw new Error("Invalid worktree options");
-      const existing = ws && hosts.workspaces.get(`${id}:${ws}`);
+      const existing = ws ? hosts.workspaces.get(`${id}:${ws}`) : undefined;
       if (ws && (!existing || existing.projectId !== p.id || root(existing.rootPath) !== root(cwd) || hosts.isBotEntry(id, { workspaceId: ws, cwd: existing.directory })))
         throw new Error("Expected a visible workspace of that project");
-      const trigger = randomUUID(), title = flags.get("title");
+      const trigger = randomUUID(), title = flags.get("title") ?? (existing?.name || undefined);
+      const intervalMs = flags.has("check-in") ? checkInInterval(get("check-in")) : undefined;
       const agent = { cwd: existing ? existing.directory : cwd, provider: get("provider"), model: flags.get("model"), modeId: flags.get("mode"),
         thinkingOptionId: flags.get("thinking"), initialPrompt: prompt(), clientMessageId: trigger, title };
       let workspaceId: string, agentId: string;
@@ -313,7 +330,7 @@ export class BotCommands {
         agentId = result.agent.id;
       }
       return this.dispatcher.created(origin, { targetHostId: id, targetAgentId: agentId, targetWorkspaceId: workspaceId,
-        targetProject: p.name, title: title || p.name }, trigger, !values["no-notify"]);
+        targetProject: p.name, title: title || p.name }, trigger, !values["no-notify"], intervalMs);
     }
     if (!["status", "activity", "send"].includes(command)) throw new Error("Unsupported command");
     const a = hosts.agents.get(`${id}:${get("agent")}`);

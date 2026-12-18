@@ -3,6 +3,7 @@ import {
   NextSuggestionCache,
   NextSuggestionError,
   clearNextSuggestion,
+  defaultPiRunner,
   generateNextSuggestion,
   generateTitle,
   type SuggestionMessage,
@@ -11,7 +12,6 @@ import {
   resolveNextSuggestionUpdate,
   saveNextSuggestion,
 } from "./next-suggestion.ts";
-import { createPiRunner } from "./pi-cli.ts";
 import { errorMessage, type App, type Ctx, type RouteContext } from "./route-context.ts";
 
 const PredictRequest = z.object({
@@ -63,7 +63,7 @@ export async function timelineTitle(c: Ctx, { store, fetch, hosts, pi }: RouteCo
 export function registerSuggestionRoutes(app: App, ctx: RouteContext) {
   const { store, fetch, hosts, pi } = ctx;
   const cache = new NextSuggestionCache();
-  const piRunner = pi ?? createPiRunner();
+  const piRunner = pi ?? defaultPiRunner;
   let settingsRevision = 0;
 
   app.get("/api/next-suggestion", (c) => c.json(nextSuggestionSettings(store)));

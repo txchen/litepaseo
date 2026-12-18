@@ -87,7 +87,12 @@ async function fixture(t: TestContext) {
   const abandoned = randomUUID();
   store.claimBridgeRequest(abandoned, null, workspaceId, agentId, "hosts");
   bot.workspace(workspaceId); bot.agent(agentId, workspaceId);
-  const app = createApp(store, hosts, "test", home);
+  let app = createApp(store, hosts, "test", home);
+  async function restart() {
+    app.dispose();
+    app = createApp(store, hosts, "test", home);
+    await until(() => bot.state.file);
+  }
   for (const [h, d] of [[host, bot], [l, linux], [m, mac]] as const) hosts.attach(h.id, d.driver as never, d.api as never);
   t.after(async () => { app.dispose(); await hosts.close(); store.close(); rmSync(home, { recursive: true, force: true }); });
   const headers = { authorization: "Bearer test" };
@@ -121,8 +126,39 @@ async function fixture(t: TestContext) {
     const r = await request(args); assert.equal(r.exitCode, 0, r.stderr); return JSON.parse(r.stdout);
   }
   const dispatch = (host = "linux", args = "") => run(`dispatch --host ${host} --project demo --provider pi --prompt -${args}`);
-  return { bot, linux, mac, host, l, m, store, hosts, http, stream, session, request, run, dispatch, cwd, bridge, abandoned };
+  return { bot, linux, mac, host, l, m, store, hosts, http, stream, session, request, run, dispatch, cwd, bridge, abandoned, restart };
 }
+
+test("lpbot.mjs --prompt-file forwards UTF-8 to dispatch, send and schedules without reading stdin, rejecting missing or oversized files", async t => {
+  const { bot, linux, cwd, bridge } = await fixture(t);
+  const file = "long prompt.txt", prompt = "multiline\n'quoted' $HOME 猫\n";
+  async function command(args: string[], error?: RegExp) {
+    const child = spawn(process.execPath, [".local/bin/lpbot.mjs", ...args], { cwd,
+      env: { ...process.env, PASEO_AGENT_ID: agentId, LITEPASEO_BOT_COOKIE: cookie } });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    const closed = once(child, "close");
+    let out = "", err = "";
+    child.stdout.on("data", c => out += c); child.stderr.on("data", c => err += c);
+    await until(() => child.exitCode !== null || readdirSync(join(bridge, "req")).some(n => n.endsWith(".json")));
+    if (child.exitCode === null) bot.state.file.update({ type: "fs.file.update" });
+    assert.equal((await closed)[0], error ? 2 : 0, err);
+    if (error) { assert.match(err, error); return; }
+    return JSON.parse(out);
+  }
+  const dispatch = ["dispatch", "--host", "linux", "--project", "demo", "--provider", "pi", "--prompt-file", file];
+  await command(dispatch, /Cannot read --prompt-file/);
+  writeFileSync(join(cwd, file), Buffer.alloc(262145));
+  await command(dispatch, /exceeds 256 KiB/);
+  writeFileSync(join(cwd, file), prompt);
+  const { agentId: worker } = await command(dispatch);
+  assert.equal(linux.state.launches[0].agent.initialPrompt, prompt);
+  await command(["send", "--host", "linux", "--agent", worker, "--prompt", "-", `--prompt-file=${file}`]);
+  assert.equal(linux.state.sends[0].text, prompt);
+  const s = await command(["schedule", "create", "--name", "check", "--every", "2h", `--prompt-file=${file}`]);
+  assert.equal(s.prompt, prompt);
+  writeFileSync(join(cwd, file), "replacement");
+  assert.equal((await command(["schedule", "update", s.id, "--prompt-file", file])).prompt, "replacement");
+});
 
 test("BotBridge verifies enrollment, HMAC, current session, exact request ID and a live turn; claims/replays and repairs stale scripts", async t => {
   const f = await fixture(t), { bot, request } = f;
@@ -248,6 +284,28 @@ test("Bot commands enforce remote project boundaries and route discovery and pro
   f.mac.connect("disconnected"); assert.match((await request("projects --host mac")).stderr, /offline/);
 });
 
+test("lpbot.mjs ls lists only registered roots and relative directories, sorted and capped at 200", async t => {
+  const { linux, request, run } = await fixture(t);
+  const calls: string[][] = [];
+  linux.driver.listDirectory = async (cwd, path) => {
+    calls.push([cwd, path]);
+    const names = path === "." ? ["b", "z-dir", "a", "x-dir"] : Array.from({ length: 201 }, (_, i) => String(400 - i));
+    return { entries: names.map(name => ({ name, kind: name.endsWith("-dir") ? "directory" : "file", size: 12, modifiedAt: "ignored" })) };
+  };
+  const ls = "ls --host linux --cwd /home/demo";
+  for (const cmd of ["ls --host linux --cwd /home/other", `${ls} --path ..`, `${ls} --path src/../x`, `${ls} --path /etc`])
+    assert.equal((await request(cmd)).exitCode, 1);
+  const root = await run(ls);
+  assert.equal(root.path, "."); assert.equal(root.truncated, false);
+  assert.deepEqual(root.entries.map((e: { name: string }) => e.name), ["x-dir", "z-dir", "a", "b"]);
+  const sub = await run(`${ls} --path src`);
+  assert.equal(sub.entries.length, 200); assert.equal(sub.truncated, true);
+  assert.deepEqual(sub.entries[0], { name: "200", path: "src/200", kind: "file", size: 12 });
+  assert.deepEqual(calls, [["/home/demo", "."], ["/home/demo", "src"]]);
+  linux.driver.listDirectory = async () => ({ path: "/home/other", entries: [] });
+  assert.match((await request(ls)).stderr, /escaped project root/);
+});
+
 test("Bot commands reject option-like and traversal clone names but accept org/.github", async t => {
   const f = await fixture(t);
   for (const flag of ["--repo --upload-pack=sh/repo", "--repo=-c/repo", "--repo owner/-repo", "--repo owner/.", "--repo owner/.."]) {
@@ -317,6 +375,84 @@ test("BotDispatcher parallel Linux and macOS: permission badge, exact queued fol
   bot.snapshot("agents"); await until(() => bot.state.sends.length === 3);
   assert.match(bot.state.sends[2].text, /Mac complete/);
   assert.equal(f.store.dispatch(b.dispatchId)?.callbackStatus, "delivered");
+});
+
+test("BotDispatcher settles dispatch + send once per inspection, keeping both outputs and prioritizing the real worker error", async t => {
+  const f = await fixture(t), { bot, linux, store } = f;
+  for (const outcome of ["completed", "failed"]) {
+    const failure = outcome === "failed" ? "RECITATION: stream dropped" : null;
+    const first = await f.dispatch(), { agentId: id, workspaceId: ws } = first;
+    const follow = await f.run(`send --host linux --agent ${id} --prompt -`);
+    if (!failure) linux.turn(id, store.dispatch(first.dispatchId)!.triggerMessageId!, "First result");
+    linux.turn(id, store.dispatch(follow.dispatchId)!.triggerMessageId!, failure ? "![Image](url)" : "Second result");
+    const before = bot.state.sends.length;
+    linux.agent(id, ws, { status: failure ? "error" : "idle", lastError: failure });
+    await until(() => store.dispatch(follow.dispatchId)?.callbackStatus === "delivered");
+    assert.equal(bot.state.sends.length, before + 1);
+    const callback = bot.state.sends.at(-1);
+    assert.match(callback.text, /^\[LitePaseo Dispatch Update\]/);
+    assert.doesNotMatch(callback.text, /Other active dispatches/);
+    assert.equal(callback.options.messageId, store.dispatch(follow.dispatchId)?.callbackMessageId);
+    assert.equal(store.dispatch(first.dispatchId)?.callbackStatus, "none");
+    for (const { dispatchId } of [first, follow]) {
+      const row = store.dispatch(dispatchId)!;
+      assert.equal(row.outcome, outcome); assert.ok(row.settledAt); assert.equal(row.lastError, failure);
+    }
+    assert.match(callback.text, failure ? /RECITATION: stream dropped.*!\[Image\]/s : /First result.*Second result/s);
+  }
+});
+
+test("BotDispatcher --check-in survives restart, waits for an idle synced Bot and stops on settlement", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+  const f = await fixture(t), { bot, linux, store } = f;
+  for (const value of ["4m", "7h", "1d", "2.5h", "5"]) {
+    const result = await f.request(`dispatch --host linux --project demo --provider pi --prompt - --check-in ${value}`);
+    assert.match(result.stderr, /--check-in between 5m and 6h/);
+  }
+  assert.equal(linux.state.launches.length, 0);
+  const d = await f.dispatch("linux", " --check-in 5m");
+  const key = `bot-checkin:${d.dispatchId}`, initial = { intervalMs: 300_000, nextAt: Date.now() + 300_000 };
+  assert.deepEqual(JSON.parse(store.setting(key)!), initial);
+  store.setSetting("bot-checkin:orphan", store.setting(key));
+  await f.restart();
+  assert.equal(store.setting("bot-checkin:orphan"), null);
+  t.mock.timers.tick(300_000);
+  assert.equal(bot.state.sends.length, 0); // Bot still busy
+  bot.connect("disconnected"); bot.agent(agentId, workspaceId, { status: "idle" });
+  bot.state.hold = "workspaces"; bot.connect("connected");
+  t.mock.timers.tick(15_000);
+  assert.equal(bot.state.sends.length, 0);
+  assert.deepEqual(JSON.parse(store.setting(key)!), initial);
+  bot.snapshot("workspaces");
+  t.mock.timers.tick(15_000);
+  await until(() => bot.state.sends.length === 1);
+  const message = bot.state.sends[0];
+  assert.equal(message.id, agentId); assert.equal(message.options.activeTurnBehavior, "queue");
+  assert.match(message.text, /^\[LitePaseo Dispatch Check-in\].*linux.*demo.*elapsed: 5m.*lpbot.mjs activity.*send --behavior steer/s);
+  assert.ok(message.text.includes(d.workspaceId) && message.text.includes(`--host ${f.l.id} --agent ${d.agentId}`));
+  assert.equal(JSON.parse(store.setting(key)!).nextAt, Date.now() + 300_000);
+  t.mock.timers.tick(300_000);
+  await until(() => bot.state.sends.length === 2);
+  linux.turn(d.agentId, linux.state.launches[0].agent.clientMessageId, "Done");
+  linux.agent(d.agentId, d.workspaceId, { status: "idle" });
+  await until(() => store.dispatch(d.dispatchId)?.callbackStatus === "delivered");
+  assert.equal(store.setting(key), null);
+  t.mock.timers.tick(300_000);
+  assert.equal(bot.state.sends.length, 3);
+});
+
+test("BotDispatcher deletes check-ins on thread detach and Bot disable", async t => {
+  const f = await fixture(t);
+  const first = await f.dispatch("linux", " --check-in 6h --no-notify");
+  assert.ok(f.store.setting(`bot-checkin:${first.dispatchId}`));
+  await f.http(`/bot/threads/${workspaceId}/archive`, "POST");
+  assert.equal(f.store.setting(`bot-checkin:${first.dispatchId}`), null);
+  Object.assign(f.bot.driver, { restoreWorkspace: async () => {} });
+  await f.http(`/bot/threads/${workspaceId}/restore`, "POST");
+  const second = await f.dispatch("linux", " --check-in 15m");
+  assert.ok(f.store.setting(`bot-checkin:${second.dispatchId}`));
+  await f.http("/bot/disable", "POST");
+  assert.deepEqual(f.store.settingsWithPrefix("bot-checkin:"), []);
 });
 
 test("BotDispatcher ignores a stale idle transition and only settles closed turns if a new turn starts during timeline fetch", async t => {
@@ -420,6 +556,20 @@ test("GET /api/bot/dispatches returns public dispatch views while Bot activation
   assert.ok(!("callbackPayload" in items[0]) && !("callbackMessageId" in items[0]));
 });
 
+test("BotDispatcher retains the worker failure through uncertain callback delivery and confirmation", async t => {
+  const f = await fixture(t), { linux, bot, store } = f;
+  const d = await f.dispatch();
+  bot.state.failSend = true;
+  linux.agent(d.agentId, d.workspaceId, { status: "error", lastError: "RECITATION" });
+  await until(() => store.dispatch(d.dispatchId)?.callbackStatus === "uncertain");
+  assert.equal(store.dispatch(d.dispatchId)?.lastError, "RECITATION");
+  bot.connect("disconnected");
+  bot.turn(agentId, store.dispatch(d.dispatchId)!.callbackMessageId!, "ack");
+  bot.connect("connected");
+  await until(() => store.dispatch(d.dispatchId)?.callbackStatus === "delivered");
+  assert.equal(store.dispatch(d.dispatchId)?.lastError, "RECITATION");
+});
+
 test("BotDispatcher confirms uncertain callbacks on Bot Host sync without reposting unconfirmed ones", async t => {
   const f = await fixture(t), { linux, bot, store } = f;
   linux.state.fast = true;
@@ -445,7 +595,7 @@ test("BotDispatcher settles removed targets, verifies archived targets and detac
   const follow = await f.run(`send --host linux --agent ${a.agentId} --prompt -`);
   await f.http(`/hosts/${f.l.id}`, "DELETE");
   for (const id of [a.dispatchId, follow.dispatchId]) assert.equal(f.store.dispatch(id)?.outcome, "host_removed");
-  await until(() => bot.state.sends.length === 2);
+  await until(() => bot.state.sends.length === 1);
   assert.equal(linux.state.confirmations, 0);
   const archived = await f.dispatch("mac", " --no-notify");
   f.mac.remove(archived.agentId);
@@ -457,7 +607,7 @@ test("BotDispatcher settles removed targets, verifies archived targets and detac
   f.mac.agent(b.agentId, b.workspaceId, { status: "idle" });
   await until(() => f.store.dispatch(b.dispatchId)?.outcome === "completed");
   assert.equal(f.store.dispatch(b.dispatchId)?.callbackStatus, "detached");
-  assert.equal(bot.state.sends.length, 2);
+  assert.equal(bot.state.sends.length, 1);
 });
 
 test("BotDispatcher fast finish, visible existing workspace, bounded pagination, uncertain outcomes and failed state", async t => {
@@ -469,6 +619,8 @@ test("BotDispatcher fast finish, visible existing workspace, bounded pagination,
   linux.state.fast = false;
   const b = await f.dispatch("linux", ` --workspace ${a.workspaceId}`);
   assert.equal(linux.state.launches[1].workspaceId, a.workspaceId);
+  assert.equal(linux.state.launches[1].title, "linux workspace");
+  assert.equal(f.store.dispatch(b.dispatchId)?.title, "linux workspace");
   linux.turn(b.agentId, linux.state.launches[1].clientMessageId, "head" + "x".repeat(8000) + "tail");
   for (let n = 0; n < 110; n++) linux.turn(b.agentId, randomUUID(), "unrelated");
   bot.state.failSend = true;

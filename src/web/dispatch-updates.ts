@@ -239,6 +239,53 @@ export function resolveLiveDispatch(card: DispatchMessage, dispatches?: readonly
   });
 }
 
+const LOCAL_IMAGE_LINE = /^[ \t]*!\[[^\]]*\]\(file:\/\/[^\s)]+\)[ \t]*$/;
+const TRUNCATED_IMAGE_BEFORE = /^[ \t]*!\[[^\]]*\]\(file:\/\/[^\s)]*$/;
+const TRUNCATED_IMAGE_AFTER = /^[ \t]*(?:file:\/\/)?[^\s)]*paseo-attachments\/[^\s)]+\)[ \t]*$/;
+const TRUNCATION_NOTICE = "… [truncated] …";
+const FENCE_LINE = /^[ \t]*(`{3,}|~{3,})/;
+
+/**
+ * Strips daemon-injected `![Image](file://...)` attachment lines (including fragments cut across
+ * `… [truncated] …` in historical callbacks) for cleaner DispatchCard display while leaving raw
+ * message copy text untouched.
+ */
+export function cleanDispatchDisplayBody(body: string): { text: string; omittedImages: number } {
+  const rawLines = body.replace(/\r\n?/g, "\n").split("\n");
+  let omittedImages = 0;
+  let fence = "";
+  const kept: string[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    const marker = FENCE_LINE.exec(line)?.[1];
+    if (marker) {
+      if (!fence) fence = marker[0].repeat(marker.length);
+      else if (marker[0] === fence[0] && marker.length >= fence.length && line.trim().length === marker.length) fence = "";
+      kept.push(line);
+      continue;
+    }
+    if (!fence) {
+      if (LOCAL_IMAGE_LINE.test(line)) {
+        omittedImages++;
+        continue;
+      }
+      if (rawLines[i + 1]?.trim() === TRUNCATION_NOTICE && TRUNCATED_IMAGE_BEFORE.test(line)) {
+        omittedImages++;
+        continue;
+      }
+      if (rawLines[i - 1]?.trim() === TRUNCATION_NOTICE && TRUNCATED_IMAGE_AFTER.test(line)) {
+        omittedImages++;
+        continue;
+      }
+    }
+    kept.push(line);
+  }
+  return {
+    text: kept.join("\n").replace(/\n{3,}/g, "\n\n").trim(),
+    omittedImages,
+  };
+}
+
 /** Bounded excerpt rendered while a long worker report is folded. */
 export function dispatchReportPreview(body: string, maxLines = 8, maxChars = 480): string {
   const lines = body.split("\n").slice(0, maxLines);

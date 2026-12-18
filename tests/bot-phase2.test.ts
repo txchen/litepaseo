@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createApp } from "../src/server/app.ts";
 import { bridgeScript, scriptHash } from "../src/server/bot-bridge-script.ts";
+import { stripLocalAttachmentImages } from "../src/server/bot-dispatcher.ts";
 import { Hosts } from "../src/server/hosts.ts";
 import { Store } from "../src/server/store.ts";
 
@@ -678,4 +679,40 @@ test("Bot store prunes receipts older than 24 hours and only settled attempts be
   assert.equal(store.dispatch(a.dispatchId)?.callbackStatus, "pending");
   assert.equal(store.dispatch(b.dispatchId)?.outcome, "running");
   assert.deepEqual(store.db.prepare("SELECT id FROM bot_bridge_requests").all().map(row => row.id), [id]);
+});
+
+test("BotDispatcher strips daemon file:// image attachment lines from worker reports before excerpting", async t => {
+  const sample = [
+    "\n\n![Image](file:///home/user/.paseo/paseo-attachments/aaa.png)\n\n",
+    "```md",
+    "![Image](file:///home/user/inside-fence.png)",
+    "```",
+    "![Diagram](https://example.com/chart.png)",
+    "![Image](file:///C:/Users/me/.paseo/paseo-attachments/bbb.png)",
+    "Final summary.",
+  ].join("\n");
+  assert.deepEqual(stripLocalAttachmentImages(sample), {
+    text: "```md\n![Image](file:///home/user/inside-fence.png)\n```\n![Diagram](https://example.com/chart.png)\nFinal summary.",
+    omitted: 2,
+  });
+  assert.deepEqual(
+    stripLocalAttachmentImages("![Image](file:///tmp/1.png)\n\n![Image](file:///tmp/2.png)"),
+    { text: "", omitted: 2 },
+  );
+
+  const f = await fixture(t), { bot, linux, store } = f;
+  const d = await f.dispatch();
+  const noisy = Array.from({ length: 40 }, (_, i) => `\n\n![Image](file:///home/txchen/.paseo/paseo-attachments/${String(i).padStart(64, "a")}.png)\n\n`).join("\n");
+  linux.turn(d.agentId, linux.state.launches[0].agent.clientMessageId, `${noisy}\nReal worker summary.`);
+  linux.agent(d.agentId, d.workspaceId, { status: "idle" });
+  await until(() => store.dispatch(d.dispatchId)?.callbackStatus === "delivered");
+  const cb = bot.state.sends.at(-1).text;
+  assert.match(cb, /Real worker summary\./);
+  assert.doesNotMatch(cb, /file:\/\/\/home\/txchen\/\.paseo\/paseo-attachments/);
+
+  const imgOnly = await f.dispatch();
+  linux.turn(imgOnly.agentId, linux.state.launches[1].agent.clientMessageId, "\n![Image](file:///tmp/a.png)\n![Image](file:///tmp/b.png)\n");
+  linux.agent(imgOnly.agentId, imgOnly.workspaceId, { status: "idle" });
+  await until(() => store.dispatch(imgOnly.dispatchId)?.callbackStatus === "delivered");
+  assert.match(bot.state.sends.at(-1).text, /\[2 local image attachments omitted\]/);
 });

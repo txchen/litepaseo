@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { BotDispatch } from "../src/shared/wire.ts";
+import { buildBotSystemPrompt } from "../src/shared/bot-prompt.ts";
 import {
+  cleanDispatchDisplayBody,
   dispatchReportPreview,
   formatOutcomeLabel,
   outcomeTone,
@@ -231,4 +233,29 @@ test("resolveLiveDispatch enforces host-scoped matching and rejects ambiguous co
     ]),
     null,
   );
+});
+
+test("cleanDispatchDisplayBody strips historical file:// image lines and truncated attachment fragments", () => {
+  const historical = [
+    "![Image](file:///home/txchen/.paseo/paseo-attachments/aaa.png)",
+    "",
+    "![Image](file:///home/txchen/.paseo/paseo-a",
+    "… [truncated] …",
+    "file:///home/txchen/.paseo/paseo-attachments/bbb.png)",
+    "",
+    "```md",
+    "![Image](file:///literal-in-code.png)",
+    "```",
+    "",
+    "### Summary",
+    "All checks passed.",
+  ].join("\n");
+  assert.deepEqual(cleanDispatchDisplayBody(historical), {
+    text: "… [truncated] …\n\n```md\n![Image](file:///literal-in-code.png)\n```\n\n### Summary\nAll checks passed.",
+    omittedImages: 3,
+  });
+
+  const prompt = buildBotSystemPrompt({ botCwd: "/bot" });
+  assert.match(prompt, /Never fabricate callbacks/);
+  assert.match(prompt, /\[LitePaseo Dispatch Update\]/);
 });

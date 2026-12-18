@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, ref } from "vue";
 import {
+  cleanDispatchDisplayBody,
   dispatchReportPreview,
   formatOutcomeLabel,
   resolveLiveDispatch,
@@ -54,33 +55,42 @@ const statusBadges = computed<{ label: string; tone: DispatchOutcomeTone }[]>(()
   }));
 });
 
-const emptyReport = computed(() =>
-  props.card.kind === "update" && (!props.card.body || props.card.body === "No assistant text."),
+const cleanedBody = computed(() =>
+  props.card.kind === "update"
+    ? cleanDispatchDisplayBody(props.card.body)
+    : { text: props.card.body, omittedImages: 0 },
 );
 
-const lineCount = computed(() => (props.card.body ? props.card.body.split("\n").length : 0));
+const displayBody = computed(() => cleanedBody.value.text);
+const omittedImages = computed(() => cleanedBody.value.omittedImages);
+
+const emptyReport = computed(() =>
+  props.card.kind === "update" && (!displayBody.value || displayBody.value === "No assistant text."),
+);
+
+const lineCount = computed(() => (displayBody.value ? displayBody.value.split("\n").length : 0));
 
 const foldable = computed(() =>
   props.card.kind === "update"
   && !emptyReport.value
-  && (props.card.body.length > 360 || lineCount.value >= 7),
+  && (displayBody.value.length > 360 || lineCount.value >= 7),
 );
 
 const folded = computed(() => foldable.value && !props.expanded);
 
 const reportHint = computed(() => {
   if (!foldable.value || props.expanded) return "";
-  return lineCount.value > 1 ? `${lineCount.value} lines` : `${props.card.body.length} chars`;
+  return lineCount.value > 1 ? `${lineCount.value} lines` : `${displayBody.value.length} chars`;
 });
 
 const renderedBody = computed(() => {
-  if (!props.card.body || emptyReport.value) return "";
-  return props.renderBody(folded.value ? dispatchReportPreview(props.card.body) : props.card.body);
+  if (!displayBody.value || emptyReport.value) return "";
+  return props.renderBody(folded.value ? dispatchReportPreview(displayBody.value) : displayBody.value);
 });
 
 const accessibleSummary = computed(() => {
   if (!folded.value) return "";
-  const compact = props.card.body.replace(/\s+/g, " ").trim();
+  const compact = displayBody.value.replace(/\s+/g, " ").trim();
   return compact.length > 180 ? compact.slice(0, 180).trimEnd() + "…" : compact;
 });
 
@@ -143,6 +153,10 @@ async function copyAgentId() {
             <Icon name="clock" :size="12" />
             <span>{{ card.elapsed }} elapsed</span>
           </span>
+          <span v-if="omittedImages" class="dispatch-chip" :title="`${omittedImages} local image attachment${omittedImages === 1 ? '' : 's'} omitted from preview`">
+            <Icon name="image" :size="12" />
+            <span>{{ omittedImages }} {{ omittedImages === 1 ? "image" : "images" }}</span>
+          </span>
           <button
             type="button"
             class="dispatch-chip dispatch-id is-mono"
@@ -187,7 +201,9 @@ async function copyAgentId() {
     </div>
 
     <div v-if="card.kind === 'update'" class="dispatch-card-body">
-      <p v-if="emptyReport" class="dispatch-empty">No worker report text.</p>
+      <p v-if="emptyReport" class="dispatch-empty">
+        {{ omittedImages ? `No worker report text (${omittedImages} local image ${omittedImages === 1 ? "attachment" : "attachments"} omitted).` : "No worker report text." }}
+      </p>
       <template v-else>
         <p v-if="folded && accessibleSummary" class="dispatch-sr-only">{{ accessibleSummary }}</p>
         <div

@@ -1,18 +1,21 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import type { AgentSummary, Permission, WorkspaceSummary } from "../shared/wire.ts";
+import type { AgentSummary, Board, BoardCard, BotThread, Permission, WorkspaceSummary } from "../shared/wire.ts";
 import type { FileLink } from "./timeline-display.ts";
 import type { PermissionResponse } from "./agent-board.ts";
 import AgentBoard from "./AgentBoard.vue";
 import { confirmAction } from "./confirm.ts";
 import type { DirectoryStore } from "./directory-store.ts";
 import Icon from "./Icon.vue";
-import PlanBoard, { type Board } from "./PlanBoard.vue";
+import PlanBoard from "./PlanBoard.vue";
 import { safeGetItem, safeSetItem } from "./safe-storage.ts";
 import { agentPath as path, type Api } from "./use-api.ts";
 
 /** Kanban: live agent lanes (default) or the hand-made plan. */
 const props = defineProps<{
+  botEnabled: boolean;
+  botThreads: BotThread[];
+  botThreadsLoaded: boolean;
   hosts: { id: string; state: string; archivedAgentsFilter?: boolean }[];
   store: DirectoryStore<AgentSummary>;
   workspaceStore: DirectoryStore<WorkspaceSummary>;
@@ -28,7 +31,7 @@ const props = defineProps<{
   busy: boolean;
 }>();
 const board = defineModel<Board>("board", { required: true });
-const emit = defineEmits<{ back: []; rename: [agent: AgentSummary]; file: [file: Exclude<FileLink, { kind: "copy" }>]; open: [key: string] }>();
+const emit = defineEmits<{ startInBot: [card: BoardCard]; openBot: [workspaceId: string]; back: []; rename: [agent: AgentSummary]; file: [file: Exclude<FileLink, { kind: "copy" }>]; open: [key: string] }>();
 
 const mode = ref<"agents" | "plan">(safeGetItem("litepaseo-board-mode") === "plan" ? "plan" : "agents");
 watch(mode, (next) => safeSetItem("litepaseo-board-mode", next));
@@ -78,7 +81,7 @@ async function reopen(agent: AgentSummary) {
         <button role="radio" :aria-checked="mode === 'plan'" :class="{ chosen: mode === 'plan' }" @click="mode = 'plan'">Plan</button>
       </div>
     </header>
-    <div class="page-body wide">
+    <div class="page-body wide" :class="{ plan: mode === 'plan' }">
       <AgentBoard
         v-if="mode === 'agents'"
         :store="store"
@@ -101,6 +104,11 @@ async function reopen(agent: AgentSummary) {
       <PlanBoard
         v-else
         v-model:board="board"
+        :bot-enabled="botEnabled"
+        :bot-threads="botThreads"
+        :bot-threads-loaded="botThreadsLoaded"
+        @start-in-bot="emit('startInBot', $event)"
+        @open-bot="emit('openBot', $event)"
         :store="store"
         :active="active"
         :host-labels="hostLabels"

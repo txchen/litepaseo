@@ -284,6 +284,7 @@ export type BotMessage =
 
 export type DirectoryMessage =
   | BotSummary
+  | { type: "board"; board: Board }
   | { type: "project-pins"; pins: Record<string, number> }
   | { type: "queue-summary"; version: number; summary: Record<string, { count: number; paused: boolean }> }
   | { type: "snapshot"; generation: string; seq: number; agents: AgentSummary[] }
@@ -625,11 +626,28 @@ export interface CreateSessionRequest {
   clientMessageId?: string;
 }
 
+export const BOARD_COLUMNS = ["Backlog", "Todo", "Doing", "Done"] as const;
+export const CARD_TAGS_MAX = 10, CARD_TAG_MAX = 40;
+/** Keep the first spelling of each tag, including when combining tags across cards. */
+export function boardTags(values: string[]) {
+  const tags = new Map<string, string>();
+  for (const value of values) {
+    const tag = value.trim(), key = tag.toLowerCase();
+    if (tag && !tags.has(key)) tags.set(key, tag);
+  }
+  return [...tags.values()];
+}
+export interface Board {
+  revision: number;
+  cards: BoardCard[];
+}
 /** A task on the board. Description and comments are Markdown; optional on older cards. */
 export interface BoardCard {
   id: string;
   title: string;
-  column: string;
+  column: (typeof BOARD_COLUMNS)[number];
+  tags?: string[];
+  botWorkspaceId?: string | null;
   hostId: string | null;
   agentId: string | null;
   description?: string;
@@ -646,7 +664,9 @@ export interface CardComment {
 /** PATCH /api/board/cards/:id: only the fields present change. */
 export interface CardPatch {
   title?: string;
-  column?: string;
+  column?: BoardCard["column"];
+  tags?: string[];
+  botWorkspaceId?: string | null;
   description?: string;
   link?: { hostId: string; agentId: string } | null;
 }

@@ -1,5 +1,5 @@
 import { onUnmounted, ref, shallowRef, type Ref } from "vue";
-import type { AgentSummary, BotSummary, DirectoryMessage, HostState, WorkspaceSummary } from "../shared/wire.ts";
+import type { AgentSummary, Board, BotSummary, DirectoryMessage, HostState, WorkspaceSummary } from "../shared/wire.ts";
 import { DirectoryStore, comparePinnedFirst } from "./directory-store.ts";
 import { openStream, type StreamState } from "./event-stream.ts";
 import { safeGetItem, safeSetItem } from "./safe-storage.ts";
@@ -14,6 +14,11 @@ function readJson<T>(key: string, fallback: T): T {
 }
 
 export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: () => void) {
+  const board = shallowRef<Board>({ revision: 0, cards: [] });
+  function applyBoard(next: Board) {
+    // HTTP edits can finish after a newer SSE event, including one that emptied the board.
+    if (directoryStream && next.revision >= board.value.revision) board.value = next;
+  }
   const botSummary = shallowRef<BotSummary>();
   const hosts = shallowRef<HostState[]>([]);
   const directory = new DirectoryStore<WorkspaceSummary>({
@@ -38,7 +43,7 @@ export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: ()
     directorySynced.value = false;
     directoryStream = openStream({
       url: () =>
-        `/api/stream?queues=1&generation=${encodeURIComponent(agentDirectory.generation)}&since=${agentDirectory.seq}` +
+        `/api/stream?queues=1&boardRevision=${board.value.revision}&generation=${encodeURIComponent(agentDirectory.generation)}&since=${agentDirectory.seq}` +
         `&wgeneration=${encodeURIComponent(directory.generation)}&wsince=${directory.seq}` +
         `&pgeneration=${encodeURIComponent(directory.emptyGeneration)}&psince=${directory.emptySeq}`,
       onState: (state) => {
@@ -50,6 +55,7 @@ export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: ()
       onMessage: (data) => {
         const message = data as DirectoryMessage;
         if (message.type === "bot-summary") botSummary.value = message;
+        else if (message.type === "board") applyBoard(message.board);
         else if (message.type === "project-pins") applyProjectPins(message.pins);
         else if (message.type === "queue-summary") {
           composer.applyQueueSummary(message.summary, message.version);
@@ -79,8 +85,9 @@ export function useDirectoryStream(instanceName: Ref<string>, onUnauthorized: ()
   function closeDirectory() {
     directoryStream?.close();
     directoryStream = null;
+    board.value = { revision: 0, cards: [] };
     directorySynced.value = false;
   }
   onUnmounted(closeDirectory);
-  return { botSummary, hosts, directory, agentDirectory, directoryState, directorySynced, serverVersion, openDirectory, closeDirectory };
+  return { board, applyBoard, botSummary, hosts, directory, agentDirectory, directoryState, directorySynced, serverVersion, openDirectory, closeDirectory };
 }

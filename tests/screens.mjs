@@ -134,6 +134,12 @@ try {
       route.fulfill(
         sse(
           { type: "hosts", hosts },
+          ...(name.includes("board-plan") ? [{ type: "board", board: { revision: 1, cards: [
+            { id: "idea", column: "Backlog", title: "Explore offline previews", tags: ["mobile", "idea"] },
+            { id: "notes", column: "Todo", title: "Write release notes", tags: ["docs"], description: "Call out the new sidebar and include a screenshot." },
+            { id: "test", column: "Doing", title: "Check release builds", tags: ["release", "QA"], botWorkspaceId: "bw-release", comments: [{ id: "1", text: "Linux passed", at: Date.now() }] },
+            { id: "fix", column: "Done", title: "Fix flaky reconnect test", tags: ["QA"], hostId: "build", agentId: "a1" },
+          ] } }] : []),
           { type: "bot-summary", enabled: true, counts: { needs_input: 0, running: 2, review: 1 }, alerts: [], dispatchedNeedsInput: 0 },
           { type: "workspaces-snapshot", generation: "wg", seq: 1, workspaces },
           { type: "snapshot", generation: "g", seq: 1, agents },
@@ -572,19 +578,27 @@ try {
     await login(page);
     await page.getByRole("button", { name: /Hosts/ }).click();
   });
+  const openPlan = async page => {
+    await login(page);
+    await page.getByRole("tab", { name: "Board", exact: true }).click();
+    await page.getByRole("radio", { name: "Plan" }).click();
+    await page.locator(".plan-bot").waitFor();
+  };
+  await shoot("desktop-board-plan", desktop, openPlan);
+  await shoot("mobile-board-plan", mobile, openPlan);
   await shoot("desktop-board", desktop, async (page) => {
     await login(page);
-    await page.getByRole("button", { name: /Kanban/ }).click();
+    await page.getByRole("tab", { name: "Board", exact: true }).click();
     await page.locator(".task-card").first().waitFor();
   });
   await shoot("desktop-board-dark", { ...desktop, colorScheme: "dark" }, async (page) => {
     await login(page);
-    await page.getByRole("button", { name: /Kanban/ }).click();
+    await page.getByRole("tab", { name: "Board", exact: true }).click();
     await page.locator(".task-card").first().waitFor();
   });
   await shoot("mobile-board", mobile, async (page) => {
     await login(page);
-    await page.getByRole("button", { name: /Kanban/ }).click();
+    await page.getByRole("tab", { name: "Board", exact: true }).click();
     await page.locator(".task-card").first().waitFor();
   });
   await shoot("usage-open", desktop, async (page) => {

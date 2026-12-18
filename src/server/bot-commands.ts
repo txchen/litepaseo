@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import type { AgentSummary, MessageDeliveryMode } from "../shared/wire.ts";
+import { BOARD_COLUMNS, type AgentSummary, type CardPatch, type MessageDeliveryMode } from "../shared/wire.ts";
+import { addBoardCard, commentBoardCard, updateCard } from "./board.ts";
 import { type BotDispatcher, excerpt, platformFromPath, type Origin } from "./bot-dispatcher.ts";
 import type { BotScheduler } from "./bot-scheduler.ts";
 import { supportsHostMessageQueue } from "./host-queue.ts";
@@ -11,7 +12,14 @@ import { messageDeliveryModes } from "./message-delivery.ts";
 import type { Store } from "./store.ts";
 
 const scheduleOptions = "[--timezone <tz>] [--target dedicated|thread|current|new] [--thread <wsId>] [--provider <p>] [--model <m>] [--thinking <t>] [--mode <mode>]";
+const boardColumn = `[--column ${BOARD_COLUMNS.join("|")}]`;
+const boardFields = `${boardColumn} [--tag <t>]... [--tags <a,b>] [--description -|<text>]`;
 const catalog = [
+  `board list ${boardColumn} [--tag <tag>] [--query <q>]`,
+  "board show <id>",
+  `board add --title <t> ${boardFields} [--link-current | --link-host <h> --link-agent <id>]`,
+  `board update <id> [--title <t>] ${boardFields} [--clear-tags] [--link-current | --link-host <h> --link-agent <id> | --unlink]`,
+  "board comment <id> (--text -|<text> | --stdin)",
   "schedule list",
   `schedule create --name <n> --cron <expr> ${scheduleOptions} [--max-runs <n>] [--expires-at <iso>] --prompt -`,
   `schedule update <id> [--name <n>] [--cron <expr>] ${scheduleOptions} [--max-runs <n|none>] [--expires-at <iso|none>] [--prompt -]`,
@@ -27,26 +35,42 @@ const catalog = [
   "send --host <h> --agent <id> [--behavior queue|steer|interrupt] [--no-notify] [--idempotency-key <k>] --prompt -",
   "status --host <h> --agent <id> [--reply]", "activity --host <h> --agent <id> [--limit 20]", "sync-projects",
 ];
-const switches = new Set(["help", "worktree", "no-notify", "stdin", "reply"]);
+const switches = new Set(["help", "worktree", "no-notify", "stdin", "reply", "clear-tags", "link-current", "unlink"]);
 export function parseCommand(argv: string[]) {
   const [cmd, sub] = argv;
-  const command = (cmd === "project" || cmd === "schedule") && sub && !sub.startsWith("-") ? `${cmd} ${sub}` : cmd;
+  const group = cmd === "project" || cmd === "schedule" || cmd === "board";
+  const command = group && sub && !sub.startsWith("-") ? `${cmd} ${sub}` : cmd;
   const usages = catalog.filter(line => !command || command === "--help" || line === command || line.startsWith(command + " "));
   if (!usages.length) throw new Error("Unsupported command. See --help.");
-  const options: Record<string, { type: "boolean" | "string" }> = {};
+  const options: Record<string, { type: "boolean" | "string"; multiple?: boolean }> = {};
   for (const flag of [...usages.join(" ").matchAll(/--([\w-]+)/g)].map(m => m[1]).concat("timeout", "help", "stdin"))
-    options[flag] = { type: switches.has(flag) ? "boolean" : "string" };
+    options[flag] = { type: switches.has(flag) ? "boolean" : "string", multiple: flag === "tag" };
   const { values, positionals } = parseArgs({ args: argv, options, allowPositionals: true });
-  const scheduleId = usages[0].startsWith("schedule ") && usages[0].includes(" <id>") && positionals.length === 3 ? positionals.pop() : undefined;
+  const id = usages[0].startsWith(command + " <id>") && positionals.length === 3 ? positionals.pop() : undefined;
   if (positionals.join(" ") !== (command === "--help" ? "" : command ?? "")) throw new Error("Unexpected arguments");
   const flags = new Map<string, string>();
   for (const [name, value] of Object.entries(values)) {
     if (typeof value === "string" && (!value.trim() || value.includes("\0"))) throw new Error(`Invalid --${name}`);
     if (typeof value === "string") flags.set(name, value);
   }
-  const help = !command || values.help || command === "project" || command === "schedule" ?
-    ["node .local/bin/lpbot.mjs <command> [--timeout <seconds>]", ...usages, "Use host ID or unique label. --prompt - or --stdin reads stdin (256 KiB)."].join("\n") : null;
-  return { command, flags, values, help, scheduleId, key: help ? undefined : flags.get("idempotency-key") };
+  const tags = values.tag as string[] | undefined;
+  if (tags?.some(tag => !tag.trim() || tag.includes("\0"))) throw new Error("Invalid --tag");
+  const help = !command || values.help || (group && command === cmd) ? [
+    "node .local/bin/lpbot.mjs <command> [--timeout <seconds>]", ...usages,
+    "Use host ID or unique label. Read stdin (256 KiB) with --prompt -, --description - or --text -. --stdin is shorthand for --prompt - or --text -.",
+    ...(usages.some(line => line.startsWith("board ")) ? [
+      "Board: add defaults to Todo. Update replaces supplied tags or links; --clear-tags and --unlink remove them. Mark finished cards Done.",
+    ] : []),
+  ].join("\n") : null;
+  return { command, flags, values, help, id, tags, key: help ? undefined : flags.get("idempotency-key") };
+}
+
+function withValidationErrors<T>(run: () => T): T {
+  try { return run(); }
+  catch (error) {
+    if (!(error instanceof z.ZodError)) throw error;
+    throw new Error(error.issues.map(i => `${i.path.join(".") || "input"}: ${i.message}`).join("; "));
+  }
 }
 
 function root(path: string) {
@@ -82,6 +106,15 @@ function joined(hosts: Hosts, a: AgentSummary) {
   return { ...a, branch: w?.branch, pullRequest: w?.pullRequest, diffStat: w?.diffStat };
 }
 
+function resolveHost(all: ReturnType<Store["hosts"]>, selector: string) {
+  const exact = all.find(h => h.id === selector);
+  if (exact) return exact;
+  const matches = all.filter(h => h.label === selector);
+  if (!matches.length) throw new Error("Unknown host");
+  if (matches.length > 1) throw new Error("Ambiguous host label. Use the ID.");
+  return matches[0];
+}
+
 export class BotCommands {
   private readonly store: Store;
   private readonly hosts: Hosts;
@@ -99,8 +132,50 @@ export class BotCommands {
       if (!value) throw new Error(`Missing --${name}`);
       return value;
     };
+    if (command.startsWith("board ")) return withValidationErrors(() => {
+      const { id, tags } = input;
+      const { column } = z.object({ column: z.enum(BOARD_COLUMNS).optional() }).parse({ column: flags.get("column") });
+      if (command === "board list") {
+        const query = flags.get("query")?.trim().toLowerCase();
+        return this.store.board().cards.filter(card => (!column || card.column === column)
+          && (!tags || tags.every(tag => card.tags?.some(t => t.toLowerCase() === tag.trim().toLowerCase())))
+          && (!query || [card.title, card.description, ...(card.tags ?? [])].join(" ").toLowerCase().includes(query)))
+          .map(({ id, title, column, tags, hostId, agentId, botWorkspaceId }) => ({ id, title, column, tags, hostId, agentId, botWorkspaceId }));
+      }
+      if (command !== "board add" && !id) throw new Error("Missing card ID");
+      if (command === "board show") {
+        const card = this.store.board().cards.find(c => c.id === id);
+        if (!card) throw new Error("Task not found");
+        return card;
+      }
+      const text = (name: string) => flags.get(name) === "-" || (values.stdin && !flags.has(name)) ? stdin : get(name);
+      if (command === "board comment") return commentBoardCard(this.store, id!, text("text"));
+      const patch: CardPatch = {};
+      if (column) patch.column = column;
+      if (flags.has("title")) patch.title = get("title");
+      if (flags.has("description")) patch.description = text("description");
+      if (tags || flags.has("tags")) {
+        if (values["clear-tags"]) throw new Error("Cannot combine --clear-tags with tags");
+        patch.tags = [...(tags ?? []), ...(flags.get("tags")?.split(",") ?? [])];
+      } else if (values["clear-tags"]) patch.tags = [];
+      const linkAgent = flags.has("link-host") || flags.has("link-agent");
+      if ([linkAgent, values["link-current"], values.unlink].filter(Boolean).length > 1) throw new Error("Conflicting link options");
+      if (linkAgent || values["link-current"] || values.unlink) {
+        patch.botWorkspaceId = values["link-current"] ? origin.botWorkspaceId : null;
+        patch.link = null;
+        if (linkAgent) {
+          const host = resolveHost(this.store.hosts(), get("link-host"));
+          const agent = this.hosts.agents.get(`${host.id}:${get("link-agent")}`);
+          if (!agent) throw new Error("Unknown or hidden target agent");
+          patch.link = { hostId: host.id, agentId: agent.id };
+        }
+      }
+      if (command === "board add") return addBoardCard(this.store, { ...patch, title: get("title") });
+      if (!Object.keys(patch).length) throw new Error("Specify a card change");
+      return updateCard(this.store, id!, patch);
+    });
     if (command.startsWith("schedule ")) {
-      const id = input.scheduleId;
+      const id = input.id;
       if (command === "schedule list") return this.store.botSchedules();
       if (command !== "schedule create" && !id) throw new Error("Missing schedule ID");
       if (command === "schedule pause") return this.scheduler.pause(id!);
@@ -120,11 +195,7 @@ export class BotCommands {
       if (flags.has("max-runs")) patch.maxRuns = id && get("max-runs") === "none" ? null : Number(get("max-runs"));
       if (flags.has("expires-at")) patch.expiresAt = id && get("expires-at") === "none" ? null : get("expires-at");
       if (flags.has("prompt") || values.stdin) patch.prompt = values.stdin || get("prompt") === "-" ? stdin : get("prompt");
-      try { return this.scheduler.write(patch, id); }
-      catch (error) {
-        if (!(error instanceof z.ZodError)) throw error;
-        throw new Error(error.issues.map(i => `${i.path.join(".") || "input"}: ${i.message}`).join("; "));
-      }
+      return withValidationErrors(() => this.scheduler.write(patch, id));
     }
     const hosts = this.hosts, all = this.store.hosts();
     if (command === "hosts") return all.map(({ id, label }) => {
@@ -134,10 +205,7 @@ export class BotCommands {
     });
     if (command === "sync-projects") { await this.sync(); return { ok: true }; }
     const selector = flags.get("host");
-    const matches = all.filter(h => h.label === selector);
-    const host = all.find(h => h.id === selector) ?? matches[0];
-    if (selector && !host) throw new Error("Unknown host");
-    if (selector && host.id !== selector && matches.length > 1) throw new Error("Ambiguous host label. Use the ID.");
+    const host = selector ? resolveHost(all, selector) : undefined;
     if (host && hosts.state(host.id) !== "connected") throw new Error("Host offline");
     if (host && !checkVersion(hosts.get(host.id).driver)) throw new Error(`Upgrade Paseo on ${host.id} to 0.21.6 or later`);
     const ids = host ? [host.id] : all.filter(h => hosts.state(h.id) === "connected" && checkVersion(hosts.get(h.id).driver)).map(h => h.id);

@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { BoardCard as Card, CardComment, BotConfig, BotThread, BotSchedule, BotScheduleRun, DispatchAttempt } from "../shared/wire.ts";
+import type { Board, BoardCard as Card, CardComment, BotConfig, BotThread, BotSchedule, BotScheduleRun, DispatchAttempt } from "../shared/wire.ts";
 export type { Card, CardComment };
 export interface Host {
   id: string;
@@ -467,29 +467,20 @@ export class Store {
   removeHost(id: string) {
     this.db.prepare("DELETE FROM hosts WHERE id=?").run(id);
   }
-  board(): { revision: number; cards: Card[] } {
+  private readonly boardListeners = new Set<(board: Board) => void>();
+  onBoardChange(listener: (board: Board) => void) {
+    this.boardListeners.add(listener);
+    return () => this.boardListeners.delete(listener);
+  }
+  board(): Board {
     const row = this.db.prepare("SELECT revision,cards FROM board WHERE id=1").get()!;
     return { revision: Number(row.revision), cards: JSON.parse(String(row.cards)) };
   }
-  /**
-   * Read-modify-write of one card, at the current revision (synchronous, so nothing interleaves).
-   * `change` returns the new card, or null to leave the board untouched. False: no such card.
-   */
-  updateCard(id: string, change: (card: Card) => Card | null) {
-    const { revision, cards } = this.board();
-    const index = cards.findIndex((c) => c.id === id);
-    if (index < 0) return false;
-    const next = change(cards[index]);
-    if (!next) return true;
-    cards[index] = next;
-    return this.saveBoard(revision, cards);
-  }
   saveBoard(revision: number, cards: Card[]) {
-    return (
-      this.db
-        .prepare("UPDATE board SET revision=revision+1,cards=? WHERE id=1 AND revision=?")
-        .run(JSON.stringify(cards), revision).changes === 1
-    );
+    const saved = this.db.prepare("UPDATE board SET revision=revision+1,cards=? WHERE id=1 AND revision=?")
+      .run(JSON.stringify(cards), revision).changes === 1;
+    if (saved) for (const listener of this.boardListeners) listener({ revision: revision + 1, cards });
+    return saved;
   }
   close() {
     this.db.close();

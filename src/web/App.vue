@@ -3,7 +3,7 @@ import { AUTO_TITLE } from "./auto-title.ts";
 import { trackViewingPresence } from "./viewing-presence.ts";
 import { safeGetItem, safeRemoveItem, safeSetItem } from "./safe-storage.ts";
 import { computed, defineAsyncComponent, nextTick, onUnmounted, provide, ref, shallowRef, watch } from "vue";
-import type { AgentBackgroundWorkItem, AgentSummary, ForkContextResult, HostState, ProviderSubagent, RewindMode, WorkspaceSummary } from "../shared/wire.ts";
+import type { AgentBackgroundWorkItem, AgentSummary, BoardCard, ForkContextResult, HostState, ProviderSubagent, RewindMode, WorkspaceSummary } from "../shared/wire.ts";
 import { comparePinnedFirst, type ProjectGroup } from "./directory-store.ts";
 import { useBotSession } from "./use-bot-session.ts";
 import { useAppSession } from "./use-app-session.ts";
@@ -77,7 +77,7 @@ const { width: panelWidth, setWidth: setPanelWidth, startResize: startPanelResiz
   useResizableWidth("litepaseo-panel-width", { min: 280, max: 900, initial: 420, direction: -1 }, resizing);
 
 const {
-  authInfo, authenticated, instanceName, instanceLabel, board, suggestionsReady, autoTitleReady,
+  authInfo, authenticated, instanceName, instanceLabel, suggestionsReady, autoTitleReady,
   api, action, busy, error, loadAuth, login, signOut,
 } = useAppSession({
   onEnter() {
@@ -87,6 +87,7 @@ const {
   },
   onSignedOut(reason) {
     clearTitle();
+    pendingBotDraft = null;
     composer.signedOut(reason);
     commandCenterOpen.value = false;
     navigation.clear();
@@ -104,7 +105,7 @@ const {
   openBot,
   openSession,
 });
-const { botSummary, hosts, directory, agentDirectory, directoryState, directorySynced, serverVersion, openDirectory, closeDirectory } =
+const { board, applyBoard, botSummary, hosts, directory, agentDirectory, directoryState, directorySynced, serverVersion, openDirectory, closeDirectory } =
   useDirectoryStream(instanceName, () => signOut("ended"));
 
 const selectedThread = ref<string | null>(null),
@@ -120,8 +121,8 @@ const selectedThread = ref<string | null>(null),
   detailOpen = ref(false);
 const mode = ref<Mode>("projects");
 const tab = ref<Tab>("chat");
-let projectsTab: Tab = "chat";
-const bot = useBotSession(() => authenticated.value && mode.value === "bot", () => signOut("ended"));
+const bot = useBotSession(() => authenticated.value && (mode.value === "bot" ||
+  (tab.value === "board" && !!botSummary.value?.enabled && board.value.cards.some(c => c.botWorkspaceId))), () => signOut("ended"));
 
 // O(1) per directory message: map lookups, not scans.
 const active = computed(() => {
@@ -475,23 +476,27 @@ function openDetail() {
 }
 function closeDetail() {
   if (history.state?.litepaseoDetail) history.back();
-  else detailOpen.value = false;
+  else {
+    detailOpen.value = false;
+    if (tab.value === "board") switchMode(mode.value);
+  }
 }
 function onPopState() {
   if (!history.state?.botPanel) bot.panel.value = false;
   if (detailOpen.value && !history.state?.litepaseoDetail) {
     detailOpen.value = false;
+    if (tab.value === "board") switchMode(mode.value);
     newSession.value = null;
     bot.settings.value = false;
   }
 }
 window.addEventListener("popstate", onPopState);
-// Footer pages belong to the current sidebar; ordinary conversations and Kanban always use Projects.
+// Board and footer pages keep the current list; only conversations change the sidebar.
 function setTab(next: Tab) {
-  if (next === "chat" || next === "board") mode.value = "projects";
+  if (next === "chat") mode.value = "projects";
   if (next === "bot") mode.value = "bot";
-  if (mode.value === "projects") projectsTab = next;
   if (next !== "bot") {
+    pendingBotDraft = null;
     closeBotPanel();
     bot.settings.value = false;
     botAgent.value = null;
@@ -500,9 +505,9 @@ function setTab(next: Tab) {
   tab.value = next;
 }
 function switchMode(next: Mode) {
-  if (mode.value === next) return;
-  mode.value = next;
-  setTab(next === "bot" ? "bot" : projectsTab);
+  const view = next === "bot" ? "bot" : "chat";
+  if (tab.value === view) return;
+  setTab(view);
   newSession.value = null;
 }
 function openTab(next: Tab) {
@@ -518,6 +523,13 @@ function openBot(id?: string, expectNew = false) {
   if (compact.matches) closeBotPanel();
   openTab("bot");
 }
+function openCardBot(workspaceId: string) {
+  if (bot.state.value && !bot.threads.value.some(t => t.workspaceId === workspaceId)) {
+    error.value = "That Bot thread is archived or no longer available.";
+    return;
+  }
+  openBot(workspaceId);
+}
 function openBotSettings() {
   openBot();
   bot.settings.value = !!bot.state.value?.config?.enabled;
@@ -526,6 +538,33 @@ function createBotThread() {
   void action(async () => {
     const result = await api("/bot/threads", "POST", {}, 180_000);
     if (authenticated.value && mode.value === "bot") openBot(result.workspaceId, true);
+  });
+}
+// The new thread and its agent may arrive on the Bot stream after the create request.
+let pendingBotDraft: { workspaceId: string; text: string } | null = null;
+watch(bot.threadId, id => {
+  if (pendingBotDraft && pendingBotDraft.workspaceId !== id) pendingBotDraft = null;
+});
+watch(botAgent, agent => {
+  if (!pendingBotDraft || agent?.workspaceId !== pendingBotDraft.workspaceId || tab.value !== "bot") return;
+  prompt.value = [prompt.value, pendingBotDraft.text].filter(Boolean).join("\n\n");
+  pendingBotDraft = null;
+  void nextTick(autosize);
+});
+function startInBot(card: BoardCard) {
+  if (busy.value || card.botWorkspaceId) return;
+  void action(async () => {
+    const { workspaceId } = await api("/bot/threads", "POST", { title: card.title.slice(0, 200) }, 180_000);
+    if (!authenticated.value) return;
+    // Thread creation can take minutes. Don't replace a link made in the meantime.
+    const current = board.value.cards.find(c => c.id === card.id);
+    if (!current || current.botWorkspaceId) throw new Error("Bot thread created, but the task was removed or linked elsewhere.");
+    const path = `/board/cards/${encodeURIComponent(card.id)}`;
+    applyBoard(await api(path, "PATCH", { botWorkspaceId: workspaceId, column: "Doing" }));
+    if (!authenticated.value || tab.value !== "board") return;
+    const text = [current.title, current.description, `Kanban Plan card ID: ${card.id}`].filter(Boolean).join("\n\n");
+    pendingBotDraft = { workspaceId, text };
+    openBot(workspaceId, true);
   });
 }
 function backFromBot() {
@@ -550,7 +589,7 @@ function openBotSchedules() {
 }
 watch(isCompact, compact => {
   closeBotPanel();
-  if (compact && detailOpen.value && tab.value === "bot") openDetail();
+  if (compact && detailOpen.value && (tab.value === "bot" || tab.value === "board")) openDetail();
 });
 
 const sidebar = ref<InstanceType<typeof Sidebar> | null>(null);
@@ -1216,7 +1255,13 @@ onUnmounted(() => {
       <!-- Kanban -->
       <KanbanPage
         v-else-if="tab === 'board'"
-        v-model:board="board"
+        :board="board"
+        @update:board="applyBoard"
+        :bot-enabled="!!botSummary?.enabled"
+        :bot-threads="bot.threads.value"
+        :bot-threads-loaded="!!bot.state.value"
+        @open-bot="openCardBot"
+        @start-in-bot="startInBot"
         :hosts="hosts"
         @rename="renamingAgent = $event"
         @file="pendingLink = $event; select($event.session)"

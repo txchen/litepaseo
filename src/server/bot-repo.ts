@@ -1,10 +1,13 @@
 import { posix } from "node:path";
+import { BOT_BOARD_GUIDE } from "../shared/bot-prompt.ts";
 import type { Driver } from "./hosts.ts";
 import { HttpError } from "./route-context.ts";
 
 const presets: Record<string, string> = {
   "AGENTS.md": `# LitePaseo Bot
 Read projects.md before choosing a checkout and workflows/dispatch.md before delegating. Keep user-approved, durable context in projects/ and handoffs in tasks/active/. Move completed notes to tasks/archive/. Keep reusable playbooks in skills/. Never store credentials in knowledge files.
+
+${BOT_BOARD_GUIDE}
 
 Threads share the Git index. Review your diff and commit with explicit pathspecs: git add -- <files> && git commit -m "..." -- <files>. Never use git add -A or bare git commit. Do not initialize Git without the user's request.\n`,
   "CLAUDE.md": "@AGENTS.md\n",

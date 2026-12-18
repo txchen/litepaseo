@@ -73,6 +73,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
   const broadcast = (message: DirectoryMessage) => {
     for (const stream of streams) stream.send(message);
   };
+  const stopBoard = store.onBoardChange(board => broadcast({ type: "board", board }));
   let summaryJson = JSON.stringify(bot.summary());
   const stopBot = bot.onChange(() => {
     const summary = bot.summary(), json = JSON.stringify(summary);
@@ -175,6 +176,11 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
       deliverAgents(stream);
       if (wantsQueue || Object.keys(initialQueue).length) {
         send({ type: "queue-summary", version: queueVersion, summary: initialQueue });
+      }
+      // A reconnect may have missed a Plan edit while the directory was offline.
+      if (c.req.query("boardRevision") !== undefined) {
+        const board = store.board();
+        if (board.revision !== Number(c.req.query("boardRevision"))) send({ type: "board", board });
       }
       streams.add(stream);
       return () => streams.delete(stream);
@@ -279,6 +285,7 @@ export function registerDirectoryRoutes(app: App, { store, hosts, sendQueue, str
       clearTimeout(hostFlush);
       clearTimeout(queueFlush);
       agentFlush = hostFlush = queueFlush = undefined;
+      stopBoard();
       stopBot();
       stopQueue();
       stopHostQueue();

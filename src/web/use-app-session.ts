@@ -1,5 +1,4 @@
 import { computed, onUnmounted, ref, watch } from "vue";
-import type { Board } from "./PlanBoard.vue";
 import { registerServiceWorker } from "./pwa.ts";
 import { parseFileLink, type FileLink } from "./timeline-display.ts";
 import { useApi } from "./use-api.ts";
@@ -16,7 +15,6 @@ export function useAppSession({ onEnter, onSignedOut, openSession, openBot }: {
   const authInfo = ref<{ authenticated: boolean; totp: boolean; instanceName?: string } | null>(null),
     authenticated = ref(false);
   const { api, action, busy, error } = useApi({ authenticated, onUnauthorized: () => signOut("ended") });
-  const board = ref<Board>({ revision: 0, cards: [] });
   const suggestionsReady = ref(false);
   const autoTitleReady = ref(false);
   watch(authenticated, (ok) => {
@@ -36,7 +34,6 @@ export function useAppSession({ onEnter, onSignedOut, openSession, openBot }: {
   function signOut(reason: "user" | "ended") {
     authenticated.value = false;
     onSignedOut(reason);
-    if (reason === "user") board.value = { revision: 0, cards: [] };
     void loadAuth();
     error.value = reason === "ended" ? "Your session ended. Sign in again; your drafts are kept." : "";
   }
@@ -110,13 +107,6 @@ export function useAppSession({ onEnter, onSignedOut, openSession, openBot }: {
     authenticated.value = true;
     error.value = "";
     onEnter();
-    void api("/board")
-      .then((b) => {
-        if (authenticated.value && b && (!board.value.cards.length || (b.revision ?? 0) >= (board.value.revision ?? 0))) {
-          board.value = b;
-        }
-      })
-      .catch(() => {});
     void registerServiceWorker();
     // A notification tap opens /?session=<key>; select it once and clean the address.
     // A file link opened in a new tab adds &file= (or &dir=): open it once the session is shown.
@@ -158,5 +148,5 @@ export function useAppSession({ onEnter, onSignedOut, openSession, openBot }: {
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("focus", onFocus);
   });
-  return { authInfo, authenticated, instanceName, instanceLabel, board, suggestionsReady, autoTitleReady, api, action, busy, error, loadAuth, login, signOut };
+  return { authInfo, authenticated, instanceName, instanceLabel, suggestionsReady, autoTitleReady, api, action, busy, error, loadAuth, login, signOut };
 }

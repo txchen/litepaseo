@@ -122,11 +122,11 @@
   margin-bottom: 6px;
 }
 
+.plan { container-type: inline-size; }
 .add-card {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1.5fr auto 1fr 1fr auto;
   gap: 8px;
-  max-width: 760px;
 }
 .card-link-select {
   height: 34px;
@@ -137,7 +137,6 @@
   font-size: 12.5px;
 }
 .add-card .card-link-select {
-  flex: 0 1 240px;
   border-radius: 999px;
   padding: 0 12px;
 }
@@ -166,17 +165,70 @@
   color: var(--fg-faint);
 }
 .add-card input {
-  flex: 1 1 220px;
   min-width: 0;
   height: 34px;
   border-radius: 999px;
   padding: 0 14px;
 }
+.plan-tags, .tag-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.tag-filter { margin: 14px 0; }
+.plan-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-muted);
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+}
+.plan-tag:hover, .plan-tag[aria-pressed="true"], .plan-bot:hover, .plan-start:hover {
+  color: var(--accent);
+  border-color: currentColor;
+  background: var(--accent-soft);
+}
+.tag-editor input { width: min(200px, 100%); padding: 5px 10px; font-size: 13px; }
+.kanban-card .plan-tag { font-size: 11px; padding: 1px 7px; }
+.plan-bot {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 550;
+  padding: 5px 7px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.plan-bot span + span { margin-left: auto; white-space: nowrap; font-size: 11px; }
+.plan-start { justify-self: start; padding: 0 5px; }
 .board {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  margin-top: 18px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+@container (max-width: 879px) {
+  .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 765px) {
+  .add-card { grid-template-columns: 1fr auto; }
+  .add-card input:nth-of-type(2) { grid-column: span 2; }
+}
+@container (max-width: 460px) {
+  .board { grid-template-columns: minmax(0, 1fr); }
+  .add-card :is(input, select, button) { height: 40px; font-size: 14px; }
+  .plan-tag { min-height: 30px; }
 }
 .column {
   background: var(--surface-1);
@@ -202,15 +254,17 @@
   font-size: 12.5px;
 }
 .kanban-card {
-  padding: 11px 12px;
+  padding: 10px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   box-shadow: var(--shadow-sm);
 }
 .kanban-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
 }
 .kanban-actions select {
   width: auto;
@@ -692,9 +746,6 @@
 }
 
 @media (max-width: 1000px) {
-  .board {
-    grid-template-columns: 1fr;
-  }
   .agent-board {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -783,7 +834,3 @@
   gap: 2px;
   padding: 6px 16px;
 }
-.board-counts { margin-left: auto; display: flex; gap: 4px; }
-.board-counts .needs_input { color: var(--warn); }
-.board-counts .running { color: var(--running); }
-.board-counts .review { color: var(--unread); }

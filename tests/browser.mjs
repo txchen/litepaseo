@@ -1039,14 +1039,14 @@ try {
   const archiveGets = [];
   page.on("request", req => { if (req.url().includes("/archived-agents?")) archiveGets.push(req.url()); });
   const streamCountBeforeBoard = timelineOpens.length, latestCountBeforeBoard = latestOpens.length;
-  const kanban = page.getByRole("button", { name: "Kanban", exact: true });
+  const kanban = page.getByRole("tab", { name: "Board", exact: true });
   await kanban.click();
   await page.locator(".lane-review .task-card", { hasText: "alpha conversation" }).waitFor();
   assert.equal(await page.locator(".lane-needs_input .task-card").count(), 0);
   assert.equal(latestOpens.length, latestCountBeforeBoard);
   assert.equal(timelineOpens.length, streamCountBeforeBoard);
 
-  await expect(kanban.locator(".board-counts .review")).toBeVisible();
+  await expect(kanban).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("e");
   await expect(page.locator(".lane-needs_input")).toHaveClass(/folded/);
   await page.keyboard.press("e");
@@ -1101,7 +1101,7 @@ try {
   const boardCard = (title) => boardUI.getByRole("article", { name: title, exact: true });
   const runner = boardCard("Board runner"), alphaBoardCard = boardCard("alpha conversation");
   await runner.waitFor();
-  await expect(kanban.locator(".needs_input")).toHaveText("3");
+  await expect(page.getByRole("tab", { name: "Projects" }).locator(".needs_input")).toHaveText("3");
   await expect(kanban).toHaveAccessibleDescription(/Needs you 3, running 2/);
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const copied = () => page.evaluate(() => navigator.clipboard.readText());
@@ -1457,11 +1457,17 @@ try {
   await expect(boardUI.getByLabel("Show archived")).not.toBeChecked();
   assert.equal(archiveGets.length, 2);
   await page.getByRole("radio", { name: "Plan", exact: true }).click();
+  await expect(page.locator(".column-head h3")).toHaveText(["Backlog", "Todo", "Doing", "Done"]);
+  assert.equal(await page.locator(".column").evaluateAll(columns => new Set(columns.map(c => c.offsetTop)).size), 1);
   await page.getByPlaceholder("New task").fill("Validate two hosts");
+  await page.getByLabel("New task column").selectOption("Backlog");
+  await page.getByLabel("New task tags").fill("Host, host, QA");
   await page.getByRole("button", { name: "Add task", exact: true }).click();
   await page.getByText("Validate two hosts", { exact: true }).waitFor();
   // A new task is not linked to whichever conversation happened to be open.
   const task = page.locator(".kanban-card", { hasText: "Validate two hosts" });
+  await expect(task.getByLabel("Column")).toHaveValue("Backlog");
+  await expect(task.locator(".plan-tag")).toHaveText(["Host", "QA"]);
   assert.equal(await task.locator(".card-link").count(), 0, "no implicit conversation link");
   await task.getByLabel("Link to conversation").selectOption({ label: "beta conversation (Beta)" });
   await task.locator(".card-link", { hasText: "beta conversation" }).waitFor();
@@ -1470,6 +1476,11 @@ try {
   // The task opens for editing: title, Markdown description, comments.
   await task.getByRole("button", { name: "Open task Validate two hosts" }).click();
   const firstDialog = page.getByRole("dialog", { name: "Task: Validate two hosts" });
+  await firstDialog.getByLabel("New tag").fill("Release");
+  await firstDialog.getByLabel("New tag").press("Enter");
+  await expect(firstDialog.getByRole("button", { name: "Release" })).toHaveAttribute("aria-pressed", "true");
+  await firstDialog.getByRole("button", { name: "QA", exact: true }).click();
+  await expect(task.locator(".plan-tag")).toHaveText(["Host", "Release"]);
   await firstDialog.getByLabel("Title").fill("Validate both hosts");
   await firstDialog.getByLabel("Title").press("Enter");
   await page.getByRole("dialog", { name: "Task: Validate both hosts" }).waitFor();
@@ -1498,6 +1509,28 @@ try {
       .find((e) => e.querySelector("h3").textContent === "Doing")
       .querySelector(".card"),
   );
+  // A second browser uses the real directory SSE endpoint, both on first load and while editing.
+  const livePlan = await browser.newPage({ storageState: await page.context().storageState(), viewport: { width: 390, height: 844 } });
+  livePlan.on("pageerror", e => errors.push(e.message));
+  await livePlan.goto(`http://127.0.0.1:${port}`);
+  await livePlan.getByRole("tab", { name: "Board", exact: true }).click();
+  await expect(livePlan.locator(".kanban-card")).toContainText("Validate both hosts");
+  await page.getByPlaceholder("New task").fill("Write notes");
+  await page.getByLabel("New task tags").fill("Docs");
+  await page.getByRole("button", { name: "Add task", exact: true }).click();
+  await expect(livePlan.locator(".kanban-card")).toHaveCount(2);
+  assert.ok(await livePlan.locator(".page").evaluate(el => el.scrollWidth <= el.clientWidth));
+  await livePlan.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(livePlan.getByRole("tab", { name: "Projects" })).toHaveAttribute("aria-selected", "true");
+  await livePlan.close();
+  const filter = page.getByRole("group", { name: "Filter by tag" });
+  await filter.getByRole("button", { name: "Docs" }).click();
+  await expect(edited).toHaveCount(0);
+  await filter.getByRole("button", { name: "All", exact: true }).click();
+  await edited.getByRole("button", { name: "Host", exact: true }).click();
+  await expect(page.locator(".kanban-card")).toHaveCount(1);
+  await expect(edited).toBeVisible();
+  await filter.getByRole("button", { name: "All", exact: true }).click();
   // Keyboard: "/" focuses search from anywhere outside a text field.
   await page.keyboard.press("/");
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("type")), "search");
@@ -1594,6 +1627,7 @@ try {
   const ownThreads = Object.keys(ownStates).map(state => ({ ...botThread, workspaceId: state, title: `Bot ${state}` }));
   // Keep the mock directory live after its snapshot, like the server's SSE connection.
   await botPage.addInitScript(() => {
+    localStorage.setItem("litepaseo-sidebar-width", "260");
     const request = window.fetch;
     window.fetch = async (url, options) => {
       const response = await request(url, options);
@@ -1604,8 +1638,10 @@ try {
   let directoryGate;
   await botPage.route("**/api/stream**", async route => {
     await directoryGate;
-    await route.fulfill(sse(hostsEvent, workspacesEvent,
-      { type: "bot-summary", enabled: true, counts: { running: 0, needs_input: 1, review: 0 }, dispatchedNeedsInput: 1, alerts: [] },
+    const plan = await (await botPage.request.get(`http://127.0.0.1:${port}/api/board`)).json();
+    await route.fulfill(sse(hostsEvent, workspacesEvent, { type: "board", board: plan },
+      { type: "board", board: { revision: 0, cards: [] } }, // stale event must not overwrite Plan
+      { type: "bot-summary", enabled: true, counts: { running: 2, needs_input: 123, review: 1 }, dispatchedNeedsInput: 1, alerts: [] },
       { type: "snapshot", generation: "ordinary", seq: 1, agents: [worker, helper, summary("alpha", [])] }));
   });
   let botSchedule, archiveChoice, scheduleSeq = 0;
@@ -1657,11 +1693,12 @@ try {
     archiveChoice = route.request().postDataJSON();
     return route.fulfill({ json: {} });
   });
+  let startedThread;
   await botPage.route("**/api/bot/stream**", route => route.fulfill(sse(
     { type: "schedules", generation: "schedules", seq: scheduleSeq, snapshot: botSchedule ? [botSchedule] : [] },
     { type: "state", state: { config: { enabled: true, hostId: "coordinator" }, hosts: [] } },
     { type: "threads", generation: "threads", seq: 1, snapshot: [{ ...botThread, workspaceId: "other", title: "Other thread" }, botThread, ...ownThreads, ...extraBotThreads] },
-    { type: "agents", generation: "agents", seq: 0, snapshot: ["other", "release", ...Object.keys(ownStates), "extra-0"].map(id => ({
+    { type: "agents", generation: "agents", seq: 0, snapshot: ["other", "release", ...Object.keys(ownStates), "extra-0", ...(startedThread ? ["from-card"] : [])].map(id => ({
       ...summary("coordinator", []), key: `coordinator:${id}`, id, workspaceId: id, unread: id === "other", state: ownStates[id] ? id : "done",
     })).concat(latestReply) },
     { type: "dispatches", generation: "dispatches", seq: 1, snapshot: [dispatch,
@@ -1680,16 +1717,33 @@ try {
   const modes = botPage.locator(".sidebar").getByRole("tablist", { name: "Sidebar mode" });
   const projectsMode = modes.getByRole("tab", { name: "Projects" });
   const botMode = modes.getByRole("tab", { name: "Bot" });
+  const boardMode = modes.getByRole("tab", { name: "Board", exact: true });
   const botThreads = botPage.locator(".sidebar .bot-threads");
   const botToggle = botPage.getByRole("button", { name: "Dispatched, Knowledge and Schedules" });
   const botPanel = botPage.locator(".bot-panel");
   const foot = botPage.locator(".side-foot");
   await expect(projectsMode).toHaveAttribute("aria-selected", "true");
-  await expect(botMode.locator(".needs_input")).toHaveText("1");
+  await expect(botMode.locator(".needs_input")).toHaveText("99+");
   await expect(foot.getByLabel("Archived workspaces")).toBeVisible();
   await expect(foot.getByLabel("Import CLI session")).toBeVisible();
   assert.equal(await botPage.evaluate(() => performance.getEntriesByType("resource").some(r => /BotPage|BotThreadList|api\/bot\/stream/.test(r.name))), false);
-  await botMode.click();
+  await expect(modes.getByRole("tab")).toHaveCount(3);
+  await expect(botPage.getByRole("button", { name: "Kanban" })).toHaveCount(0);
+  await projectsMode.press("ArrowRight");
+  await expect(botMode).toHaveAttribute("aria-selected", "true");
+  await botMode.press("ArrowRight");
+  await expect(boardMode).toHaveAttribute("aria-selected", "true");
+  await expect(botThreads).toBeVisible();
+  await expect(botPage.getByRole("separator", { name: "Resize sidebar" })).toHaveAttribute("aria-valuenow", "260");
+  await expect(modes.locator(".mode-badge")).toHaveCount(2);
+  assert.ok(await modes.evaluate(el => [el, ...el.querySelectorAll("button")].every(node =>
+    node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight && node.querySelectorAll(":scope > .mode-badge").length <= 1)));
+  await boardMode.press("ArrowRight");
+  await expect(projectsMode).toHaveAttribute("aria-selected", "true");
+  await projectsMode.press("ArrowLeft");
+  await expect(boardMode).toHaveAttribute("aria-selected", "true");
+  await expect(botPage.locator(".side-nav")).toBeVisible();
+  await boardMode.press("ArrowLeft");
   await expect(botMode).toHaveAttribute("aria-selected", "true");
   await expect(projectsMode.locator(".needs_input")).toHaveText("1");
   await expect(botThreads).toBeVisible();
@@ -1699,7 +1753,7 @@ try {
   await expect(botToggle).toHaveAttribute("aria-pressed", "false");
   await expect(botPanel).toBeHidden();
   assert.ok(await botPage.locator(".bot-page > .chat").evaluate(el => el.clientWidth === el.parentElement.clientWidth));
-  await expect(botPage).toHaveTitle(/^\(1\)/);
+  await expect(botPage).toHaveTitle(/^\(123\)/);
   await expect(botPage.locator(".bot-row", { hasText: "Other thread" }).locator(".status-dot.is-waiting")).toBeVisible();
   await expect(botPage.locator(".bot-row", { hasText: "Release checks" }).locator(".status-dot.is-attention")).toBeVisible();
   for (const [state, dot] of Object.entries(ownStates)) {
@@ -1975,7 +2029,7 @@ try {
   await expect(botPage.locator(".detail-open .agent-tab.chosen")).toContainText(helper.title);
   await back();
   await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
-  await botPage.getByRole("button", { name: "Kanban", exact: true }).click();
+  await boardMode.click();
   await expect(botPage.locator(".board-view")).toBeVisible();
   await workerMessage({ type: "open-session", key: "alpha:shared-id" });
   await expect(mobileTitle).toHaveText("alpha conversation");
@@ -2024,7 +2078,7 @@ try {
   await expect(botThreads).toBeVisible();
   await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
   await projectsMode.click();
-  await expect(botPage.getByRole("button", { name: "Kanban" })).toBeVisible();
+  await expect(boardMode).toBeVisible();
   await cacheTap({ ...botTap, at: Date.now() + 3_000 });
   await cacheTap(sessionTap); // Older despite being stored last.
   await focusApp();
@@ -2038,6 +2092,11 @@ try {
   await botPage.waitForFunction(() => history.state?.litepaseoDetail && !history.state.botPanel);
   await back();
   await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
+  // The next directory snapshot includes links to threads archived earlier in this test.
+  const planUrl = `http://127.0.0.1:${port}/api/board`;
+  const plan = await (await botPage.request.get(planUrl)).json();
+  for (const card of plan.cards) card.botWorkspaceId = botArchived[0].workspaceId;
+  assert.ok((await botPage.request.put(planUrl, { headers: { "x-litepaseo": "1" }, data: plan })).ok());
   // A stale cold link must also resolve after the first snapshot, not strand the PWA.
   await botPage.goto(`http://127.0.0.1:${port}/?session=beta%3Amissing`);
   await expect(botPage.locator(".toast[role=alert]")).toHaveText("Session is no longer available.");
@@ -2045,6 +2104,68 @@ try {
   await expect(botPage.locator(".toast[role=alert]")).toBeVisible();
   await expect(botPage.getByText("Starting session…")).toHaveCount(0);
   await botPage.getByRole("button", { name: "Dismiss", exact: true }).click();
+
+  // Starting from Projects creates a thread with no auto-send, links it and fills only that agent's draft.
+  await botPage.route("**/api/bot/threads", route => {
+    startedThread = route.request().postDataJSON();
+    extraBotThreads.push({ ...botThread, workspaceId: "from-card", title: startedThread.title, labels: [] });
+    return route.fulfill({ json: { workspaceId: "from-card" }, status: 201 });
+  });
+  await boardMode.click();
+  await botPage.getByRole("radio", { name: "Plan", exact: true }).click();
+  const botTask = botPage.locator(".kanban-card", { hasText: "Validate both hosts" });
+  const botError = botPage.locator(".toast[role=alert]");
+  await expect(botTask.getByText("Bot thread unavailable")).toBeVisible();
+  await botTask.getByRole("button", { name: "Open in Bot" }).click();
+  await expect(botError).toHaveText("That Bot thread is archived or no longer available.");
+  await expect(botTask).toBeVisible();
+  await botError.getByRole("button", { name: "Dismiss" }).click();
+  await botTask.getByRole("button", { name: "Unlink Bot thread" }).click();
+  const startInBot = botTask.getByRole("button", { name: "Start in Bot" });
+  await expect(startInBot).toBeEnabled();
+  const notesTask = botPage.locator(".kanban-card", { hasText: "Write notes" });
+  await notesTask.getByRole("button", { name: "Open task Write notes" }).click();
+  const notesDialog = botPage.getByRole("dialog", { name: "Task: Write notes" });
+  await expect(notesDialog.getByText("Bot thread unavailable")).toBeVisible();
+  await notesDialog.getByRole("button", { name: "Unlink Bot thread" }).click();
+  await expect(notesDialog.getByText("Bot thread unavailable")).toHaveCount(0);
+  await notesDialog.getByRole("button", { name: "Close" }).click();
+  await expect(notesTask.getByRole("button", { name: "Start in Bot" })).toBeEnabled();
+
+  await botTask.getByLabel("Column").selectOption("Backlog");
+  await expect(botPage.locator(".column").first()).toContainText("Validate both hosts");
+  await botPage.route("**/api/bot/threads", route => route.fulfill({ status: 503, json: { error: "Bot host offline" } }), { times: 1 });
+  await startInBot.click();
+  await expect(botError).toHaveText("Bot host offline");
+  await expect(botTask.getByLabel("Column")).toHaveValue("Backlog");
+  await expect(startInBot).toBeEnabled();
+  await startInBot.click();
+  await expect(botError).toHaveCount(0);
+  await expect(mobileTitle).toHaveText("Validate both hosts");
+  assert.deepEqual(startedThread, { title: "Validate both hosts" });
+  const afterStart = await (await botPage.request.get(planUrl)).json();
+  const startedCard = afterStart.cards.find(c => c.botWorkspaceId === "from-card");
+  assert.equal(startedCard.column, "Doing");
+  const botDraft = botPage.locator(".composer textarea");
+  await expect(botDraft).toHaveValue(`${startedCard.title}\n\n${startedCard.description}\n\nKanban Plan card ID: ${startedCard.id}`);
+  await back();
+  await expect(botThreads).toBeVisible();
+  await botThreads.getByRole("button", { name: "Other thread", exact: true }).click();
+  await expect(mobileTitle).toHaveText("Other thread");
+  await expect(botDraft).toHaveValue("");
+  await back();
+  await boardMode.click();
+  await expect(botTask.getByRole("button", { name: "Open in Bot" })).toContainText("Validate both hosts");
+  await botTask.getByRole("button", { name: "Open in Bot" }).click();
+  await expect(mobileTitle).toHaveText("Validate both hosts");
+  await expect(botDraft).toHaveValue(/Kanban Plan card ID/);
+  await back();
+  await boardMode.click();
+  await botPage.getByRole("radio", { name: "Agents", exact: true }).click();
+  await back();
+  await expect(botThreads).toBeVisible();
+  await expect(botMode).toHaveAttribute("aria-selected", "true");
+  await projectsMode.click();
 
   // Disabled Bot has a sidebar prompt and opens onboarding directly in the detail pane.
   const disabledBot = { config: null, hosts: [{ id: "alpha", label: "Alpha", problem: null }] };

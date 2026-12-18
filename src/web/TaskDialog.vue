@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import type { BoardCard, CardPatch } from "../shared/wire.ts";
+import { BOARD_COLUMNS, CARD_TAG_MAX, CARD_TAGS_MAX, type BoardCard, type CardPatch } from "../shared/wire.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { formatMessageTimestamp } from "./timeline-display.ts";
 import Icon from "./Icon.vue";
@@ -13,10 +13,11 @@ import { useDialog } from "./use-dialog.ts";
  */
 const props = defineProps<{
   card: BoardCard;
-  columns: readonly string[];
+  tags: string[];
   links: { key: string; label: string }[];
   /** The linked conversation's name, or null when it is not available any more. */
   linkedName: string | null;
+  botTitle: string | null;
   busy: boolean;
 }>();
 const emit = defineEmits<{
@@ -26,8 +27,23 @@ const emit = defineEmits<{
   uncomment: [id: string];
   remove: [];
   open: [];
+  openBot: [workspaceId: string];
 }>();
 const DESCRIPTION_MAX = 20_000, COMMENT_MAX = 5_000;
+
+const newTag = ref("");
+const assigned = computed(() => new Set(props.card.tags?.map(t => t.toLowerCase())));
+function toggleTag(tag: string) {
+  const tags = props.card.tags ?? [];
+  const key = tag.toLowerCase();
+  emit("patch", { tags: assigned.value.has(key) ? tags.filter(t => t.toLowerCase() !== key) : [...tags, tag] });
+}
+function addTag() {
+  const tag = newTag.value.trim();
+  if (!tag || props.busy || assigned.value.size >= CARD_TAGS_MAX) return;
+  if (!assigned.value.has(tag.toLowerCase())) toggleTag(tag);
+  newTag.value = "";
+}
 
 const title = ref(props.card.title);
 watch(() => props.card.title, (t) => (title.value = t));
@@ -140,8 +156,8 @@ useDialog(sheet, () => void close());
       </header>
       <div class="sheet-body task-body">
         <div class="task-meta">
-          <select :value="card.column" aria-label="Column" :disabled="busy" @change="emit('patch', { column: ($event.target as HTMLSelectElement).value })">
-            <option v-for="c in columns" :key="c">{{ c }}</option>
+          <select :value="card.column" aria-label="Column" :disabled="busy" @change="emit('patch', { column: ($event.target as HTMLSelectElement).value as BoardCard['column'] })">
+            <option v-for="c in BOARD_COLUMNS" :key="c">{{ c }}</option>
           </select>
           <div class="task-link">
             <button v-if="linkKey && linkedName" type="button" class="link-btn" :title="'Open ' + linkedName" @click="emit('open')">
@@ -155,6 +171,29 @@ useDialog(sheet, () => void close());
             </select>
           </div>
         </div>
+
+        <div v-if="card.botWorkspaceId" class="card-link">
+          <button type="button" class="link-btn" aria-label="Open in Bot" title="Open in Bot" @click="emit('openBot', card.botWorkspaceId)">
+            <Icon name="bot" :size="15" /><span class="card-link-name">{{ botTitle }}</span>
+          </button>
+          <button type="button" class="icon-btn" aria-label="Unlink Bot thread" title="Unlink Bot thread" :disabled="busy" @click="emit('patch', { botWorkspaceId: null })">
+            <Icon name="close" :size="13" />
+          </button>
+        </div>
+
+        <section class="task-section">
+          <h3>Tags</h3>
+          <div v-if="tags.length" class="plan-tags">
+            <button v-for="tag in tags" :key="tag" type="button" class="plan-tag" :aria-pressed="assigned.has(tag.toLowerCase())"
+              :disabled="busy || (assigned.size >= CARD_TAGS_MAX && !assigned.has(tag.toLowerCase()))" @click="toggleTag(tag)">
+              {{ tag }}<Icon v-if="assigned.has(tag.toLowerCase())" name="close" :size="12" />
+            </button>
+          </div>
+          <form class="tag-editor" @submit.prevent="addTag">
+            <input v-model="newTag" aria-label="New tag" placeholder="New tag" :maxlength="CARD_TAG_MAX" :disabled="assigned.size >= CARD_TAGS_MAX" />
+            <button class="btn btn-sm btn-outline" :disabled="busy || !newTag.trim() || assigned.size >= CARD_TAGS_MAX">Add tag</button>
+          </form>
+        </section>
 
         <section class="task-section">
           <h3>Description</h3>

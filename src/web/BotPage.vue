@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, provide, ref, shallowRef, watch } from "vue";
-import type { AgentBackgroundWorkItem, AgentSummary, BotDispatch, BotLaunch, BotMessage, BotState, BotThread, Change, HostState, RewindMode } from "../shared/wire.ts";
+import type { AgentBackgroundWorkItem, AgentSummary, BotDispatch, BotLaunch, BotMessage, BotSchedule, BotState, BotThread, Change, HostState, RewindMode } from "../shared/wire.ts";
 import BotDispatchedPanel from "./BotDispatchedPanel.vue";
 import BotKnowledgePanel from "./BotKnowledgePanel.vue";
 import BotOnboarding from "./BotOnboarding.vue";
+import { scheduleAlert } from "../shared/wire.ts";
+import BotSchedulesPanel from "./BotSchedulesPanel.vue";
 import BotThreadList from "./BotThreadList.vue";
 import ChatHeader from "./ChatHeader.vue";
 import ComposerDock from "./ComposerDock.vue";
@@ -65,8 +67,10 @@ function collection<T>(key: (item: T) => string) {
 const threads = collection<BotThread>(t => t.workspaceId);
 const agents = collection<AgentSummary>(a => a.key);
 const dispatches = collection<BotDispatch>(d => d.id);
+const schedules = collection<BotSchedule>(s => s.id);
+const alerts = computed(() => schedules.list.value.filter(scheduleAlert));
 const stream = openStream({
-  url: () => `/api/bot/stream?${threads.cursor("t")}&${agents.cursor()}&${dispatches.cursor("d")}`,
+  url: () => `/api/bot/stream?${threads.cursor("t")}&${agents.cursor()}&${dispatches.cursor("d")}&${schedules.cursor("s")}`,
   onState(status) {
     live.value = status === "live";
     if (status === "unauthorized") emit("unauthorized");
@@ -76,6 +80,7 @@ const stream = openStream({
     if (data.type === "state") state.value = data.state;
     else if (data.type === "threads") threads.apply(data);
     else if (data.type === "dispatches") dispatches.apply(data);
+    else if (data.type === "schedules") schedules.apply(data);
     else agents.apply(data);
   },
 });
@@ -84,7 +89,7 @@ const members = computed(() => agents.list.value.filter(a => a.workspaceId === t
 const active = computed(() => members.value.find(a => a.key === agentKey.value) ?? members.value[0] ?? null);
 defineExpose({ dock, conversation, agentCount: computed(() => members.value.length) });
 const panel = ref(!props.isCompact && innerWidth >= 1180);
-const side = ref<"Dispatched" | "Knowledge">("Dispatched");
+const side = ref<"Dispatched" | "Knowledge" | "Schedules">("Dispatched");
 const openedKnowledge = ref(false);
 watch(side, value => { if (value === "Knowledge") openedKnowledge.value = true; });
 const chat = ref(false);
@@ -206,16 +211,25 @@ function create(agent = false) {
 const menu = shallowRef<BotThread | null>(null);
 const title = ref("");
 function actions(t: BotThread) { menu.value = t; title.value = t.title; }
-async function update(t: BotThread, op: "pin" | "title" | "archive" | "restore" | "delete") {
+const removal = ref<"archive" | "delete" | null>(null), retarget = ref("");
+const bound = computed(() => schedules.list.value.filter(s => s.status === "active" && s.targetMode === "thread" && s.targetWorkspaceId === menu.value?.workspaceId));
+async function update(t: BotThread, op: "pin" | "title" | "archive" | "restore" | "delete", confirmed = false) {
   const remove = op === "delete" || op === "archive";
   const label = op === "delete" ? "Delete" : "Archive";
-  if (remove && !await confirmAction({ title: `${label} “${t.title}”?`, confirmLabel: label, danger: op === "delete",
+  if (remove && !confirmed && bound.value.length) {
+    removal.value = op;
+    retarget.value = "";
+    return;
+  }
+  if (remove && !confirmed && !await confirmAction({ title: `${label} “${t.title}”?`, confirmLabel: label, danger: op === "delete",
     message: op === "delete" ? "This thread will also be hidden from Archived. The host keeps its history." : "You can restore it from Archived." })) return;
   await props.action(async () => {
     const path = `/bot/threads/${t.workspaceId}`;
-    const body = op === "pin" ? { pinned: !t.pinned } : op === "title" ? { title: title.value.trim() } : {};
+    const body = op === "pin" ? { pinned: !t.pinned } : op === "title" ? { title: title.value.trim() }
+      : confirmed ? retarget.value ? { scheduleAction: "retarget", retargetWorkspaceId: retarget.value } : { scheduleAction: "pause" } : {};
     await props.api(op === "delete" ? path : `${path}/${op}`, op === "delete" ? "DELETE" : "POST", body, 120_000);
     menu.value = null;
+    removal.value = null;
     if (op === "restore") select(t.workspaceId);
     if (remove && t.workspaceId === threadId.value && chat.value && props.isCompact) back();
   });
@@ -234,6 +248,7 @@ onUnmounted(() => {
   <div v-else class="chat-split bot-page">
     <BotThreadList v-show="!isCompact || (!chat && !panel)" :api="api" :threads="threads.list.value" :agents="agents.list.value" :dispatches="dispatches.list.value" :selected="threadId" :busy="busy"
       @back="back" @new="create()" @select="select" @menu="actions" @error="emit('error', $event)" @restore="update($event, 'restore')"
+      :schedule-alerts="alerts.length" @schedules="side = 'Schedules'; if (!panel) togglePanel()"
       @settings="settings = true; push('settings')" @knowledge="togglePanel" />
     <section v-show="!isCompact || (chat && !panel)" class="chat">
       <template v-if="thread && active">
@@ -261,13 +276,32 @@ onUnmounted(() => {
       <nav aria-label="Bot tools">
         <button class="btn btn-sm" :aria-pressed="side === 'Dispatched'" @click="side = 'Dispatched'">Dispatched</button>
         <button class="btn btn-sm" :aria-pressed="side === 'Knowledge'" @click="side = 'Knowledge'">Knowledge</button>
+        <button class="btn btn-sm" :aria-pressed="side === 'Schedules'" @click="side = 'Schedules'">⏰ Schedules</button>
         <span class="grow"></span>
         <button class="icon-btn" aria-label="Close panel" @click="togglePanel"><Icon name="close" :size="16" /></button>
       </nav>
       <BotDispatchedPanel v-if="panel && side === 'Dispatched'" :items="dispatches.list.value" :selected="threadId" @open="emit('open', $event)" />
+      <BotSchedulesPanel v-if="panel && side === 'Schedules'" :api="api" :items="schedules.list.value" :threads="threads.list.value" :selected="threadId" />
       <BotKnowledgePanel v-if="openedKnowledge || side === 'Knowledge'" v-show="side === 'Knowledge'" ref="knowledge" :api="api" />
     </aside>
-    <div v-if="menu" class="overlay" @mousedown.self="menu = null" @keydown.esc="menu = null">
+    <div v-if="menu && removal" class="overlay" @mousedown.self="removal = null" @keydown.esc="removal = null">
+      <form class="sheet sheet-small" role="dialog" aria-label="Bound schedules" @submit.prevent="update(menu!, removal!, true)">
+        <header class="sheet-head"><h2>{{ removal === 'archive' ? 'Archive' : 'Delete' }} “{{ menu.title }}”?</h2></header>
+        <div class="sheet-body">
+          <p>Active schedules: {{ bound.map(s => s.name).join(', ') }}</p>
+          <label class="field"><span>Schedule action</span><select v-model="retarget">
+            <option value="">Pause schedules</option>
+            <option v-for="other in threads.list.value.filter(t => t.workspaceId !== menu?.workspaceId)" :key="other.workspaceId" :value="other.workspaceId">Retarget to {{ other.title }}</option>
+          </select></label>
+          <p v-if="removal === 'delete'">This thread will also be hidden from Archived. The host keeps its history.</p>
+        </div>
+        <footer class="sheet-foot">
+          <button type="button" class="btn" @click="removal = null">Cancel</button>
+          <button class="btn btn-primary" :disabled="busy">{{ retarget ? 'Retarget' : 'Pause' }} schedules &amp; {{ removal }}</button>
+        </footer>
+      </form>
+    </div>
+    <div v-else-if="menu" class="overlay" @mousedown.self="menu = null" @keydown.esc="menu = null">
       <form class="sheet sheet-small" role="dialog" aria-label="Bot thread actions" @submit.prevent="update(menu!, 'title')">
         <header class="sheet-head"><h2>Thread actions</h2><button type="button" class="icon-btn" aria-label="Close" @click="menu = null"><Icon name="close" :size="16" /></button></header>
         <div class="sheet-body"><label class="field"><span>Title</span><input v-model="title" maxlength="200" required /></label></div>
@@ -284,8 +318,9 @@ onUnmounted(() => {
 
 <style scoped>
 .bot-page { container-type: inline-size; }
-.bot-panel { display: flex; flex-direction: column; width: min(36%, 540px); min-width: 280px; background: var(--surface-1); border-left: 1px solid var(--border); }
-.bot-panel nav { min-height: 44px; display: flex; align-items: center; padding: 4px 10px; gap: 6px; border-bottom: 1px solid var(--border); }
+.bot-panel { display: flex; flex-direction: column; width: min(36%, 540px); min-width: 330px; background: var(--surface-1); border-left: 1px solid var(--border); }
+.bot-panel nav { min-height: 44px; display: flex; align-items: center; padding: 4px 6px; gap: 3px; overflow-x: auto; border-bottom: 1px solid var(--border); }
+.bot-panel nav .btn { padding-inline: 6px; white-space: nowrap; }
 .bot-panel [aria-pressed=true] { background: var(--selected); }
 @media (max-width: 760px) { .bot-panel { width: 100%; min-width: 0; } }
 .sheet-foot { flex-wrap: wrap; }

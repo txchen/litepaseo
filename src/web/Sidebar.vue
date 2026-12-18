@@ -142,7 +142,7 @@ defineExpose({
       </button>
       <button class="side-row" aria-label="Bot" :class="{ chosen: tab === 'bot' }" @click="emit('openTab', 'bot')">
         <Icon name="bot" :size="15" />Bot
-        <span v-if="botSummary?.enabled" class="board-counts">
+        <span v-if="botSummary?.enabled || botSummary?.alerts.length" class="board-counts">
           <span v-if="botSummary.alerts.length" :title="botSummary.alerts.join(', ')"><Icon name="alert" :size="14" /></span>
           <template v-for="(count, lane) in botSummary.counts" :key="lane">
             <span v-if="count" class="count" :class="lane" :title="lane.replace('_', ' ')">{{ count }}</span>

@@ -1,14 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { parseArgs } from "node:util";
+import { z } from "zod";
 import type { AgentSummary, MessageDeliveryMode } from "../shared/wire.ts";
 import { type BotDispatcher, excerpt, platformFromPath, type Origin } from "./bot-dispatcher.ts";
+import type { BotScheduler } from "./bot-scheduler.ts";
 import { supportsHostMessageQueue } from "./host-queue.ts";
 import type { Driver, Hosts } from "./hosts.ts";
 import { messageDeliveryModes } from "./message-delivery.ts";
 import type { Store } from "./store.ts";
 
+const scheduleOptions = "[--timezone <tz>] [--target dedicated|thread|current|new] [--thread <wsId>] [--provider <p>] [--model <m>] [--thinking <t>] [--mode <mode>]";
 const catalog = [
+  "schedule list",
+  `schedule create --name <n> --cron <expr> ${scheduleOptions} [--max-runs <n>] [--expires-at <iso>] --prompt -`,
+  `schedule update <id> [--name <n>] [--cron <expr>] ${scheduleOptions} [--max-runs <n|none>] [--expires-at <iso|none>] [--prompt -]`,
+  "schedule pause <id>", "schedule resume <id>", "schedule delete <id>", "schedule run <id>",
   "hosts", "projects [--host <id|label>]",
   "project add --host <h> --cwd <path>", "project create --host <h> --parent <path> --name <dir>",
   "project clone --host <h> --repo <owner/repo> --target <path> [--protocol https|ssh]",
@@ -23,22 +30,23 @@ const catalog = [
 const switches = new Set(["help", "worktree", "no-notify", "stdin", "reply"]);
 export function parseCommand(argv: string[]) {
   const [cmd, sub] = argv;
-  const command = cmd === "project" && sub && !sub.startsWith("-") ? `project ${sub}` : cmd;
+  const command = (cmd === "project" || cmd === "schedule") && sub && !sub.startsWith("-") ? `${cmd} ${sub}` : cmd;
   const usages = catalog.filter(line => !command || command === "--help" || line === command || line.startsWith(command + " "));
   if (!usages.length) throw new Error("Unsupported command. See --help.");
   const options: Record<string, { type: "boolean" | "string" }> = {};
   for (const flag of [...usages.join(" ").matchAll(/--([\w-]+)/g)].map(m => m[1]).concat("timeout", "help", "stdin"))
     options[flag] = { type: switches.has(flag) ? "boolean" : "string" };
   const { values, positionals } = parseArgs({ args: argv, options, allowPositionals: true });
+  const scheduleId = usages[0].startsWith("schedule ") && usages[0].includes(" <id>") && positionals.length === 3 ? positionals.pop() : undefined;
   if (positionals.join(" ") !== (command === "--help" ? "" : command ?? "")) throw new Error("Unexpected arguments");
   const flags = new Map<string, string>();
   for (const [name, value] of Object.entries(values)) {
     if (typeof value === "string" && (!value.trim() || value.includes("\0"))) throw new Error(`Invalid --${name}`);
     if (typeof value === "string") flags.set(name, value);
   }
-  const help = !command || values.help || command === "project" ?
+  const help = !command || values.help || command === "project" || command === "schedule" ?
     ["node .local/bin/lpbot.mjs <command> [--timeout <seconds>]", ...usages, "Use host ID or unique label. --prompt - or --stdin reads stdin (256 KiB)."].join("\n") : null;
-  return { command, flags, values, help, key: help ? undefined : flags.get("idempotency-key") };
+  return { command, flags, values, help, scheduleId, key: help ? undefined : flags.get("idempotency-key") };
 }
 
 function root(path: string) {
@@ -79,8 +87,9 @@ export class BotCommands {
   private readonly hosts: Hosts;
   private readonly dispatcher: BotDispatcher;
   private readonly sync: () => Promise<void>;
-  constructor(store: Store, hosts: Hosts, dispatcher: BotDispatcher, sync: () => Promise<void>) {
-    this.store = store; this.hosts = hosts; this.dispatcher = dispatcher; this.sync = sync;
+  private readonly scheduler: BotScheduler;
+  constructor(store: Store, hosts: Hosts, dispatcher: BotDispatcher, scheduler: BotScheduler, sync: () => Promise<void>) {
+    this.store = store; this.hosts = hosts; this.dispatcher = dispatcher; this.scheduler = scheduler; this.sync = sync;
   }
   async run(origin: Origin, input: ReturnType<typeof parseCommand>, stdin: string, authorized: () => void) {
     const { command, flags, values, help } = input;
@@ -90,6 +99,33 @@ export class BotCommands {
       if (!value) throw new Error(`Missing --${name}`);
       return value;
     };
+    if (command.startsWith("schedule ")) {
+      const id = input.scheduleId;
+      if (command === "schedule list") return this.store.botSchedules();
+      if (command !== "schedule create" && !id) throw new Error("Missing schedule ID");
+      if (command === "schedule pause") return this.scheduler.pause(id!);
+      if (command === "schedule resume") return this.scheduler.resume(id!);
+      if (command === "schedule delete") return this.scheduler.delete(id!);
+      if (command === "schedule run") return this.scheduler.run(id!, authorized);
+      const patch: Record<string, unknown> = {};
+      for (const key of ["name", "cron", "timezone", "provider", "model"]) if (flags.has(key)) patch[key] = get(key);
+      if (flags.has("thinking")) patch.thinkingOptionId = get("thinking");
+      if (flags.has("mode")) patch.modeId = get("mode");
+      if (flags.has("target")) patch.targetMode = get("target");
+      if (flags.has("thread")) patch.targetWorkspaceId = get("thread");
+      if (patch.targetMode === "current") {
+        if (flags.has("thread")) throw new Error("Cannot combine --target current with --thread");
+        patch.targetMode = "thread"; patch.targetWorkspaceId = origin.botWorkspaceId;
+      }
+      if (flags.has("max-runs")) patch.maxRuns = id && get("max-runs") === "none" ? null : Number(get("max-runs"));
+      if (flags.has("expires-at")) patch.expiresAt = id && get("expires-at") === "none" ? null : get("expires-at");
+      if (flags.has("prompt") || values.stdin) patch.prompt = values.stdin || get("prompt") === "-" ? stdin : get("prompt");
+      try { return this.scheduler.write(patch, id); }
+      catch (error) {
+        if (!(error instanceof z.ZodError)) throw error;
+        throw new Error(error.issues.map(i => `${i.path.join(".") || "input"}: ${i.message}`).join("; "));
+      }
+    }
     const hosts = this.hosts, all = this.store.hosts();
     if (command === "hosts") return all.map(({ id, label }) => {
       const info = hosts.clients.get(id)?.driver.getLastServerInfoMessage?.();

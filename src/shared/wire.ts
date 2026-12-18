@@ -179,6 +179,7 @@ export interface BotConfig extends BotLaunch {
   projectId?: string;
 }
 export interface BotThread {
+  scheduleId?: string | null;
   workspaceId: string;
   hostId: string;
   title: string;
@@ -187,6 +188,49 @@ export interface BotThread {
   updatedAt: number;
   archivedAt: number | null;
   deletedAt: number | null;
+}
+export interface BotSchedule {
+  id: string;
+  name: string;
+  cron: string;
+  timezone: string;
+  prompt: string;
+  targetMode: "dedicated" | "thread" | "new";
+  targetWorkspaceId: string | null;
+  provider: string | null;
+  model: string | null;
+  thinkingOptionId: string | null;
+  modeId: string | null;
+  maxRuns: number | null;
+  runCount: number;
+  expiresAt: number | null;
+  status: "active" | "paused" | "completed";
+  pauseReason: string | null;
+  lastRunAt: number | null;
+  nextRunAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+export interface BotScheduleRun {
+  id: string;
+  scheduleId: string;
+  scheduledFor: number | null;
+  botWorkspaceId: string | null;
+  botAgentId: string | null;
+  messageId: string | null;
+  outcome: "running" | "completed" | "skipped_offline" | "skipped_running" | "failed" | "uncertain";
+  error: string | null;
+  startedAt: number;
+  endedAt: number | null;
+}
+export function scheduleAlert(s: BotSchedule) {
+  if (s.status !== "paused") return null;
+  switch (s.pauseReason) {
+    case "target_thread_removed": return `${s.name} paused: target thread removed. Choose another thread.`;
+    case "restored_from_backup": return `${s.name} paused after restore. Confirm the old instance is inactive before resuming.`;
+    case "bot_host_removed": return `${s.name} paused: Bot host removed. Review the target before resuming.`;
+    default: return null;
+  }
 }
 export interface DispatchAttempt {
   id: string;
@@ -231,6 +275,7 @@ export interface BotState {
 export type BotMessage =
   | { type: "state"; state: BotState }
   | { type: "agents"; generation: string; seq: number; snapshot?: AgentSummary[]; changes?: Change<AgentSummary>[] }
+  | { type: "schedules"; generation: string; seq: number; snapshot?: BotSchedule[]; changes?: Change<BotSchedule>[] }
   | { type: "dispatches"; generation: string; seq: number; snapshot?: BotDispatch[]; changes?: Change<BotDispatch>[] }
   | { type: "threads"; generation: string; seq: number; snapshot?: BotThread[]; changes?: Change<BotThread>[] };
 

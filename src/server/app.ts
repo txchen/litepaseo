@@ -80,8 +80,8 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   const auth = new Auth(store, token);
   const dictationStreams = new DictationStreams(options.fetch, (metrics) => console.info(JSON.stringify({ event: "dictation_complete", ...metrics })));
   const attachments = new Attachments();
-  const botManager = new BotManager(store, hosts);
   const sendQueue = new ServerSendQueue(store, hosts);
+  const botManager = new BotManager(store, hosts, sendQueue);
   const presence = new ViewingPresence((id) => (store.sessionById(id)?.expires ?? 0) > Date.now());
   const notifier = new Notifier({
     store,

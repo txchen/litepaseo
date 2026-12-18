@@ -1586,7 +1586,27 @@ try {
   await botPage.route("**/api/stream**", route => route.fulfill(sse(hostsEvent, workspacesEvent,
     { type: "bot-summary", enabled: true, counts: { running: 0, needs_input: 1, review: 0 }, dispatchedNeedsInput: 1, alerts: [] },
     { type: "snapshot", generation: "ordinary", seq: 1, agents: [worker] })));
+  let botSchedule, archiveChoice, scheduleSeq = 0;
+  const botRuns = [];
+  await botPage.route("**/api/bot/schedules**", route => {
+    const req = route.request(), path = new URL(req.url()).pathname;
+    if (path.endsWith("/logs")) return route.fulfill({ json: botRuns });
+    scheduleSeq++;
+    if (path.endsWith("/run")) {
+      const run = { id: `manual-${botRuns.length}`, startedAt: Date.now(), scheduledFor: null, outcome: botRuns.length ? "skipped_running" : "skipped_offline" };
+      botRuns.unshift(run);
+      return route.fulfill({ json: run });
+    }
+    if (path.endsWith("/schedules")) botSchedule = { id: "daily", ...req.postDataJSON(), status: "active", runCount: 0 };
+    else botSchedule.status = path.endsWith("/pause") ? "paused" : "active";
+    return route.fulfill({ json: botSchedule });
+  });
+  await botPage.route("**/api/bot/threads/release/archive", route => {
+    archiveChoice = route.request().postDataJSON();
+    return route.fulfill({ json: {} });
+  });
   await botPage.route("**/api/bot/stream**", route => route.fulfill(sse(
+    { type: "schedules", generation: "schedules", seq: scheduleSeq, snapshot: botSchedule ? [botSchedule] : [] },
     { type: "state", state: { config: { enabled: true, hostId: "coordinator" }, hosts: [] } },
     { type: "threads", generation: "threads", seq: 1, snapshot: [{ ...botThread, workspaceId: "other", title: "Other thread" }, botThread] },
     { type: "agents", generation: "agents", seq: 0, snapshot: [] },
@@ -1602,6 +1622,40 @@ try {
   await botPage.getByRole("button", { name: /darwin.*Build release.*needs input/ }).click();
   await botPage.getByRole("button", { name: "← Bot · Release checks" }).click();
   await expect(botPage.locator(".bot-row.chosen")).toContainText("Release checks");
+  await botPage.locator(".bot-panel").getByRole("button", { name: /Schedules/ }).click();
+  const schedulesPanel = botPage.getByLabel("Bot schedules");
+  await schedulesPanel.getByRole("button", { name: "Create schedule" }).click();
+  const scheduleDialog = botPage.getByRole("dialog", { name: "Schedule settings" });
+  await scheduleDialog.getByLabel("Name").fill("Morning checks");
+  await scheduleDialog.getByRole("button", { name: "Weekdays 9:00" }).click();
+  await scheduleDialog.getByLabel("Target").selectOption("thread");
+  await scheduleDialog.getByLabel("Bot thread").selectOption("release");
+  await scheduleDialog.getByLabel("Prompt").fill("Review changes");
+  await scheduleDialog.getByRole("button", { name: "Save schedule" }).click();
+  await expect(schedulesPanel).toContainText("Morning checks");
+  await expect(schedulesPanel).toContainText("0 9 * * 1-5");
+  await expect(schedulesPanel).toContainText("Thread: Release checks");
+  await schedulesPanel.getByRole("button", { name: "Pause" }).click();
+  await schedulesPanel.getByRole("button", { name: "Resume" }).click();
+  await expect(schedulesPanel.getByRole("button", { name: "Pause" })).toBeVisible();
+  await schedulesPanel.getByRole("button", { name: "Run Once" }).click();
+  await expect(schedulesPanel).toContainText("skipped_offline");
+  const runLogs = schedulesPanel.getByRole("button", { name: "Run Logs" });
+  await runLogs.click();
+  await expect(schedulesPanel).not.toContainText("skipped_offline");
+  await runLogs.click();
+  await expect(schedulesPanel).toContainText("Manual · skipped_offline");
+  await schedulesPanel.getByRole("button", { name: "Run Once" }).click();
+  await expect(schedulesPanel.getByLabel("Run logs").locator("p")).toHaveText([/Manual · skipped_running/, /Manual · skipped_offline/]);
+  await botPage.getByRole("button", { name: "Actions for Release checks" }).click();
+  await botPage.getByRole("dialog", { name: "Bot thread actions" }).getByRole("button", { name: "Archive" }).click();
+  const boundDialog = botPage.getByRole("dialog", { name: "Bound schedules" });
+  await expect(boundDialog).toContainText("Morning checks");
+  await expect(boundDialog.getByRole("button", { name: "Pause schedules & archive" })).toBeVisible();
+  await boundDialog.getByLabel("Schedule action").selectOption("other");
+  await boundDialog.getByRole("button", { name: "Retarget schedules & archive" }).click();
+  await expect(boundDialog).toBeHidden();
+  assert.deepEqual(archiveChoice, { scheduleAction: "retarget", retargetWorkspaceId: "other" });
   await botPage.close();
 
   // Brave refuses push until a setting is on; the error names that setting, not the raw one.

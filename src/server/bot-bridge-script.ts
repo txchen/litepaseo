@@ -15,7 +15,7 @@ if (!agentId) invalid('PASEO_AGENT_ID is required. Run this inside a Bot turn.')
 const timeout = argv.findIndex(arg => arg === '--timeout' || arg.startsWith('--timeout='));
 const seconds = timeout >= 0 ? Number(argv[timeout] === '--timeout' ? argv[timeout + 1] : argv[timeout].slice('--timeout='.length)) :
   cmd === 'project' && sub === 'clone' ? 360 :
-  cmd === 'dispatch' || cmd === 'send' || (cmd === 'project' && ['add', 'create'].includes(sub)) ? 180 : 30;
+  cmd === 'dispatch' || cmd === 'send' || (cmd === 'schedule' && sub === 'run') || (cmd === 'project' && ['add', 'create'].includes(sub)) ? 180 : 30;
 if (!Number.isFinite(seconds) || seconds <= 0) invalid('Expected --timeout <seconds>');
 let stdin = '';
 if (argv.includes('--stdin') || argv.some((arg, i) => /^--[\w-]+=-$/.test(arg) || (arg === '-' && argv[i-1]?.startsWith('--')))) {

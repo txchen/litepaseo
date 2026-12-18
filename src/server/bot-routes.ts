@@ -68,12 +68,26 @@ export function registerBotRoutes(app: App, { store, hosts, streamValidity, enco
     const { initialPrompt } = create.parse(optionalJson(await c.req.text()));
     return c.json(await bot.exclusive(ws, () => bot.addAgent(ws, initialPrompt)), 201);
   });
-  const update = (ws: string, change: Parameters<BotManager["update"]>[1]) => bot.exclusive(ws, () => bot.update(ws, change));
+  const removal = z.object({ scheduleAction: z.enum(["pause", "retarget"]).optional(), retargetWorkspaceId: name.optional() }).strict();
+  const update = (ws: string, change: Parameters<BotManager["update"]>[1], options?: z.infer<typeof removal>) =>
+    bot.exclusive(ws, () => bot.update(ws, change, options));
   app.post("/api/bot/threads/:ws/title", async c => c.json(await update(c.req.param("ws"), z.object({ title: name }).parse(await c.req.json()))));
   app.post("/api/bot/threads/:ws/pin", async c => c.json(await update(c.req.param("ws"), z.object({ pinned: z.boolean() }).parse(await c.req.json()))));
-  app.post("/api/bot/threads/:ws/archive", async c => c.json(await update(c.req.param("ws"), "archive")));
+  app.post("/api/bot/threads/:ws/archive", async c => c.json(await update(c.req.param("ws"), "archive", removal.parse(optionalJson(await c.req.text())))));
   app.post("/api/bot/threads/:ws/restore", async c => c.json(await update(c.req.param("ws"), "restore")));
-  app.delete("/api/bot/threads/:ws", async c => c.json(await update(c.req.param("ws"), "delete")));
+  app.delete("/api/bot/threads/:ws", async c => c.json(await update(c.req.param("ws"), "delete", removal.parse(optionalJson(await c.req.text())))));
+  app.get("/api/bot/schedules", c => c.json(store.botSchedules()));
+  app.post("/api/bot/schedules", async c => c.json(bot.scheduler.write(await c.req.json()), 201));
+  app.patch("/api/bot/schedules/:id", async c => c.json(bot.scheduler.write(await c.req.json(), c.req.param("id"))));
+  app.delete("/api/bot/schedules/:id", c => c.json(bot.scheduler.delete(c.req.param("id"))));
+  app.post("/api/bot/schedules/:id/pause", c => c.json(bot.scheduler.pause(c.req.param("id"))));
+  app.post("/api/bot/schedules/:id/resume", c => c.json(bot.scheduler.resume(c.req.param("id"))));
+  app.post("/api/bot/schedules/:id/run", async c => c.json(await bot.scheduler.run(c.req.param("id"))));
+  app.get("/api/bot/schedules/:id/logs", c => {
+    const id = c.req.param("id");
+    if (!store.botSchedule(id)) throw new HttpError(404, "Schedule not found.");
+    return c.json(store.botScheduleLogs(id));
+  });
   app.get("/api/bot/dispatches", c => {
     const { botWorkspaceId, activeOnly, limit, offset } = z.object({ botWorkspaceId: name.optional(),
       activeOnly: z.enum(["0", "1", "true", "false"]).optional(), limit: z.coerce.number().int().min(1).max(100).default(30),
@@ -101,6 +115,7 @@ export function registerBotRoutes(app: App, { store, hosts, streamValidity, enco
   app.get("/api/bot/git/diff", async c => c.json(await bot.repo().diff(z.string().regex(/^[a-f\d]{4,80}$/i).parse(c.req.query("sha")), hostPath.parse(c.req.query("path")))));
   app.get("/api/bot/stream", c => eventStream(c.req.raw.signal, send => {
     const dispatches = cursor(bot.dispatcher.views, c.req.query("dgeneration"), c.req.query("dsince"));
+    const schedules = cursor(bot.scheduler.views, c.req.query("sgeneration"), c.req.query("ssince"));
     const threads = cursor(bot.threads, c.req.query("tgeneration"), c.req.query("tsince"));
     const agents = cursor(hosts.botAgents, c.req.query("generation"), c.req.query("since"));
     let stateJson = "";
@@ -110,7 +125,8 @@ export function registerBotRoutes(app: App, { store, hosts, streamValidity, enco
       const state = bot.state(), json = JSON.stringify(state);
       if (json !== stateJson) send({ type: "state", state } satisfies BotMessage);
       stateJson = json;
-      const t = threads(), a = agents(), d = dispatches();
+      const t = threads(), a = agents(), d = dispatches(), s = schedules();
+      if (s) send({ type: "schedules", ...s } satisfies BotMessage);
       if (d) send({ type: "dispatches", ...d } satisfies BotMessage);
       if (t) send({ type: "threads", ...t } satisfies BotMessage);
       if (a) send({ type: "agents", ...a } satisfies BotMessage);

@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { BoardCard as Card, CardComment, BotConfig, BotThread, DispatchAttempt } from "../shared/wire.ts";
+import type { BoardCard as Card, CardComment, BotConfig, BotThread, BotSchedule, BotScheduleRun, DispatchAttempt } from "../shared/wire.ts";
 export type { Card, CardComment };
 export interface Host {
   id: string;
@@ -50,11 +50,19 @@ export interface BotAgentToken {
   revokedAt: number | null;
 }
 const toBotThread = (row: Record<string, unknown>): BotThread => ({
+  scheduleId: row.schedule_id === null ? null : String(row.schedule_id),
   workspaceId: String(row.workspace_id), hostId: String(row.host_id), title: String(row.title), pinned: !!row.pinned,
   createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
   archivedAt: row.archived_at === null ? null : Number(row.archived_at),
   deletedAt: row.deleted_at === null ? null : Number(row.deleted_at),
 });
+
+const scheduleSelect = `SELECT id,name,cron,timezone,prompt,target_mode AS targetMode,target_workspace_id AS targetWorkspaceId,
+  provider,model,thinking_option_id AS thinkingOptionId,mode_id AS modeId,max_runs AS maxRuns,run_count AS runCount,
+  expires_at AS expiresAt,status,pause_reason AS pauseReason,last_run_at AS lastRunAt,next_run_at AS nextRunAt,
+  created_at AS createdAt,updated_at AS updatedAt FROM bot_schedules`;
+const scheduleRunSelect = `SELECT id,schedule_id AS scheduleId,scheduled_for AS scheduledFor,bot_workspace_id AS botWorkspaceId,
+  bot_agent_id AS botAgentId,message_id AS messageId,outcome,error,started_at AS startedAt,ended_at AS endedAt FROM bot_schedule_runs`;
 
 export interface DispatchRow extends DispatchAttempt {
   callbackMessageId: string | null;
@@ -209,10 +217,98 @@ export class Store {
     return { items: rows.slice(0, limit).map(toBotThread), nextOffset: rows.length > limit ? offset + limit : null };
   }
   saveBotThread(t: BotThread) {
-    this.db.prepare(`INSERT INTO bot_threads(workspace_id,host_id,title,pinned,created_at,updated_at,archived_at,deleted_at)
-      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET title=excluded.title,pinned=excluded.pinned,
+    this.db.prepare(`INSERT INTO bot_threads(workspace_id,host_id,title,pinned,created_at,updated_at,archived_at,deleted_at,schedule_id)
+      VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET title=excluded.title,pinned=excluded.pinned,schedule_id=excluded.schedule_id,
       updated_at=excluded.updated_at,archived_at=excluded.archived_at,deleted_at=excluded.deleted_at`)
-      .run(t.workspaceId, t.hostId, t.title, Number(t.pinned), t.createdAt, t.updatedAt, t.archivedAt, t.deletedAt);
+      .run(t.workspaceId, t.hostId, t.title, Number(t.pinned), t.createdAt, t.updatedAt, t.archivedAt, t.deletedAt, t.scheduleId ?? null);
+  }
+  botSchedules() {
+    return this.db.prepare(`${scheduleSelect} ORDER BY created_at,rowid`).all() as unknown as BotSchedule[];
+  }
+  botSchedule(id: string) {
+    return this.db.prepare(`${scheduleSelect} WHERE id=?`).get(id) as unknown as BotSchedule | undefined;
+  }
+  boundBotSchedules(workspaceId: string) {
+    return this.db.prepare(`${scheduleSelect} WHERE status='active' AND target_mode='thread' AND target_workspace_id=?`)
+      .all(workspaceId) as unknown as BotSchedule[];
+  }
+  saveBotSchedule(s: BotSchedule) {
+    this.db.prepare(`INSERT INTO bot_schedules(id,name,cron,timezone,prompt,target_mode,target_workspace_id,provider,model,
+      thinking_option_id,mode_id,max_runs,run_count,expires_at,status,pause_reason,last_run_at,next_run_at,created_at,updated_at)
+      VALUES($id,$name,$cron,$timezone,$prompt,$targetMode,$targetWorkspaceId,$provider,$model,$thinkingOptionId,$modeId,
+        $maxRuns,$runCount,$expiresAt,$status,$pauseReason,$lastRunAt,$nextRunAt,$createdAt,$updatedAt)
+      ON CONFLICT(id) DO UPDATE SET name=$name,cron=$cron,timezone=$timezone,prompt=$prompt,target_mode=$targetMode,
+        target_workspace_id=$targetWorkspaceId,provider=$provider,model=$model,thinking_option_id=$thinkingOptionId,mode_id=$modeId,
+        max_runs=$maxRuns,expires_at=$expiresAt,status=$status,pause_reason=$pauseReason,next_run_at=$nextRunAt,updated_at=$updatedAt`)
+      .run({ ...s });
+  }
+  deleteBotSchedule(id: string) {
+    return this.transaction(() => {
+      const threads = this.db.prepare("UPDATE bot_threads SET schedule_id=NULL WHERE schedule_id=? RETURNING *").all(id);
+      this.db.prepare("DELETE FROM bot_schedule_runs WHERE schedule_id=?").run(id);
+      this.db.prepare("DELETE FROM bot_schedules WHERE id=?").run(id);
+      return threads.map(toBotThread);
+    });
+  }
+  pauseBotSchedules(reason: string) {
+    this.db.prepare("UPDATE bot_schedules SET status='paused',pause_reason=?,next_run_at=NULL,updated_at=? WHERE status='active'")
+      .run(reason, Date.now());
+  }
+  botScheduleLogs(id: string) {
+    return this.db.prepare(`${scheduleRunSelect} WHERE schedule_id=? ORDER BY started_at DESC,rowid DESC LIMIT 200`)
+      .all(id) as unknown as BotScheduleRun[];
+  }
+  runningBotSchedules() {
+    return this.db.prepare(`${scheduleRunSelect} WHERE outcome='running'`).all() as unknown as BotScheduleRun[];
+  }
+  botScheduleRun(id: string) {
+    return this.db.prepare(`${scheduleRunSelect} WHERE id=?`).get(id) as unknown as BotScheduleRun | undefined;
+  }
+  claimBotSchedule(id: string, scheduledFor: number | null, next: number | null, now: number) {
+    return this.transaction(() => {
+      const s = this.botSchedule(id);
+      if (!s) return;
+      if (scheduledFor !== null) {
+        if (s.status !== "active" || s.nextRunAt !== scheduledFor || (s.expiresAt !== null && s.expiresAt <= now)) return;
+        if (s.maxRuns !== null) {
+          const active = this.db.prepare(`SELECT count(*) AS n FROM bot_schedule_runs WHERE schedule_id=?
+            AND scheduled_for IS NOT NULL AND outcome='running'`).get(id)!;
+          if (s.runCount + Number(active.n) >= s.maxRuns) return;
+        }
+      }
+      const runId = randomUUID(), messageId = randomUUID();
+      const { changes } = this.db.prepare(`INSERT INTO bot_schedule_runs(id,schedule_id,scheduled_for,message_id,outcome,started_at)
+        VALUES(?,?,?,?,'running',?) ON CONFLICT(schedule_id,scheduled_for) DO NOTHING`).run(runId, id, scheduledFor, messageId, now);
+      if (scheduledFor !== null) this.db.prepare("UPDATE bot_schedules SET next_run_at=?,updated_at=? WHERE id=?").run(next, now, id);
+      if (!changes) return;
+      this.db.prepare("UPDATE bot_schedules SET last_run_at=?,updated_at=? WHERE id=?").run(now, now, id);
+      this.pruneBotScheduleRuns(id);
+      return { id: runId, messageId };
+    });
+  }
+  bindBotScheduleRun(runId: string, workspaceId: string, agentId: string) {
+    this.db.prepare("UPDATE bot_schedule_runs SET bot_workspace_id=?,bot_agent_id=? WHERE id=? AND outcome='running'")
+      .run(workspaceId, agentId, runId);
+  }
+  finishBotScheduleRun(id: string, outcome: Exclude<BotScheduleRun["outcome"], "running">, error: string | null, now: number) {
+    return this.transaction(() => {
+      const run = this.db.prepare(`UPDATE bot_schedule_runs SET outcome=?,error=?,ended_at=? WHERE id=? AND outcome='running'
+        RETURNING schedule_id,scheduled_for`).get(outcome, error, now, id);
+      if (!run) return;
+      const scheduleId = String(run.schedule_id);
+      if (outcome === "completed" && run.scheduled_for !== null) {
+        this.db.prepare("UPDATE bot_schedules SET run_count=run_count+1,updated_at=? WHERE id=?").run(now, scheduleId);
+        this.db.prepare(`UPDATE bot_schedules SET status='completed',pause_reason=NULL,next_run_at=NULL WHERE id=? AND run_count>=max_runs`)
+          .run(scheduleId);
+      }
+      this.pruneBotScheduleRuns(scheduleId);
+      return scheduleId;
+    });
+  }
+  private pruneBotScheduleRuns(id: string) {
+    // A long-running turn still reserves its slot even if 200 subsequent ticks skipped it.
+    this.db.prepare(`DELETE FROM bot_schedule_runs WHERE outcome!='running' AND rowid IN (SELECT rowid FROM bot_schedule_runs
+      WHERE schedule_id=? ORDER BY (outcome='running') DESC,started_at DESC,rowid DESC LIMIT -1 OFFSET 200)`).run(id);
   }
   botAgentToken(agentId: string): BotAgentToken | null {
     const row = this.db.prepare(`SELECT agent_id AS agentId,workspace_id AS workspaceId,host_id AS hostId,auth_mode AS authMode,

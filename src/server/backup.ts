@@ -67,7 +67,7 @@ export async function restore(source: string, directory: string) {
       if (manifest.schema >= 2) {
         for (const table of ["bot_threads", "bot_agent_tokens", "bot_bridge_requests", "bot_dispatches", "bot_schedules", "bot_schedule_runs"])
           db.prepare(`SELECT * FROM ${table} LIMIT 0`).all();
-        db.exec("UPDATE bot_schedules SET status='paused',pause_reason='restored_from_backup' WHERE status='active'");
+        db.exec("UPDATE bot_schedules SET status='paused',pause_reason='restored_from_backup',next_run_at=NULL WHERE status='active'");
       }
     } finally { db.close(); }
     // Generated tokens are 64 hex digits; `litepaseo token set` admits chosen printable ones.

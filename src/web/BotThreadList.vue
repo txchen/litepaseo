@@ -4,8 +4,8 @@ import { AGENT_STATE_PRIORITY, type AgentState, type AgentSummary, type BotThrea
 import type { Api } from "./use-api.ts";
 import Icon from "./Icon.vue";
 
-const props = defineProps<{ api: Api; dispatches: BotDispatch[]; threads: BotThread[]; agents: AgentSummary[]; selected: string | null; busy: boolean }>();
-const emit = defineEmits<{ select: [id: string]; new: []; back: []; settings: []; knowledge: []; menu: [t: BotThread]; restore: [t: BotThread]; error: [message: string] }>();
+const props = defineProps<{ api: Api; scheduleAlerts: number; dispatches: BotDispatch[]; threads: BotThread[]; agents: AgentSummary[]; selected: string | null; busy: boolean }>();
+const emit = defineEmits<{ select: [id: string]; new: []; back: []; settings: []; knowledge: []; schedules: []; menu: [t: BotThread]; restore: [t: BotThread]; error: [message: string] }>();
 const archived = shallowRef<BotThread[] | null>(null);
 const offset = ref<number | null>(null), loading = ref(false);
 async function load(start = 0) {
@@ -48,17 +48,18 @@ const groups = computed(() => {
     <header>
       <button class="icon-btn back" aria-label="Back to sessions" @click="emit('back')"><Icon name="back" :size="18" /></button>
       <strong>Bot</strong><span class="grow"></span>
-      <button class="icon-btn" aria-label="Dispatched and Knowledge" @click="emit('knowledge')"><Icon name="folder" :size="15" /></button>
+      <button class="icon-btn" aria-label="Dispatched, Knowledge and Schedules" @click="emit('knowledge')"><Icon name="folder" :size="15" /></button>
       <button class="icon-btn" aria-label="Bot settings" @click="emit('settings')"><Icon name="gear" :size="15" /></button>
     </header>
     <button class="btn" :disabled="busy" @click="emit('new')"><Icon name="plus" :size="14" />New thread</button>
+    <button v-if="scheduleAlerts" class="side-row attention" aria-live="polite" @click="emit('schedules')">⏰ {{ scheduleAlerts }} paused · Review schedules</button>
     <nav aria-label="Bot threads">
       <template v-for="group in groups" :key="group.label">
         <p v-if="group.threads.length" class="side-label">{{ group.label }}</p>
         <div v-for="t in group.threads" :key="t.workspaceId" class="bot-row" :class="{ chosen: selected === t.workspaceId }" @contextmenu.prevent="emit('menu', t)">
           <button @click="emit('select', t.workspaceId)">
             <span v-if="group.status.has(t.workspaceId)" class="status-dot" :class="'is-' + dot(group.status.get(t.workspaceId))"></span>
-            {{ t.title }}
+            <span v-if="t.scheduleId" title="Dedicated schedule thread">⏰ </span>{{ t.title }}
           </button>
           <span v-if="activityByThread.has(t.workspaceId)" class="badge" :class="{ attention: activityByThread.get(t.workspaceId)?.attention }"
             title="Active dispatches">{{ activityByThread.get(t.workspaceId)?.attention ? '!' : '↗' }} {{ activityByThread.get(t.workspaceId)?.count }}</span>

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { buildBotSystemPrompt } from "../shared/bot-prompt.ts";
-import { laneOf, type AgentSummary, type BotConfig, type BotLaunch, type BotState, type BotSummary, type BotThread } from "../shared/wire.ts";
+import { laneOf, type AgentSummary, type BotConfig, type BotLaunch, type BotSchedule, type BotState, type BotSummary, type BotThread } from "../shared/wire.ts";
 import { BotBridge } from "./bot-bridge.ts";
 import { BotCommands, checkVersion } from "./bot-commands.ts";
 import { BotDispatcher } from "./bot-dispatcher.ts";
@@ -8,6 +8,8 @@ import { BotRepo, resolveBotHome, type ProjectSource } from "./bot-repo.ts";
 import { normalizeBotPath, type Hosts } from "./hosts.ts";
 import { notifyListeners } from "./listeners.ts";
 import { HttpError } from "./route-context.ts";
+import { BotScheduler } from "./bot-scheduler.ts";
+import type { ServerSendQueue } from "./send-queue.ts";
 import type { Store } from "./store.ts";
 import { VersionedCollection } from "./versioned-collection.ts";
 
@@ -16,6 +18,7 @@ const metadata = { litepaseoBot: true, botId: "default" };
 
 export class BotManager {
   readonly dispatcher: BotDispatcher;
+  readonly scheduler: BotScheduler;
   private readonly bridge: BotBridge;
   readonly threads = new VersionedCollection<BotThread>();
   private config: BotConfig | null;
@@ -28,13 +31,14 @@ export class BotManager {
   private readonly pending = new Set<string>();
   private disposed = false;
 
-  constructor(store: Store, hosts: Hosts) {
+  constructor(store: Store, hosts: Hosts, queue: ServerSendQueue) {
     this.store = store;
     this.hosts = hosts;
     for (const [key] of store.settingsWithPrefix("bot-creation:")) store.setSetting(key, null);
     this.config = store.botConfig();
     this.dispatcher = new BotDispatcher(store, hosts, () => this.changed());
-    this.bridge = new BotBridge(store, hosts, new BotCommands(store, hosts, this.dispatcher, () => this.sync()));
+    this.scheduler = new BotScheduler(store, hosts, queue, this, () => this.changed());
+    this.bridge = new BotBridge(store, hosts, new BotCommands(store, hosts, this.dispatcher, this.scheduler, () => this.sync()));
     this.stops = [hosts.onHostsChanged(() => this.changed()), hosts.onTransition((prev, next) => {
       const key = (next ?? prev!).key;
       const before = this.lanes.get(key);
@@ -58,6 +62,7 @@ export class BotManager {
   }
   dispose() {
     this.disposed = true;
+    this.scheduler.dispose();
     this.bridge.dispose();
     this.dispatcher.dispose();
     for (const stop of this.stops) stop();
@@ -81,7 +86,7 @@ export class BotManager {
     const counts = { ...this.counts };
     counts.needs_input += dispatchedNeedsInput;
     counts.running += this.dispatcher.running;
-    return { type: "bot-summary", enabled, dispatchedNeedsInput, counts, alerts: problem ? [problem] : [] };
+    return { type: "bot-summary", enabled, dispatchedNeedsInput, counts, alerts: [...(problem ? [problem] : []), ...this.scheduler.alerts.values()] };
   }
   private async activate(config: BotConfig) {
     this.config = config;
@@ -89,6 +94,7 @@ export class BotManager {
     const records = this.store.botThreads(config.hostId);
     if (config.enabled) for (const t of records) if (!t.archivedAt && !t.deletedAt) this.threads.set(t.workspaceId, t);
     if (!config.enabled) {
+      this.scheduler.configure();
       this.dispatcher.configure();
       await this.bridge.configure();
     }
@@ -96,6 +102,7 @@ export class BotManager {
     await this.hosts.configureBot(config, records.map(t => t.workspaceId));
     if (this.disposed || this.config !== config) return;
     if (config.enabled) {
+      this.scheduler.configure(config);
       this.dispatcher.configure(config);
       await this.bridge.configure(config);
     }
@@ -117,6 +124,7 @@ export class BotManager {
     const { hostId, botCwd } = this.enabled();
     return new BotRepo(this.driver(hostId), botCwd);
   }
+  pendingThread(id: string) { return this.pending.has(id); }
   async exclusive<T>(key: string, fn: () => Promise<T>) {
     if (this.pending.has(key)) throw new HttpError(409, "A Bot operation is already in progress.");
     this.pending.add(key);
@@ -147,7 +155,7 @@ export class BotManager {
     this.store.transaction(() => {
       this.store.setBotConfig(config);
       this.store.revokeBotAgents(config.hostId);
-      this.store.db.prepare("UPDATE bot_schedules SET status='paused',pause_reason=? WHERE status='active'").run(reason);
+      this.store.pauseBotSchedules(reason);
     });
     await this.activate(config);
   }
@@ -160,6 +168,7 @@ export class BotManager {
     this.config = { ...config, ...input, configGeneration: config.configGeneration + 1 };
     this.store.setBotConfig(this.config);
     this.hosts.syncBotConfig(this.config);
+    this.scheduler.configure(this.config);
     this.dispatcher.configure(this.config);
     const ready = this.bridge.configure(this.config);
     this.changed();
@@ -205,40 +214,47 @@ export class BotManager {
     }
     await repo.sync(sources);
   }
-  private launch(config: BotConfig, initialPrompt?: string) {
-    const { provider, model, modeId, thinkingOptionId, providerOptions } = config;
+  private launch(config: BotConfig, initialPrompt?: string, schedule?: BotSchedule) {
+    const provider = schedule?.provider ?? config.provider;
+    const defaults = provider === config.provider ? config : undefined;
+    const model = schedule?.model ?? defaults?.model, modeId = schedule?.modeId ?? defaults?.modeId;
+    const thinkingOptionId = schedule?.thinkingOptionId ?? defaults?.thinkingOptionId, providerOptions = defaults?.providerOptions;
     const agentId = randomUUID();
     const cookie = randomBytes(32).toString("hex");
     const agent = { agentId, provider, model, modeId, thinkingOptionId, providerOptions: providerOptions ?? {}, cwd: config.botCwd,
-      metadata, systemPrompt: buildBotSystemPrompt(config), env: { LITEPASEO_BOT_COOKIE: cookie }, initialPrompt };
+      metadata: schedule?.targetMode === "dedicated" ? { ...metadata, botScheduleId: schedule.id } : metadata,
+      systemPrompt: buildBotSystemPrompt(config), env: { LITEPASEO_BOT_COOKIE: cookie }, initialPrompt };
     return { agent, cookie };
   }
-  async newThread(title: string, initialPrompt?: string) {
+  async newThread(title: string, initialPrompt?: string, scheduled?: { schedule: BotSchedule; runId: string; messageId: string }) {
     const config = this.enabled();
     const { hostId, botCwd } = config;
     const workspaceId = `wks_${randomBytes(8).toString("hex")}`;
-    const { agent, cookie } = this.launch(config, initialPrompt);
+    const { agent, cookie } = this.launch(config, initialPrompt, scheduled?.schedule);
+    const scheduleId = scheduled?.schedule.targetMode === "dedicated" ? scheduled.schedule.id : null;
     const driver = this.driver(hostId);
     // Persist the creation identity before the RPC. An uncertain outcome must never enroll a different agent.
     const creationKey = `bot-creation:${workspaceId}`;
+    if (scheduled) this.store.bindBotScheduleRun(scheduled.runId, workspaceId, agent.agentId);
     this.store.setSetting(creationKey, agent.agentId);
     let thread: BotThread;
     try {
-      const result = await driver.createWorkspace({ workspaceId, idempotencyKey: agent.agentId, background: true, title, metadata,
-        source: { kind: "directory", path: botCwd }, agent });
+      const result = await driver.createWorkspace({ workspaceId, idempotencyKey: agent.agentId, background: true, title, metadata: agent.metadata,
+        source: { kind: "directory", path: botCwd }, agent: scheduled ? { ...agent, clientMessageId: scheduled.messageId } : agent });
       this.current(config);
       if (result.error || result.workspace?.id !== workspaceId || result.agent?.id !== agent.agentId)
         throw new HttpError(409, result.error || "Bot thread creation failed.");
       const now = Date.now();
-      thread = { workspaceId, hostId, title, pinned: false, createdAt: now, updatedAt: now, archivedAt: null, deletedAt: null };
+      thread = { workspaceId, hostId, title, scheduleId, pinned: false, createdAt: now, updatedAt: now, archivedAt: null, deletedAt: null };
       this.store.transaction(() => {
         config.projectId = result.workspace!.projectId;
         this.store.setBotConfig(config);
         this.store.saveBotThread(thread);
+        if (scheduleId) this.store.saveBotSchedule({ ...this.store.botSchedule(scheduleId)!, targetWorkspaceId: workspaceId, updatedAt: now });
         this.store.enrollBotAgent(hostId, workspaceId, agent.agentId, cookie);
       });
     } finally {
-      this.store.setSetting(creationKey, null);
+      if (!this.disposed) this.store.setSetting(creationKey, null);
     }
     this.hosts.syncBotConfig(config);
     this.hosts.registerBotThread(workspaceId);
@@ -263,7 +279,8 @@ export class BotManager {
     this.store.enrollBotAgent(hostId, workspaceId, agent.agentId, cookie);
     return { id: created.id, key: `${hostId}:${created.id}` };
   }
-  async update(id: string, action: { title: string } | { pinned: boolean } | "archive" | "delete" | "restore") {
+  async update(id: string, action: { title: string } | { pinned: boolean } | "archive" | "delete" | "restore",
+    options: { scheduleAction?: "pause" | "retarget"; retargetWorkspaceId?: string } = {}) {
     const config = this.enabled();
     const t = this.thread(id, action === "restore");
     const archivedAt = t.archivedAt;
@@ -272,7 +289,12 @@ export class BotManager {
       await driver.restoreWorkspace(id);
       t.archivedAt = null;
     } else if (action === "archive" || action === "delete") {
-      const result = await driver.archiveWorkspace(id);
+      if (!options.scheduleAction && this.store.boundBotSchedules(id).length)
+        throw new HttpError(409, "Pause or retarget the active schedules before removing this thread.");
+      const retarget = options.scheduleAction === "retarget" && options.retargetWorkspaceId;
+      if (retarget === id) throw new HttpError(409, "Choose a different active Bot thread.");
+      if (options.scheduleAction === "retarget") this.scheduler.checkTarget(options.retargetWorkspaceId ?? null);
+      const result = retarget ? await this.exclusive(retarget, () => driver.archiveWorkspace(id)) : await driver.archiveWorkspace(id);
       if (result.canceled || result.error) throw new HttpError(409, result.error || "Archive canceled.");
       t.archivedAt = this.store.botArchiveTime(t.hostId, id);
       if (action === "delete") t.deletedAt = t.archivedAt;
@@ -285,14 +307,27 @@ export class BotManager {
     }
     this.current(config);
     t.updatedAt = Date.now();
+    const changedSchedules: string[] = [];
     this.store.transaction(() => {
       this.store.saveBotThread(t);
       if (t.archivedAt) {
+        for (const schedule of this.store.boundBotSchedules(id)) {
+          const retarget = options.scheduleAction === "retarget" && options.retargetWorkspaceId;
+          this.store.saveBotSchedule(retarget ? { ...schedule, targetWorkspaceId: retarget, updatedAt: t.updatedAt }
+            : { ...schedule, status: "paused", nextRunAt: null, updatedAt: t.updatedAt });
+          changedSchedules.push(schedule.id);
+        }
+        const owner = t.scheduleId && this.store.botSchedule(t.scheduleId);
+        if (owner && owner.targetMode === "dedicated" && owner.targetWorkspaceId === id) {
+          this.store.saveBotSchedule({ ...owner, targetWorkspaceId: null, updatedAt: t.updatedAt });
+          changedSchedules.push(owner.id);
+        }
         this.store.revokeBotAgents(t.hostId, id, t.archivedAt);
         this.dispatcher.detach(t.hostId, id);
       }
       else if (action === "restore" && archivedAt !== null) this.store.restoreBotAgents(t.hostId, id, archivedAt);
     });
+    for (const schedule of changedSchedules) this.scheduler.refresh(schedule);
     if (t.archivedAt) this.threads.delete(id);
     else this.threads.set(id, t);
     this.changed();

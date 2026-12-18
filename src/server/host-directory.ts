@@ -157,6 +157,7 @@ const agentAdapter: Adapter<AgentSnapshotPayload, Placement, ActivityMemo, Agent
     return { summary: summarize(hostId, agent, project, memo.activityAt), memo };
   },
   retain: (agent): AgentFacts => ({
+    updatedAt: time(agent.updatedAt),
     activeTurn: !!agent.activeTurn,
     provider: agent.provider,
     capabilities: agent.capabilities,
@@ -167,6 +168,7 @@ const agentAdapter: Adapter<AgentSnapshotPayload, Placement, ActivityMemo, Agent
 
 /** Kept from the latest directory update so requests need no daemon round trip. */
 export interface AgentFacts {
+  updatedAt: number;
   activeTurn: boolean;
   provider: string;
   capabilities: AgentSnapshotPayload["capabilities"];

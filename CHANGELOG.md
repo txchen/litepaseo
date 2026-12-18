@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.22.4
+
+- Prevented `.badge` pills (such as `Waiting · 1` in the chat header) from wrapping onto two lines or shrinking inside tight flex rows.
+- Embedded the current server command catalog as a generated header comment in `.local/bin/lpbot.mjs` (hashed with the script body so upgrading LitePaseo automatically syncs newly added commands like `board` into existing Bot repositories).
+
 ## 0.22.3
 
 - **Bot ↔ Kanban Plan integration**:

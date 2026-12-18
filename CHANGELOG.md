@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.2
+
+- Redesigned Bot `[LitePaseo Dispatch Update]` and `[LitePaseo Dispatch Check-in]` callback messages into dedicated full-width structured event cards (`DispatchCard.vue`) with semantic status accents, icon metadata chips (host/platform, branch, diff stats, PR status, copyable short agent ID), one-click **Open** navigation for host-verified live dispatches, Markdown-rendered worker reports with integrated folding previews, sibling active-dispatch pills, and concise Chat Outline previews.
+- Hardened the built-in Markdown renderer (`src/web/markdown.ts`) against `$`-replacement expansion in list continuations, nested image placeholders in link attributes, and untrusted internal app/same-origin links inside foreign worker reports.
+
 ## 0.23.1
 
 - Added `node .local/bin/lpbot.mjs board delete <id>` to permanently remove a Kanban Plan card and its comments without deleting linked conversations or Bot threads. Open boards update immediately. Bot guidance keeps **Done** as the default for finished work and reserves deletion for explicit user requests.

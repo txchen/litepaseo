@@ -51,18 +51,18 @@ export function mergeProjects(text: string, sources: ProjectSource[]) {
 function allowed(path: string, includeLocal: boolean) {
   const parts = path.toLowerCase().split("/");
   return parts.every((part, i) => part && part !== "." && part !== ".." && !/[\\:\0]|[. ]$/.test(part) && part !== ".git" &&
-    (part !== ".local" || (includeLocal && parts[i + 1] !== "bridge")));
+    (part !== ".local" || (includeLocal && !["bridge", "bin"].includes(parts[i + 1]))));
 }
 function check(path: string, includeLocal = false) {
   if (!allowed(path, includeLocal)) throw new HttpError(403, "Protected or invalid knowledge path.");
 }
-async function create(driver: Driver, cwd: string, path: string, kind: "directory" | "file") {
+export async function createRemoteEntry(driver: Driver, cwd: string, path: string, kind: "directory" | "file") {
   const result = await driver.createFileEntry({ cwd, parentPath: posix.dirname(path), name: posix.basename(path), kind });
   if (result.success !== true) throw new HttpError(409, result.error || `Could not create ${path}.`);
 }
 async function ensureDirectory(driver: Driver, cwd: string, name: string, exclusive = false, listing?: Awaited<ReturnType<Driver["listDirectory"]>>) {
   const entry = (listing ?? await driver.listDirectory(cwd, ".")).entries.find(e => e.name === name);
-  if (!entry) await create(driver, cwd, name, "directory");
+  if (!entry) await createRemoteEntry(driver, cwd, name, "directory");
   else if (exclusive) throw new HttpError(409, "Directory already exists. Choose use existing directory to continue.");
   else if (entry.kind !== "directory") throw new HttpError(409, `${name} is not a directory.`);
 }
@@ -146,7 +146,7 @@ export class BotRepo {
         const { initial } = await handle.ready;
         if (initial.status === "error") throw new HttpError(409, initial.error);
         if (initial.status === "missing") {
-          await create(this.driver, this.cwd, path, "file");
+          await createRemoteEntry(this.driver, this.cwd, path, "file");
           const file = await this.read(path);
           if (!file.content) await this.write(path, content, file);
         } else if (path === ".gitignore") {
@@ -185,7 +185,7 @@ export class BotRepo {
   }
   create(path: string, kind: "directory" | "file") {
     check(path);
-    return create(this.driver, this.cwd, path, kind);
+    return createRemoteEntry(this.driver, this.cwd, path, kind);
   }
   async commits() {
     if (this.driver.getLastServerInfoMessage?.()?.features?.commitsList !== true || typeof this.driver.listCheckoutCommits !== "function")

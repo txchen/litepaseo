@@ -10,7 +10,6 @@ interface Document { path: string; content: string; modifiedAt: string; revision
 interface Commit { sha: string; shortSha: string; subject: string; files: { path: string }[] }
 interface Hunk { oldStart: number; newStart: number; lines: { type: string; content: string }[] }
 const props = defineProps<{ api: Api }>();
-const emit = defineEmits<{ close: [] }>();
 const files = ref(new Map<string, Entry[]>());
 const quick = ["AGENTS.md", "projects.md", "workflows/dispatch.md", "projects/README.md"];
 const file = shallowRef<Document | null>(null);
@@ -131,7 +130,6 @@ defineExpose({ open, discard });
     <header>
       <button v-if="file || commits" class="icon-btn" aria-label="Back to knowledge files" :disabled="busy" @click="home"><Icon name="back" :size="16" /></button>
       <strong>{{ file?.path ?? (commits ? 'Git history' : 'Knowledge') }}</strong><span class="grow"></span>
-      <button class="icon-btn" aria-label="Close knowledge" @click="emit('close')"><Icon name="close" :size="16" /></button>
     </header>
     <p v-if="error" role="alert" class="setting-note is-error">{{ error }}</p>
     <p v-if="message || busy" role="status" class="row-sub">{{ busy ? 'Working…' : message }}</p>
@@ -182,7 +180,7 @@ defineExpose({ open, discard });
 </template>
 
 <style scoped>
-.knowledge { display: flex; flex-direction: column; width: min(36%, 540px); min-width: 280px; gap: 10px; padding: 0 12px 12px; font-size: 13px; background: var(--surface-1); border-left: 1px solid var(--border); }
+.knowledge { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 10px; padding: 0 12px 12px; font-size: 13px; }
 header, .actions, form { display: flex; align-items: center; gap: 6px; }
 .actions { flex-wrap: wrap; }
 header { min-height: 44px; border-bottom: 1px solid var(--border); }

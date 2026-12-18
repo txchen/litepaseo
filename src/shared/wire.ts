@@ -188,11 +188,41 @@ export interface BotThread {
   archivedAt: number | null;
   deletedAt: number | null;
 }
+export interface DispatchAttempt {
+  id: string;
+  botHostId: string;
+  botWorkspaceId: string;
+  botAgentId: string;
+  targetHostId: string;
+  targetProject: string;
+  targetWorkspaceId: string;
+  targetAgentId: string;
+  title: string;
+  triggerMessageId: string | null;
+  baselineActivityAt: number;
+  notifyOnFinish: boolean;
+  outcome: "queued" | "running" | "completed" | "failed" | "archived" | "host_removed" | "detached" | "uncertain";
+  callbackStatus: "none" | "pending" | "delivered" | "uncertain" | "detached";
+  createdAt: number;
+  settledAt: number | null;
+  lastError: string | null;
+}
+export interface BotDispatch extends DispatchAttempt {
+  hostLabel: string;
+  platform: string | null;
+  connected: boolean;
+  state?: AgentState;
+  workspaceTitle?: string;
+  branch?: string | null;
+  diffStat?: WorkspaceSummary["diffStat"];
+  pullRequest?: WorkspaceSummary["pullRequest"];
+}
 export interface BotSummary {
   type: "bot-summary";
   enabled: boolean;
   counts: Record<"needs_input" | "running" | "review", number>;
   alerts: string[];
+  dispatchedNeedsInput: number;
 }
 export interface BotState {
   config: BotConfig | null;
@@ -201,6 +231,7 @@ export interface BotState {
 export type BotMessage =
   | { type: "state"; state: BotState }
   | { type: "agents"; generation: string; seq: number; snapshot?: AgentSummary[]; changes?: Change<AgentSummary>[] }
+  | { type: "dispatches"; generation: string; seq: number; snapshot?: BotDispatch[]; changes?: Change<BotDispatch>[] }
   | { type: "threads"; generation: string; seq: number; snapshot?: BotThread[]; changes?: Change<BotThread>[] };
 
 export type DirectoryMessage =

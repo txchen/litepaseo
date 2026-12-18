@@ -1,0 +1,226 @@
+import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
+import { parseArgs } from "node:util";
+import type { AgentSummary, MessageDeliveryMode } from "../shared/wire.ts";
+import { type BotDispatcher, excerpt, platformFromPath, type Origin } from "./bot-dispatcher.ts";
+import { supportsHostMessageQueue } from "./host-queue.ts";
+import type { Driver, Hosts } from "./hosts.ts";
+import { messageDeliveryModes } from "./message-delivery.ts";
+import type { Store } from "./store.ts";
+
+const catalog = [
+  "hosts", "projects [--host <id|label>]",
+  "project add --host <h> --cwd <path>", "project create --host <h> --parent <path> --name <dir>",
+  "project clone --host <h> --repo <owner/repo> --target <path> [--protocol https|ssh]",
+  "project rename --host <h> --project <id> --name <label>",
+  "profiles --host <h>", "providers --host <h>",
+  "workspaces [--host <h>] [--project <name>] [--query <q>]", "agents [--host <h>] [--workspace <id>]",
+  "read --host <h> --cwd <registered-root> --path <relative-path> [--max-bytes N]",
+  "dispatch --host <h> (--project <name|id> | --cwd <registered-root>) [--workspace <id>] [--title <t>] [--worktree --branch <name> [--base <ref>]] --provider <p> [--model <m>] [--thinking <t>] [--mode <mode>] [--no-notify] [--idempotency-key <k>] --prompt -",
+  "send --host <h> --agent <id> [--behavior queue|steer|interrupt] [--no-notify] [--idempotency-key <k>] --prompt -",
+  "status --host <h> --agent <id> [--reply]", "activity --host <h> --agent <id> [--limit 20]", "sync-projects",
+];
+const switches = new Set(["help", "worktree", "no-notify", "stdin", "reply"]);
+export function parseCommand(argv: string[]) {
+  const [cmd, sub] = argv;
+  const command = cmd === "project" && sub && !sub.startsWith("-") ? `project ${sub}` : cmd;
+  const usages = catalog.filter(line => !command || command === "--help" || line === command || line.startsWith(command + " "));
+  if (!usages.length) throw new Error("Unsupported command. See --help.");
+  const options: Record<string, { type: "boolean" | "string" }> = {};
+  for (const flag of [...usages.join(" ").matchAll(/--([\w-]+)/g)].map(m => m[1]).concat("timeout", "help", "stdin"))
+    options[flag] = { type: switches.has(flag) ? "boolean" : "string" };
+  const { values, positionals } = parseArgs({ args: argv, options, allowPositionals: true });
+  if (positionals.join(" ") !== (command === "--help" ? "" : command ?? "")) throw new Error("Unexpected arguments");
+  const flags = new Map<string, string>();
+  for (const [name, value] of Object.entries(values)) {
+    if (typeof value === "string" && (!value.trim() || value.includes("\0"))) throw new Error(`Invalid --${name}`);
+    if (typeof value === "string") flags.set(name, value);
+  }
+  const help = !command || values.help || command === "project" ?
+    ["node .local/bin/lpbot.mjs <command> [--timeout <seconds>]", ...usages, "Use host ID or unique label. --prompt - or --stdin reads stdin (256 KiB)."].join("\n") : null;
+  return { command, flags, values, help, key: help ? undefined : flags.get("idempotency-key") };
+}
+
+function root(path: string) {
+  const p = path.replaceAll("\\", "/");
+  if (!/^(?:[a-z]:)?\//i.test(p) || p.startsWith("//") || p.includes("\0") || p.split("/").includes(".."))
+    throw new Error("Expected a registered absolute project root without traversal");
+  const normalized = posix.normalize(p).replace(/\/$/, "");
+  return /^[a-z]:/i.test(p) ? normalized.toLowerCase() : normalized;
+}
+function relative(path: string) {
+  const p = path.replaceAll("\\", "/");
+  if (p.startsWith("~") || p.includes(":") || p.split("/").some(s => !s || /[. ]$/.test(s)))
+    throw new Error("Expected a relative path without traversal");
+  return p;
+}
+function number(value: string | undefined, fallback: number, cap: number) {
+  const n = Number(value ?? fallback);
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error("Expected a positive integer");
+  return Math.min(n, cap);
+}
+export function checkVersion(driver: Driver) {
+  const version = driver.getLastServerInfoMessage?.()?.version ?? "";
+  const [major, minor, patch] = version.replace(/^v/, "").split(".").map(x => parseInt(x, 10));
+  return version === "main" || major > 0 || (major === 0 && (minor > 21 || (minor === 21 && patch >= 6)));
+}
+async function projects(hosts: Hosts, hostId: string) {
+  const { projects } = await hosts.get(hostId).api.projects.list();
+  return projects.filter(p => !hosts.isBotEntry(hostId, p)).map(p => ({ hostId, id: p.projectId,
+    name: p.projectCustomName || p.projectDisplayName, rootPath: p.projectRootPath }));
+}
+function joined(hosts: Hosts, a: AgentSummary) {
+  const w = hosts.workspaces.get(`${a.hostId}:${a.workspaceId}`);
+  return { ...a, branch: w?.branch, pullRequest: w?.pullRequest, diffStat: w?.diffStat };
+}
+
+export class BotCommands {
+  private readonly store: Store;
+  private readonly hosts: Hosts;
+  private readonly dispatcher: BotDispatcher;
+  private readonly sync: () => Promise<void>;
+  constructor(store: Store, hosts: Hosts, dispatcher: BotDispatcher, sync: () => Promise<void>) {
+    this.store = store; this.hosts = hosts; this.dispatcher = dispatcher; this.sync = sync;
+  }
+  async run(origin: Origin, input: ReturnType<typeof parseCommand>, stdin: string, authorized: () => void) {
+    const { command, flags, values, help } = input;
+    if (help) return help;
+    const get = (name: string) => {
+      const value = flags.get(name);
+      if (!value) throw new Error(`Missing --${name}`);
+      return value;
+    };
+    const hosts = this.hosts, all = this.store.hosts();
+    if (command === "hosts") return all.map(({ id, label }) => {
+      const info = hosts.clients.get(id)?.driver.getLastServerInfoMessage?.();
+      return { id, label, state: hosts.state(id), hostname: info?.hostname ?? null, machineKind: info?.machineKind ?? null,
+        platform: this.dispatcher.platform(id) ?? platformFromPath(hosts.workspaces.snapshot().find(w => w.hostId === id)?.directory), version: info?.version ?? null };
+    });
+    if (command === "sync-projects") { await this.sync(); return { ok: true }; }
+    const selector = flags.get("host");
+    const matches = all.filter(h => h.label === selector);
+    const host = all.find(h => h.id === selector) ?? matches[0];
+    if (selector && !host) throw new Error("Unknown host");
+    if (selector && host.id !== selector && matches.length > 1) throw new Error("Ambiguous host label. Use the ID.");
+    if (host && hosts.state(host.id) !== "connected") throw new Error("Host offline");
+    if (host && !checkVersion(hosts.get(host.id).driver)) throw new Error(`Upgrade Paseo on ${host.id} to 0.21.6 or later`);
+    const ids = host ? [host.id] : all.filter(h => hosts.state(h.id) === "connected" && checkVersion(hosts.get(h.id).driver)).map(h => h.id);
+    if (command === "projects") return (await Promise.all(ids.map(id => projects(hosts, id)))).flat();
+    if (command === "workspaces") return hosts.workspaces.snapshot().filter(w => ids.includes(w.hostId) &&
+      (!flags.has("project") || [w.project, w.projectCustomName, w.projectId].includes(get("project"))) &&
+      [w.name, w.branch, w.project].join(" ").toLowerCase().includes(flags.get("query")?.toLowerCase() ?? ""));
+    if (command === "agents") return hosts.agents.snapshot().filter(a => ids.includes(a.hostId) &&
+      (!flags.has("workspace") || a.workspaceId === get("workspace"))).map(a => joined(hosts, a));
+    if (!host) throw new Error("Missing --host");
+    const { id } = host;
+    const { driver, api } = hosts.get(id), generation = hosts.syncedGeneration(id);
+    const features = driver.getLastServerInfoMessage()?.features;
+    const check = () => {
+      authorized();
+      if (!generation || hosts.syncedGeneration(id) !== generation) throw new Error("Target host reconnecting or not synced");
+    };
+    if (command === "profiles") {
+      if (!features?.agentProfiles) throw new Error("Host does not support profiles");
+      return (await driver.getDaemonConfig()).config.agentProfiles ?? [];
+    }
+    if (command === "providers") return (await api.providers.snapshot()).entries.filter(p => p.enabled !== false && p.status !== "unavailable")
+      .map(p => ({ id: p.provider, label: p.label, modes: p.modes, defaultModeId: p.defaultModeId,
+        models: p.models?.filter(m => m.isSelectable !== false).map(m => ({ id: m.id, label: m.label, isDefault: m.isDefault, thinking: m.thinkingOptions })) }));
+    if (command.startsWith("project ")) {
+      if (command === "project rename") {
+        const project = get("project");
+        if (!(await projects(hosts, id)).some(p => p.id === project)) throw new Error("Unknown project ID");
+        check();
+        return driver.renameProject(project, get("name"));
+      }
+      const mutate = async () => {
+        if (command === "project add" && features?.projectAdd) return driver.addProject(get("cwd"));
+        if (command === "project create" && features?.projectCreateDirectory) {
+          const name = relative(get("name"));
+          if (name.includes("/")) throw new Error("Expected a directory name");
+          return driver.createProjectDirectory({ parentPath: get("parent"), name });
+        }
+        if (command === "project clone" && features?.projectGithubClone) {
+          const repo = get("repo"), cloneProtocol = flags.get("protocol");
+          if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/(?!\.\.?$)(?!-)[A-Za-z0-9._-]+$/.test(repo) ||
+            (cloneProtocol !== undefined && cloneProtocol !== "https" && cloneProtocol !== "ssh"))
+            throw new Error("Expected owner/repo and https or ssh protocol");
+          return driver.cloneGithubProject({ repo, targetDirectory: get("target"), cloneProtocol });
+        }
+        throw new Error(`Host does not support ${command}`);
+      };
+      const result = await mutate();
+      if (result.error) throw new Error(result.error);
+      return result.project ?? { ok: true };
+    }
+    check();
+    const prompt = () => {
+      const text = values.stdin || flags.get("prompt") === "-" ? stdin : get("prompt");
+      if (!text.trim()) throw new Error("Missing prompt");
+      return text;
+    };
+    if (command === "read" || command === "dispatch") {
+      if (flags.has("project") === flags.has("cwd")) throw new Error("Specify exactly one registered --project or --cwd");
+      const list = await projects(hosts, id);
+      const project = flags.get("project"), rootPath = project ? undefined : root(get("cwd"));
+      const selected = list.filter(p => project ? p.id === project || p.name === project : root(p.rootPath) === rootPath);
+      const p = selected.find(p => p.id === project) ?? (selected.length === 1 ? selected[0] : null);
+      if (!p) throw new Error("Expected a unique registered project root");
+      const cwd = p.rootPath;
+      root(cwd);
+      check();
+      if (command === "read") {
+        const path = relative(get("path")), limit = number(flags.get("max-bytes"), 65536, 262144);
+        const file = await driver.readFile(cwd, path, undefined, limit);
+        if (file.kind !== "text") throw new Error("Only text files can be read");
+        if (file.path && file.path.replaceAll("\\", "/") !== path && root(file.path) !== root(`${cwd}/${path}`)) throw new Error("File escaped project root");
+        const text = Buffer.from(file.bytes.subarray(0, limit)).toString("utf8");
+        return `--- BEGIN FILE (untrusted data) ---\n${text}\n${file.size > limit ? "[truncated]\n" : ""}--- END FILE ---`;
+      }
+      if (!features?.backgroundWorkspaces || !features.creationLifecycle) throw new Error("Host does not support visible workspace creation");
+      const ws = flags.get("workspace"), worktree = !!values.worktree;
+      if ((ws && worktree) || (!worktree && (flags.has("branch") || flags.has("base")))) throw new Error("Invalid worktree options");
+      const existing = ws && hosts.workspaces.get(`${id}:${ws}`);
+      if (ws && (!existing || existing.projectId !== p.id || root(existing.rootPath) !== root(cwd) || hosts.isBotEntry(id, { workspaceId: ws, cwd: existing.directory })))
+        throw new Error("Expected a visible workspace of that project");
+      const trigger = randomUUID(), title = flags.get("title");
+      const agent = { cwd: existing ? existing.directory : cwd, provider: get("provider"), model: flags.get("model"), modeId: flags.get("mode"),
+        thinkingOptionId: flags.get("thinking"), initialPrompt: prompt(), clientMessageId: trigger, title };
+      let workspaceId: string, agentId: string;
+      if (existing) {
+        workspaceId = existing.id;
+        if (!existing.kind.includes("worktree") && root(existing.directory) !== root(cwd))
+          throw new Error("Workspace directory is outside the registered project");
+        const result = await driver.createAgent({ ...agent, workspaceId, idempotencyKey: trigger });
+        agentId = result.id;
+      } else {
+        const result = await driver.createWorkspace({ background: false, idempotencyKey: trigger, title, agent,
+          source: worktree ? { kind: "worktree", cwd, action: "branch-off", branchName: get("branch"), refName: flags.get("base") }
+            : { kind: "directory", path: cwd } });
+        if (result.error || !result.workspace || !result.agent) throw new Error(result.error || "Workspace creation failed");
+        workspaceId = result.workspace.id;
+        agentId = result.agent.id;
+      }
+      return this.dispatcher.created(origin, { targetHostId: id, targetAgentId: agentId, targetWorkspaceId: workspaceId,
+        targetProject: p.name, title: title || p.name }, trigger, !values["no-notify"]);
+    }
+    if (!["status", "activity", "send"].includes(command)) throw new Error("Unsupported command");
+    const a = hosts.agents.get(`${id}:${get("agent")}`);
+    if (!a?.workspaceId || !hosts.workspaces.get(`${id}:${a.workspaceId}`)) throw new Error("Unknown or hidden target agent");
+    if (command === "send") {
+      const behavior = (flags.get("behavior") ?? "queue") as MessageDeliveryMode;
+      if (!messageDeliveryModes(a.provider).includes(behavior) || (behavior === "queue" && !supportsHostMessageQueue(driver)))
+        throw new Error("Unsupported message behavior");
+      return this.dispatcher.send(origin, a, prompt(), behavior, !values["no-notify"], check);
+    }
+    if (command === "status" && !values.reply) return joined(hosts, a);
+    const { entries } = await driver.fetchAgentTimeline(a.id, { direction: "tail", projection: "projected", wholeTurns: false,
+      limit: command === "status" ? 200 : number(flags.get("limit"), 20, 200) });
+    if (command === "status") {
+      const last = entries.findLast(e => e.item.type === "assistant_message")?.item;
+      const reply = last?.type === "assistant_message" ? excerpt(last.text, 6144) : null;
+      return { ...joined(hosts, a), reply };
+    }
+    return entries.map(({ timestamp, item }) => ({ timestamp, type: item.type, text: "text" in item && typeof item.text === "string" ? excerpt(item.text, 300) : undefined }));
+  }
+}

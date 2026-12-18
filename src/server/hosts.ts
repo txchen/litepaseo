@@ -24,6 +24,7 @@ export class UnknownHostError extends Error {
 }
 type Api = ReturnType<typeof createPaseoApi>;
 interface Client {
+  connectionGeneration: number;
   driver: Driver;
   api: Api;
   directory: HostDirectory;
@@ -57,6 +58,11 @@ export class TimelineTimeoutError extends Error {
 export const normalizeBotPath = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
 
 export class Hosts {
+  private nextConnection = 0;
+  syncedGeneration(id: string) {
+    const c = this.clients.get(id);
+    return c?.directory?.synced && c.workspaces?.synced && this.state(id) === "connected" ? c.connectionGeneration : undefined;
+  }
   readonly botAgents = new VersionedCollection<AgentSummary>();
   readonly botWorkspaces = new VersionedCollection<WorkspaceSummary>();
   private bot: BotConfig | null = null;
@@ -157,6 +163,7 @@ export class Hosts {
       workspaceAgentState,
       { ...partition, collection: this.botWorkspaces },
       id => directory.reconcileWorkspace(id),
+      () => this.emit(this.hostListeners),
     );
     const directory = new HostDirectory(
       hostId,
@@ -211,6 +218,8 @@ export class Hosts {
     const update = (state: ReturnType<Driver["getConnectionState"]>) => {
       const previous = this.diagnostics.get(hostId) ?? {};
       if (state.status === "connected") {
+        const client = this.clients.get(hostId);
+        if (client && !client.connectionGeneration) client.connectionGeneration = ++this.nextConnection;
         if (previous.error) logEvent("host_reconnected", { hostId, after: previous.error.code });
         this.diagnostics.set(hostId, { lastConnectedAt: new Date().toISOString() });
         this.clients.get(hostId)?.backgroundWork.reconnect();
@@ -224,6 +233,8 @@ export class Hosts {
         const retry = state.nextRetryAt && Date.parse(state.nextRetryAt);
         this.diagnostics.set(hostId, { ...this.diagnostics.get(hostId), nextRetryAt: retry && Number.isFinite(retry) ? new Date(retry).toISOString() : undefined });
       }
+      const current = this.clients.get(hostId);
+      if (current && state.status !== "connected") current.connectionGeneration = 0;
       this.emit(this.hostListeners);
     };
     const stopStatus = driver.subscribeConnectionStatus(update);
@@ -236,7 +247,7 @@ export class Hosts {
     const stopProjects = typeof api.projects?.subscribe === "function"
       ? api.projects.subscribe((payload) => workspaces.onProjectUpdate(payload as ProjectUpdatePayload))
       : undefined;
-    this.clients.set(hostId, { driver, api, directory, workspaces, subagents, backgroundWork, liveness, stopStatus, stopProjects });
+    this.clients.set(hostId, { connectionGeneration: driver.getConnectionState().status === "connected" ? ++this.nextConnection : 0, driver, api, directory, workspaces, subagents, backgroundWork, liveness, stopStatus, stopProjects });
     directory.start();
     // Daemons that predate workspaces simply have none; agents still list.
     if ((driver as unknown as DirectoryDriver).observeWorkspaces) workspaces.start();
@@ -286,6 +297,8 @@ export class Hosts {
         // No status change may reconnect or report on a host that is going away.
         c.stopStatus();
         c.stopProjects?.();
+        // Release owned Bot observers while the transport is still available.
+        this.emit(this.hostListeners);
         const settled = [
           ...(await Promise.allSettled([...releases, c.directory.dispose(), c.workspaces.dispose(), c.subagents.dispose(), c.backgroundWork?.dispose()])),
           ...(await Promise.allSettled([c.api.dispose()])),
@@ -297,7 +310,7 @@ export class Hosts {
     } finally {
       this.diagnostics.delete(id);
       this.labels.delete(id);
-      this.emit(this.hostListeners);
+      if (!c) this.emit(this.hostListeners);
     }
   }
 

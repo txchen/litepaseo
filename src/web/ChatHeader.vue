@@ -15,6 +15,7 @@ const props = defineProps<{
   agent: AgentSummary;
   thread: Pick<WorkspaceSummary, "name" | "pinnedAt" | "branch"> | null;
   mode?: "bot";
+  origin?: { title: string; workspaceId: string } | null;
   /** The agent's host, named when there is more than one host. */
   hostLabel: string | undefined;
   showHost: boolean;
@@ -44,6 +45,7 @@ const emit = defineEmits<{
   menu: [event: MouseEvent];
   newAgent: [];
   knowledge: [];
+  openBot: [id: string];
 }>();
 const statsOpen = ref(false);
 const tabsEl = ref<HTMLElement | null>(null);
@@ -121,6 +123,9 @@ onUnmounted(cancelHold);
     >
       <Icon name="back" :size="12" /><span>{{ parent.title || "Parent agent" }}</span>
     </button>
+    <button v-if="!mode && origin" class="chat-chip" :title="'Return to Bot · ' + origin.title" @click="emit('openBot', origin.workspaceId)">
+      <span>← Bot · {{ origin.title }}</span>
+    </button>
     <span class="grow"></span>
     <div v-if="agent.sessionMetrics?.length" class="session-stats-wrap">
       <button
@@ -150,7 +155,7 @@ onUnmounted(cancelHold);
       <span v-if="subagents.tone !== 'idle'" class="status-dot" :class="'is-' + subagents.tone"></span>
       <Icon v-else name="bot" :size="14" /><span>{{ subagents.label }}</span>
     </button>
-    <button v-if="mode === 'bot'" class="icon-btn" aria-label="Knowledge" title="Knowledge" @click="emit('knowledge')">
+    <button v-if="mode === 'bot'" class="icon-btn" aria-label="Dispatched and Knowledge" title="Dispatched and Knowledge" @click="emit('knowledge')">
       <Icon name="folder" :size="16" />
     </button>
     <template v-else>

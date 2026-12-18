@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, provide, ref, shallowRef, watch } from "vue";
-import type { AgentBackgroundWorkItem, AgentSummary, BotLaunch, BotMessage, BotState, BotThread, Change, HostState, RewindMode } from "../shared/wire.ts";
+import type { AgentBackgroundWorkItem, AgentSummary, BotDispatch, BotLaunch, BotMessage, BotState, BotThread, Change, HostState, RewindMode } from "../shared/wire.ts";
+import BotDispatchedPanel from "./BotDispatchedPanel.vue";
 import BotKnowledgePanel from "./BotKnowledgePanel.vue";
 import BotOnboarding from "./BotOnboarding.vue";
 import BotThreadList from "./BotThreadList.vue";
@@ -22,6 +23,7 @@ const props = defineProps<{
   onAddToChat: (key: string, text: string) => void; onSendToChat: (key: string, text: string) => void;
 }>();
 const emit = defineEmits<{
+  open: [key: string];
   view: [agent: AgentSummary | null]; ready: [key: string | null]; back: []; error: [message: string]; unauthorized: [];
   timelineClick: [event: MouseEvent]; renameAgent: [a: AgentSummary]; closeAgent: [a: AgentSummary]; agentMenu: [a: AgentSummary, event: MouseEvent];
 }>();
@@ -62,8 +64,9 @@ function collection<T>(key: (item: T) => string) {
 }
 const threads = collection<BotThread>(t => t.workspaceId);
 const agents = collection<AgentSummary>(a => a.key);
+const dispatches = collection<BotDispatch>(d => d.id);
 const stream = openStream({
-  url: () => `/api/bot/stream?${threads.cursor("t")}&${agents.cursor()}`,
+  url: () => `/api/bot/stream?${threads.cursor("t")}&${agents.cursor()}&${dispatches.cursor("d")}`,
   onState(status) {
     live.value = status === "live";
     if (status === "unauthorized") emit("unauthorized");
@@ -72,6 +75,7 @@ const stream = openStream({
     const data = raw as BotMessage;
     if (data.type === "state") state.value = data.state;
     else if (data.type === "threads") threads.apply(data);
+    else if (data.type === "dispatches") dispatches.apply(data);
     else agents.apply(data);
   },
 });
@@ -80,8 +84,9 @@ const members = computed(() => agents.list.value.filter(a => a.workspaceId === t
 const active = computed(() => members.value.find(a => a.key === agentKey.value) ?? members.value[0] ?? null);
 defineExpose({ dock, conversation, agentCount: computed(() => members.value.length) });
 const panel = ref(!props.isCompact && innerWidth >= 1180);
-const openedKnowledge = ref(panel.value);
-watch(panel, value => { if (value) openedKnowledge.value = true; });
+const side = ref<"Dispatched" | "Knowledge">("Dispatched");
+const openedKnowledge = ref(false);
+watch(side, value => { if (value === "Knowledge") openedKnowledge.value = true; });
 const chat = ref(false);
 const showing = computed(() => props.visible && config.value?.enabled && !settings.value && (!props.isCompact || (chat.value && !panel.value)));
 const viewed = computed(() => showing.value ? active.value : null);
@@ -95,13 +100,13 @@ watch(() => active.value?.key, key => {
   footerModel.value = null;
   readyKey.value = null;
 });
-function push(pane: "chat" | "knowledge" | "settings") {
+function push(pane: "chat" | "panel" | "settings") {
   if (props.isCompact) history.pushState({ litepaseoDetail: true, botPane: pane }, "");
 }
 function pop() {
   if (!props.isCompact) return;
   const pane = history.state?.botPane;
-  panel.value = pane === "knowledge";
+  panel.value = pane === "panel";
   settings.value = pane === "settings";
   chat.value = pane === "chat";
 }
@@ -130,9 +135,9 @@ watch([link, threads.list], ([id, list]) => {
     link.value = null;
   } else if (!props.isCompact && !thread.value && list.length) select(list[0].workspaceId);
 }, { immediate: true });
-function toggleKnowledge() {
+function togglePanel() {
   if (panel.value && props.isCompact) return back();
-  if (!panel.value) push("knowledge");
+  if (!panel.value) push("panel");
   panel.value = !panel.value;
 }
 function timelineClick(event: MouseEvent) {
@@ -140,7 +145,8 @@ function timelineClick(event: MouseEvent) {
   const file = parseFileLink(anchor?.getAttribute("href"));
   if (!file || file.kind === "copy") return emit("timelineClick", event);
   event.preventDefault();
-  if (!panel.value) toggleKnowledge();
+  side.value = "Knowledge";
+  if (!panel.value) togglePanel();
   void nextTick(() => knowledge.value?.open(file.path, file.kind === "reveal"));
 }
 const rewinding = ref(false);
@@ -226,14 +232,14 @@ onUnmounted(() => {
   <section v-if="!state" class="empty"><span class="spinner"></span><p>Connecting to Bot…</p></section>
   <BotOnboarding v-else-if="!config?.enabled || settings" :key="String(config?.enabled)" :state="state" :api="api" :busy="busy" @back="back" @save="save" @repair="manage('repair')" @disable="manage('disable')" />
   <div v-else class="chat-split bot-page">
-    <BotThreadList v-show="!isCompact || (!chat && !panel)" :api="api" :threads="threads.list.value" :agents="agents.list.value" :selected="threadId" :busy="busy"
+    <BotThreadList v-show="!isCompact || (!chat && !panel)" :api="api" :threads="threads.list.value" :agents="agents.list.value" :dispatches="dispatches.list.value" :selected="threadId" :busy="busy"
       @back="back" @new="create()" @select="select" @menu="actions" @error="emit('error', $event)" @restore="update($event, 'restore')"
-      @settings="settings = true; push('settings')" @knowledge="toggleKnowledge" />
+      @settings="settings = true; push('settings')" @knowledge="togglePanel" />
     <section v-show="!isCompact || (chat && !panel)" class="chat">
       <template v-if="thread && active">
         <ChatHeader mode="bot" :agent="active" :thread="{ name: thread.title, pinnedAt: thread.pinned ? thread.updatedAt : 0, branch: null }"
           :host-label="host?.label" show-host :parent="null" :subagents="null" :agents="members" :selected-key="active.key" :tabs="tabs"
-          @back="back" @select-agent="agentKey = $event" @new-agent="create(true)" @menu="actions(thread)" @knowledge="toggleKnowledge"
+          @back="back" @select-agent="agentKey = $event" @new-agent="create(true)" @menu="actions(thread)" @knowledge="togglePanel"
           @rename-agent="emit('renameAgent', $event)" @close-agent="emit('closeAgent', $event)" @agent-menu="(a,e) => emit('agentMenu', a, e)" />
         <ConversationView ref="conversation" :key="active.key" :agent="active" :pane-active="!!showing" :timeline-visible="!!showing"
           :api="api" :context="context" :host-label="host?.label ?? ''" :settled="live && host?.state === 'connected' && !active.turnActive"
@@ -251,7 +257,16 @@ onUnmounted(() => {
         <button class="btn" :disabled="busy || host?.state !== 'connected'" @click="create(!!thread)">{{ thread ? 'New agent' : 'New thread' }}</button>
       </div>
     </section>
-    <BotKnowledgePanel v-if="openedKnowledge" v-show="panel" ref="knowledge" :api="api" @close="toggleKnowledge" />
+    <aside v-show="panel" class="bot-panel">
+      <nav aria-label="Bot tools">
+        <button class="btn btn-sm" :aria-pressed="side === 'Dispatched'" @click="side = 'Dispatched'">Dispatched</button>
+        <button class="btn btn-sm" :aria-pressed="side === 'Knowledge'" @click="side = 'Knowledge'">Knowledge</button>
+        <span class="grow"></span>
+        <button class="icon-btn" aria-label="Close panel" @click="togglePanel"><Icon name="close" :size="16" /></button>
+      </nav>
+      <BotDispatchedPanel v-if="panel && side === 'Dispatched'" :items="dispatches.list.value" :selected="threadId" @open="emit('open', $event)" />
+      <BotKnowledgePanel v-if="openedKnowledge || side === 'Knowledge'" v-show="side === 'Knowledge'" ref="knowledge" :api="api" />
+    </aside>
     <div v-if="menu" class="overlay" @mousedown.self="menu = null" @keydown.esc="menu = null">
       <form class="sheet sheet-small" role="dialog" aria-label="Bot thread actions" @submit.prevent="update(menu!, 'title')">
         <header class="sheet-head"><h2>Thread actions</h2><button type="button" class="icon-btn" aria-label="Close" @click="menu = null"><Icon name="close" :size="16" /></button></header>
@@ -269,10 +284,14 @@ onUnmounted(() => {
 
 <style scoped>
 .bot-page { container-type: inline-size; }
+.bot-panel { display: flex; flex-direction: column; width: min(36%, 540px); min-width: 280px; background: var(--surface-1); border-left: 1px solid var(--border); }
+.bot-panel nav { min-height: 44px; display: flex; align-items: center; padding: 4px 10px; gap: 6px; border-bottom: 1px solid var(--border); }
+.bot-panel [aria-pressed=true] { background: var(--selected); }
+@media (max-width: 760px) { .bot-panel { width: 100%; min-width: 0; } }
 .sheet-foot { flex-wrap: wrap; }
 @media (min-width: 761px) {
   @container (max-width: 900px) {
-    .knowledge { position: absolute; inset: 0 0 0 auto; z-index: 3; width: 60%; }
+    .bot-panel { position: absolute; inset: 0 0 0 auto; z-index: 3; width: 60%; }
   }
 }
 </style>

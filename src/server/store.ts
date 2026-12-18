@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { BoardCard as Card, CardComment, BotConfig, BotThread } from "../shared/wire.ts";
+import type { BoardCard as Card, CardComment, BotConfig, BotThread, DispatchAttempt } from "../shared/wire.ts";
 export type { Card, CardComment };
 export interface Host {
   id: string;
@@ -55,6 +55,18 @@ const toBotThread = (row: Record<string, unknown>): BotThread => ({
   archivedAt: row.archived_at === null ? null : Number(row.archived_at),
   deletedAt: row.deleted_at === null ? null : Number(row.deleted_at),
 });
+
+export interface DispatchRow extends DispatchAttempt {
+  callbackMessageId: string | null;
+  callbackPayload: string | null;
+}
+const dispatchSelect = `SELECT id,bot_host_id AS botHostId,bot_workspace_id AS botWorkspaceId,bot_agent_id AS botAgentId,
+  target_host_id AS targetHostId,target_project AS targetProject,target_workspace_id AS targetWorkspaceId,target_agent_id AS targetAgentId,
+  title,trigger_message_id AS triggerMessageId,baseline_activity_at AS baselineActivityAt,notify_on_finish AS notifyOnFinish,
+  outcome,callback_status AS callbackStatus,callback_message_id AS callbackMessageId,callback_payload AS callbackPayload,
+  created_at AS createdAt,settled_at AS settledAt,last_error AS lastError FROM bot_dispatches`;
+const activeDispatch = "outcome IN ('queued','running')";
+const toDispatch = (r: Record<string, unknown>) => ({ ...r, notifyOnFinish: !!r.notifyOnFinish }) as DispatchRow;
 
 export class Store {
   db: DatabaseSync;
@@ -231,6 +243,87 @@ export class Store {
   restoreBotAgents(hostId: string, workspaceId: string, archivedAt: number) {
     this.db.prepare("UPDATE bot_agent_tokens SET revoked_at=NULL WHERE host_id=? AND workspace_id=? AND revoked_at=? AND auth_mode='cookie' AND cookie_secret IS NOT NULL")
       .run(hostId, workspaceId, archivedAt);
+  }
+  recoverBridgeRequests() {
+    this.db.prepare("UPDATE bot_bridge_requests SET status='uncertain',updated_at=? WHERE status='in_flight'").run(Date.now());
+  }
+  claimBridgeRequest(id: string, key: string | null, workspace: string, agent: string, command: string) {
+    const now = Date.now();
+    const { changes } = this.db.prepare(`INSERT OR IGNORE INTO bot_bridge_requests
+      (id,idempotency_key,workspace_id,agent_id,command,status,created_at,updated_at) VALUES(?,?,?,?,?,'in_flight',?,?)`)
+      .run(id, key, workspace, agent, command, now, now);
+    if (changes) return null;
+    const row = this.db.prepare(`SELECT * FROM bot_bridge_requests WHERE id=? OR idempotency_key=? ORDER BY id=? DESC LIMIT 1`).get(id, key, id)!;
+    if (row.agent_id !== agent || row.workspace_id !== workspace || row.command !== command)
+      throw new Error("Request identity already used");
+    // A replay with a fresh UUID owns that UUID too, even if retried later without the key.
+    if (row.id !== id && row.status !== "in_flight") this.db.prepare(`INSERT OR IGNORE INTO bot_bridge_requests
+      (id,workspace_id,agent_id,command,status,response_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`)
+      .run(id, workspace, agent, command, row.status, row.response_json, now, now);
+    return { status: String(row.status), response: row.response_json ? String(row.response_json) : null };
+  }
+  finishBridgeRequest(id: string, status: "done" | "error", response: string) {
+    this.db.prepare("UPDATE bot_bridge_requests SET status=?,response_json=?,updated_at=? WHERE id=? AND status='in_flight'")
+      .run(status, response, Date.now(), id);
+  }
+  pruneBotHistory(now: number) {
+    this.db.prepare("DELETE FROM bot_bridge_requests WHERE status!='in_flight' AND updated_at<?").run(now - 86_400_000);
+    return this.db.prepare(`DELETE FROM bot_dispatches WHERE id IN (SELECT id FROM bot_dispatches WHERE NOT (${activeDispatch})
+      AND settled_at IS NOT NULL AND callback_status!='pending' ORDER BY settled_at DESC,rowid DESC LIMIT -1 OFFSET 500) RETURNING id`)
+      .all().map(r => String(r.id));
+  }
+  insertDispatch(d: DispatchAttempt) {
+    this.db.prepare(`INSERT INTO bot_dispatches(id,bot_host_id,bot_workspace_id,bot_agent_id,target_host_id,target_project,
+      target_workspace_id,target_agent_id,title,trigger_message_id,baseline_activity_at,notify_on_finish,outcome,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(d.id, d.botHostId, d.botWorkspaceId, d.botAgentId, d.targetHostId, d.targetProject,
+        d.targetWorkspaceId, d.targetAgentId, d.title, d.triggerMessageId, d.baselineActivityAt, Number(d.notifyOnFinish), d.outcome, d.createdAt, d.createdAt);
+  }
+  dispatch(id: string) {
+    const r = this.db.prepare(`${dispatchSelect} WHERE id=?`).get(id);
+    return r && toDispatch(r);
+  }
+  dispatches(filter: { botHostId?: string; botWorkspaceId?: string; targetHostId?: string; targetAgentId?: string;
+    activeOnly?: boolean; unresolvedCallbacks?: boolean; limit?: number; offset?: number } = {}) {
+    const clauses: string[] = [], args: string[] = [];
+    for (const [field, value] of [["bot_host_id", filter.botHostId], ["bot_workspace_id", filter.botWorkspaceId],
+      ["target_host_id", filter.targetHostId], ["target_agent_id", filter.targetAgentId]] as const) {
+      if (value !== undefined) { clauses.push(`${field}=?`); args.push(value); }
+    }
+    if (filter.activeOnly) clauses.push(activeDispatch);
+    if (filter.unresolvedCallbacks) clauses.push("callback_status IN ('pending','uncertain')");
+    const where = clauses.length ? ` WHERE ${clauses.join(" AND ")}` : "";
+    return this.db.prepare(`${dispatchSelect}${where} ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?`)
+      .all(...args, filter.limit ?? -1, filter.offset ?? 0).map(toDispatch);
+  }
+  dispatchOrigin(botHostId: string, host: string, workspace: string) {
+    return this.db.prepare(`SELECT t.workspace_id AS workspaceId,t.title FROM bot_dispatches d JOIN bot_threads t
+      ON d.bot_workspace_id=t.workspace_id AND t.host_id=d.bot_host_id WHERE d.bot_host_id=? AND d.target_host_id=?
+      AND d.target_workspace_id=? AND t.deleted_at IS NULL AND t.archived_at IS NULL ORDER BY d.created_at DESC,d.rowid DESC LIMIT 1`)
+      .get(botHostId, host, workspace) ?? null;
+  }
+  queueDispatch(id: string) {
+    this.db.prepare("UPDATE bot_dispatches SET outcome='queued',updated_at=? WHERE id=? AND outcome='running'").run(Date.now(), id);
+  }
+  settleDispatch(id: string, outcome: DispatchAttempt["outcome"], error: string | null, payload: string | null) {
+    const now = Date.now();
+    this.db.prepare(`UPDATE bot_dispatches SET outcome=?,last_error=?,settled_at=?,updated_at=?,
+      callback_status=CASE WHEN callback_status='detached' THEN 'detached' ELSE ? END,
+      callback_message_id=CASE WHEN callback_status!='detached' THEN ? END,callback_payload=CASE WHEN callback_status!='detached' THEN ? END
+      WHERE id=? AND ${activeDispatch}`).run(outcome, error, now, now, payload ? "pending" : "none", payload ? randomUUID() : null, payload, id);
+  }
+  finishCallback(id: string, status: "delivered" | "uncertain" | "detached", error: string | null = null) {
+    this.db.prepare(`UPDATE bot_dispatches SET callback_status=?,updated_at=?,last_error=COALESCE(?,last_error),
+      callback_payload=CASE WHEN ?='uncertain' THEN callback_payload END WHERE id=? AND callback_status='pending'`)
+      .run(status, Date.now(), error, status, id);
+  }
+  confirmCallback(id: string) {
+    this.db.prepare(`UPDATE bot_dispatches SET callback_status='delivered',callback_payload=NULL,last_error=NULL,updated_at=?
+      WHERE id=? AND callback_status='uncertain'`).run(Date.now(), id);
+  }
+  detachCallbacks(host: string, workspace?: string) {
+    this.db.prepare(`UPDATE bot_dispatches SET callback_status='detached',callback_payload=NULL,updated_at=?
+      WHERE bot_host_id=? AND (? IS NULL OR bot_workspace_id=?) AND notify_on_finish=1 AND (${activeDispatch} OR callback_status='pending')`)
+      .run(Date.now(), host, workspace ?? null, workspace ?? null);
   }
   hosts(): Host[] {
     return this.db.prepare("SELECT * FROM hosts").all() as unknown as Host[];

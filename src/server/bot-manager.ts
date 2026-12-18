@@ -1,6 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { buildBotSystemPrompt } from "../shared/bot-prompt.ts";
 import { laneOf, type AgentSummary, type BotConfig, type BotLaunch, type BotState, type BotSummary, type BotThread } from "../shared/wire.ts";
+import { BotBridge } from "./bot-bridge.ts";
+import { BotCommands, checkVersion } from "./bot-commands.ts";
+import { BotDispatcher } from "./bot-dispatcher.ts";
 import { BotRepo, resolveBotHome, type ProjectSource } from "./bot-repo.ts";
 import { normalizeBotPath, type Hosts } from "./hosts.ts";
 import { notifyListeners } from "./listeners.ts";
@@ -12,6 +15,8 @@ const required = ["backgroundWorkspaces", "entityMetadata", "creationLifecycle",
 const metadata = { litepaseoBot: true, botId: "default" };
 
 export class BotManager {
+  readonly dispatcher: BotDispatcher;
+  private readonly bridge: BotBridge;
   readonly threads = new VersionedCollection<BotThread>();
   private config: BotConfig | null;
   private readonly store: Store;
@@ -28,6 +33,8 @@ export class BotManager {
     this.hosts = hosts;
     for (const [key] of store.settingsWithPrefix("bot-creation:")) store.setSetting(key, null);
     this.config = store.botConfig();
+    this.dispatcher = new BotDispatcher(store, hosts, () => this.changed());
+    this.bridge = new BotBridge(store, hosts, new BotCommands(store, hosts, this.dispatcher, () => this.sync()));
     this.stops = [hosts.onHostsChanged(() => this.changed()), hosts.onTransition((prev, next) => {
       const key = (next ?? prev!).key;
       const before = this.lanes.get(key);
@@ -51,15 +58,15 @@ export class BotManager {
   }
   dispose() {
     this.disposed = true;
+    this.bridge.dispose();
+    this.dispatcher.dispose();
     for (const stop of this.stops) stop();
     this.listeners.clear();
   }
   private problem(hostId: string) {
     if (this.hosts.state(hostId) !== "connected") return "Host offline";
     const info = this.hosts.get(hostId).driver.getLastServerInfoMessage?.();
-    const version = info?.version ?? "";
-    const [major, minor, patch] = version.replace(/^v/, "").split(".").map(x => parseInt(x, 10));
-    if (version !== "main" && !(major > 0 || (major === 0 && (minor > 21 || (minor === 21 && patch >= 6)))))
+    if (!checkVersion(this.hosts.get(hostId).driver))
       return "Upgrade Paseo to 0.21.6 or later.";
     const missing = required.filter(k => info?.features?.[k] !== true);
     return missing.length ? `Upgrade Paseo: missing ${missing.join(", ")}.` : null;
@@ -70,14 +77,28 @@ export class BotManager {
   summary(): BotSummary {
     const enabled = !!this.config?.enabled;
     const problem = this.config?.enabled && this.problem(this.config.hostId);
-    return { type: "bot-summary", enabled, counts: { ...this.counts }, alerts: problem ? [problem] : [] };
+    const dispatchedNeedsInput = this.dispatcher.needsInput;
+    const counts = { ...this.counts };
+    counts.needs_input += dispatchedNeedsInput;
+    counts.running += this.dispatcher.running;
+    return { type: "bot-summary", enabled, dispatchedNeedsInput, counts, alerts: problem ? [problem] : [] };
   }
   private async activate(config: BotConfig) {
     this.config = config;
     for (const t of this.threads.snapshot()) this.threads.delete(t.workspaceId);
     const records = this.store.botThreads(config.hostId);
     if (config.enabled) for (const t of records) if (!t.archivedAt && !t.deletedAt) this.threads.set(t.workspaceId, t);
+    if (!config.enabled) {
+      this.dispatcher.configure();
+      await this.bridge.configure();
+    }
+    if (this.disposed || this.config !== config) return;
     await this.hosts.configureBot(config, records.map(t => t.workspaceId));
+    if (this.disposed || this.config !== config) return;
+    if (config.enabled) {
+      this.dispatcher.configure(config);
+      await this.bridge.configure(config);
+    }
     this.changed();
   }
   private current(config: BotConfig | null) {
@@ -132,13 +153,17 @@ export class BotManager {
   }
   async removed(hostId: string) {
     if (this.config?.hostId === hostId) await this.disable("bot_host_removed");
+    await this.dispatcher.removed(hostId);
   }
   patch(input: Partial<BotLaunch>) {
     const config = this.enabled();
     this.config = { ...config, ...input, configGeneration: config.configGeneration + 1 };
     this.store.setBotConfig(this.config);
     this.hosts.syncBotConfig(this.config);
+    this.dispatcher.configure(this.config);
+    const ready = this.bridge.configure(this.config);
     this.changed();
+    return ready;
   }
   async repair() {
     const config = this.enabled();
@@ -149,7 +174,7 @@ export class BotManager {
     await this.sync(repo, config);
     this.current(config);
     this.store.revokeBotAgents(config.hostId);
-    this.patch({});
+    await this.patch({});
   }
   async sync(repo = this.repo(), config = this.enabled()) {
     const before = this.config;
@@ -262,7 +287,10 @@ export class BotManager {
     t.updatedAt = Date.now();
     this.store.transaction(() => {
       this.store.saveBotThread(t);
-      if (t.archivedAt) this.store.revokeBotAgents(t.hostId, id, t.archivedAt);
+      if (t.archivedAt) {
+        this.store.revokeBotAgents(t.hostId, id, t.archivedAt);
+        this.dispatcher.detach(t.hostId, id);
+      }
       else if (action === "restore" && archivedAt !== null) this.store.restoreBotAgents(t.hostId, id, archivedAt);
     });
     if (t.archivedAt) this.threads.delete(id);

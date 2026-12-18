@@ -1578,6 +1578,32 @@ try {
   assert.equal(generated.length, 3);
   await page.keyboard.press("Escape");
 
+  // An offline Bot still has durable threads and a visible worker on another host.
+  const botPage = await browser.newPage({ storageState: await page.context().storageState(), viewport: { width: 1400, height: 900 } });
+  botPage.on("pageerror", e => errors.push(e.message));
+  const botThread = { workspaceId: "release", hostId: "coordinator", title: "Release checks", pinned: false, createdAt: 1 };
+  const worker = summary("beta", [{ id: "p", name: "Approve", kind: "tool" }]);
+  await botPage.route("**/api/stream**", route => route.fulfill(sse(hostsEvent, workspacesEvent,
+    { type: "bot-summary", enabled: true, counts: { running: 0, needs_input: 1, review: 0 }, dispatchedNeedsInput: 1, alerts: [] },
+    { type: "snapshot", generation: "ordinary", seq: 1, agents: [worker] })));
+  await botPage.route("**/api/bot/stream**", route => route.fulfill(sse(
+    { type: "state", state: { config: { enabled: true, hostId: "coordinator" }, hosts: [] } },
+    { type: "threads", generation: "threads", seq: 1, snapshot: [{ ...botThread, workspaceId: "other", title: "Other thread" }, botThread] },
+    { type: "agents", generation: "agents", seq: 0, snapshot: [] },
+    { type: "dispatches", generation: "dispatches", seq: 1, snapshot: [{ id: "check", botWorkspaceId: "release", targetHostId: "beta",
+      targetWorkspaceId: worker.workspaceId, targetAgentId: worker.id, targetProject: "infra", hostLabel: "Beta", platform: "darwin",
+      workspaceTitle: "Build release", state: "needs_input", outcome: "running", connected: true, callbackStatus: "none", createdAt: Date.now() }] })));
+  await botPage.route("**/api/bot/dispatch-origin?*", route => route.fulfill({ json: botThread }));
+  await botPage.route("**/timeline/stream*", route => route.fulfill(sse({ type: "ops", ops: [] })));
+  await botPage.goto(`http://127.0.0.1:${port}`);
+  await botPage.getByRole("button", { name: "Bot", exact: true }).click();
+  await expect(botPage).toHaveTitle(/^\(1\)/);
+  await botPage.getByRole("button", { name: "All threads" }).click();
+  await botPage.getByRole("button", { name: /darwin.*Build release.*needs input/ }).click();
+  await botPage.getByRole("button", { name: "← Bot · Release checks" }).click();
+  await expect(botPage.locator(".bot-row.chosen")).toContainText("Release checks");
+  await botPage.close();
+
   // Brave refuses push until a setting is on; the error names that setting, not the raw one.
   // Headless Chromium denies notifications outright, so permission and push are stubbed here.
   const brave = await browser.newPage({ storageState: await page.context().storageState() });

@@ -84,7 +84,7 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
   protected readonly collection: VersionedCollection<S>;
   protected readonly changed: () => void;
   private readonly transition: Transition<S>;
-  private readonly onSynced: () => void;
+  private readonly onSyncChanged: () => void;
   private _synced = false;
 
   constructor(
@@ -94,7 +94,7 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
     collection: VersionedCollection<S>,
     changed: () => void,
     transition: Transition<S> = () => {},
-    onSynced: () => void = () => {},
+    onSyncChanged: () => void = () => {},
   ) {
     this.adapter = adapter;
     this.hostId = hostId;
@@ -102,7 +102,7 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
     this.collection = collection;
     this.changed = changed;
     this.transition = transition;
-    this.onSynced = onSynced;
+    this.onSyncChanged = onSyncChanged;
   }
 
   get synced() {
@@ -198,6 +198,7 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
   private fail(token: number) {
     if (token !== this.token) return;
     this.close();
+    this.onSyncChanged();
     this.cursor = undefined;
     this.retry = setTimeout(() => {
       if (!this.subscription && this.driver.getConnectionState().status === "connected") this.open();
@@ -223,7 +224,7 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
       this.cursor = { generation: payload.sync.generation, afterSeq: Math.max(this.cursor.afterSeq, payload.sync.headSeq) };
       this.onSnapshotProcessed(payload, false);
       this._synced = true;
-      this.onSynced();
+      this.onSyncChanged();
       return;
     }
     let entries = payload.entries;
@@ -261,7 +262,7 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
         }
       : undefined;
     this._synced = true;
-    this.onSynced();
+    this.onSyncChanged();
   }
 
   private onUpdate(update: MirrorUpsert<Raw, Extra> | MirrorRemove): boolean {
@@ -269,6 +270,7 @@ export class HostMirror<Raw, Extra, Memo, S extends { key: string }> {
       // The daemon restarted its directory sequence underneath us: resubscribe from scratch.
       this.cursor = undefined;
       this.close();
+      this.onSyncChanged();
       this.open();
       return false;
     }

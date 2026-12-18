@@ -145,6 +145,16 @@ function openSubagent(id: string | null) {
 }
 
 const botLink = ref<string | null>(null);
+const dispatchOrigin = shallowRef<{ workspaceId: string; title: string } | null>(null);
+watch([tab, selectedThread, () => botSummary.value?.enabled, authenticated], async ([current, key, enabled, signedIn], _, cleanup) => {
+  dispatchOrigin.value = null;
+  if (!key || current !== "chat" || !signedIn || !enabled) return;
+  let stale = false;
+  cleanup(() => { stale = true; });
+  const query = new URLSearchParams({ host: key.slice(0, key.indexOf(":")), workspace: key.slice(key.indexOf(":") + 1) });
+  const origin = await api(`/bot/dispatch-origin?${query}`).catch(() => null);
+  if (!stale) dispatchOrigin.value = origin;
+});
 const botPage = ref<InstanceType<typeof BotPage> | null>(null);
 const botAgent = shallowRef<AgentSummary | null>(null);
 const botReady = ref<string | null>(null);
@@ -935,7 +945,7 @@ trackViewingPresence(() => {
 void loadAuth();
 const waiting = computed(() => {
   agentDirectory.version.value;
-  return agentDirectory.waiting + (botSummary.value?.counts.needs_input ?? 0);
+  return agentDirectory.waiting + (botSummary.value?.counts.needs_input ?? 0) - (botSummary.value?.dispatchedNeedsInput ?? 0);
 });
 watch(waiting, (count) => setBadge(count));
 watch([waiting, instanceName], ([count, name]) => {
@@ -1075,7 +1085,7 @@ onUnmounted(() => {
         ref="botPage" v-model:link="botLink" :api="api" :action="action" :busy="busy" :hosts="hosts"
         :is-compact="isCompact" :visible="!isCompact || detailOpen" :suggestions-ready="suggestionsReady" :composer="composer"
         :on-add-to-chat="addTimelineTextToChat" :on-send-to-chat="sendTimelineTextToChat"
-        @view="botAgent = $event" @ready="botReady = $event" @back="closeDetail" @timeline-click="onTimelineClick"
+        @open="openSession" @view="botAgent = $event" @ready="botReady = $event" @back="closeDetail" @timeline-click="onTimelineClick"
         @error="error = $event" @unauthorized="signOut('ended')" @rename-agent="renamingAgent = $event"
         @close-agent="closeAgent" @agent-menu="openAgentTabMenu"
       />
@@ -1107,6 +1117,8 @@ onUnmounted(() => {
         <ChatHeader
           :agent="active"
           :thread="activeThread"
+          :origin="dispatchOrigin"
+          @open-bot="botLink = $event; openTab('bot')"
           :host-label="hostLabels.get(active.hostId)"
           :show-host="hosts.length > 1"
           :parent="parentAgent"

@@ -157,6 +157,7 @@ const agentAdapter: Adapter<AgentSnapshotPayload, Placement, ActivityMemo, Agent
     return { summary: summarize(hostId, agent, project, memo.activityAt), memo };
   },
   retain: (agent): AgentFacts => ({
+    activeTurn: !!agent.activeTurn,
     provider: agent.provider,
     capabilities: agent.capabilities,
     availableModes: agent.availableModes ?? [],
@@ -166,6 +167,7 @@ const agentAdapter: Adapter<AgentSnapshotPayload, Placement, ActivityMemo, Agent
 
 /** Kept from the latest directory update so requests need no daemon round trip. */
 export interface AgentFacts {
+  activeTurn: boolean;
   provider: string;
   capabilities: AgentSnapshotPayload["capabilities"];
   availableModes: NonNullable<AgentSnapshotPayload["availableModes"]>;
@@ -198,10 +200,10 @@ export class HostDirectory extends HostMirror<AgentSnapshotPayload, Placement, A
     collection: VersionedCollection<AgentSummary>,
     changed: () => void,
     transition?: Transition<AgentSummary>,
-    onSynced?: () => void,
+    onSyncChanged?: () => void,
     bot?: HostDirectory["bot"],
   ) {
-    super(agentAdapter, hostId, driver, collection, changed, transition, onSynced);
+    super(agentAdapter, hostId, driver, collection, changed, transition, onSyncChanged);
     this.bot = bot;
   }
   protected override includeBackground() { return !!this.bot?.enabled(); }
@@ -437,11 +439,12 @@ export class HostWorkspaces extends HostMirror<WorkspaceDescriptor, undefined, A
     fallbackState?: (workspaceId: string) => AgentState | null,
     bot?: BotPartition<WorkspaceSummary>,
     onMembership?: (id: string) => void,
+    onSyncChanged?: () => void,
   ) {
     super(workspaceAdapter, hostId, driver, collection, changed, (previous, next) => {
       this.trackProject(previous, next);
       if (!previous || !next) onMembership?.((next ?? previous!).id);
-    });
+    }, onSyncChanged);
     this.bot = bot;
     this.emptyProjects = emptyProjects;
     this.fallbackState = fallbackState;

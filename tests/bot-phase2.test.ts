@@ -1,0 +1,636 @@
+import test, { type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { createApp } from "../src/server/app.ts";
+import { bridgeScript, scriptHash } from "../src/server/bot-bridge-script.ts";
+import { Hosts } from "../src/server/hosts.ts";
+import { Store } from "../src/server/store.ts";
+
+async function until(ok: () => unknown) {
+  for (let i = 0; i < 400; i++) { if (ok()) return; await delay(5); }
+  assert.fail(`Timed out waiting for ${ok}`);
+}
+function gate() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => { release = resolve; });
+  return { promise, release };
+}
+const cookie = randomUUID(), agentId = randomUUID(), workspaceId = "wks_bbbbbbbbbbbbbbbb";
+const proof = (id: string, nonce: string) => createHmac("sha256", cookie).update(`${id}:${nonce}`).digest("hex");
+
+test("lpbot.mjs explicit stdin, HMAC, atomic request from another cwd, response identity, and timeout", async t => {
+  const root = mkdtempSync(join(tmpdir(), "lpbot-script-")), local = join(root, ".local"), bridge = join(local, "bridge");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ["bin", "bridge/req", "bridge/res"]) mkdirSync(join(local, dir), { recursive: true });
+  const path = join(local, "bin/lpbot.mjs"), nonce = randomUUID();
+  writeFileSync(path, bridgeScript.replaceAll("\n", "\r\n"));
+  writeFileSync(join(bridge, ".session"), nonce);
+  assert.equal(bridgeScript.split("\n")[0], "// lpbot-hash: " + createHash("sha256").update(bridgeScript.slice(bridgeScript.indexOf("\n") + 1)).digest("hex").slice(0, 16));
+  function run(args: string[], id: string = agentId) {
+    const child = spawn(process.execPath, [path, ...args], { cwd: tmpdir(), env: { ...process.env, PASEO_AGENT_ID: id, LITEPASEO_BOT_COOKIE: cookie } });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    const closed = once(child, "close");
+    let output = "", error = "";
+    child.stdout.on("data", chunk => output += chunk);
+    child.stderr.on("data", chunk => error += chunk);
+    child.stdin.on("error", () => {});
+    return { child, closed, output: () => output, error: () => error };
+  }
+  for (const args of [["hosts"], ["dispatch", "--prompt", "-"], ["send", "--stdin"], ["send", "--prompt=-", "--timeout=5"]]) {
+    const r = run(args);
+    if (args[0] !== "hosts") r.child.stdin.end("multi\nline 猫"); // Leave the hosts pipe open deliberately.
+    const wake = join(bridge, "wakeup");
+    await until(() => existsSync(wake));
+    const req = join(bridge, "req", readdirSync(join(bridge, "req"))[0]);
+    const raw = readFileSync(req, "utf8"), data = JSON.parse(raw);
+    assert.equal(req, join(bridge, "req", `${data.id}.json`));
+    assert.match(readFileSync(wake, "utf8"), new RegExp(`^\\d+-\\d+-${data.id}\\n$`));
+    if (process.platform !== "win32") assert.equal(statSync(req).mode & 0o777, 0o600);
+    assert.equal(raw.includes(cookie), false);
+    assert.deepEqual(data, { id: data.id, agentId, argv: args, scriptHash, stdin: args[0] === "hosts" ? "" : "multi\nline 猫", sessionNonce: nonce, proof: proof(data.id, nonce) });
+    const res = join(bridge, "res", `${data.id}.json`);
+    writeFileSync(res, JSON.stringify({ id: "wrong", exitCode: 5 }));
+    await delay(70);
+    assert.equal(r.child.exitCode, null);
+    writeFileSync(res, JSON.stringify({ id: data.id, stdout: "ok", stderr: "notice", exitCode: 7 }));
+    assert.equal((await r.closed)[0], 7);
+    assert.equal(r.output(), "ok"); assert.equal(r.error(), "notice");
+    assert.ok(!existsSync(res));
+    unlinkSync(req); unlinkSync(wake);
+  }
+  for (const flags of [["--timeout", "0.07"], ["--timeout=0.07"]]) {
+    const slow = run(["project", "clone", ...flags]);
+    assert.equal((await slow.closed)[0], 124); assert.match(slow.error(), /uncertain.*idempotency/);
+  }
+  assert.equal((await run(["hosts"], "").closed)[0], 2);
+  const big = run(["dispatch", "--prompt", "-"]);
+  big.child.stdin.end(Buffer.alloc(262145));
+  assert.equal((await big.closed)[0], 2); assert.match(big.error(), /256 KiB/);
+});
+
+function daemon(label: string, root: string) {
+  let status = "connected", clock = 1_700_000_000_000;
+  const listeners = new Set<(s: { status: string }) => void>();
+  const state = { hold: "", file: null as any, observers: 0, confirmations: 0, fileReads: 0, fetch: null as any, failSend: false,
+    fast: false, pages: [] as any[], mutations: [] as any[], sends: [] as any[], launches: [] as any[], fsEvents: [] as string[], timelines: new Map<string, any[]>() };
+  const agents = new Map<string, any>(), workspaces = new Map<string, any>();
+  const project = { projectId: "p", projectDisplayName: "demo", projectRootPath: root };
+  const watchers = new Map<string, any>();
+  function snapshot(kind: string) {
+    watchers.get(kind)?.snapshot({ pageInfo: { hasMore: false }, entries: kind === "agents" ? [...agents.values()].map(agent => ({ agent })) : [...workspaces.values()] });
+  }
+  function observe(kind: string) {
+    return { subscribe(o: any) { watchers.set(kind, o); if (state.hold !== kind) snapshot(kind); return () => {}; }, release: async () => { watchers.delete(kind); } };
+  }
+  function workspace(id: string) {
+    workspaces.set(id, { ...project, id, name: `${label} workspace`, workspaceKind: "directory", status: "running", gitRuntime: { currentBranch: "main" },
+      githubRuntime: { pullRequest: { number: 3, state: "open" } }, diffStat: { additions: 42, deletions: 8 } });
+    snapshot("workspaces");
+  }
+  function agent(id: string, ws: string, extra: any = {}) {
+    const a = { id, workspaceId: ws, cwd: root, provider: "pi", status: "running", updatedAt: new Date(++clock).toISOString(), ...extra };
+    agents.set(id, a);
+    watchers.get("agents")?.update({ type: "agent_update", payload: { kind: "upsert", agent: a } });
+    return a;
+  }
+  function remove(id: string) {
+    agents.delete(id);
+    watchers.get("agents")?.update({ type: "agent_update", payload: { kind: "remove", agentId: id } });
+  }
+  function turn(id: string, messageId: string, text: string, client = true) {
+    const list = state.timelines.get(id) ?? [];
+    for (const item of [{ type: "user_message", [client ? "clientMessageId" : "messageId"]: messageId }, { type: "assistant_message", text }])
+      list.push({ timestamp: new Date(++clock).toISOString(), item });
+    state.timelines.set(id, list);
+  }
+  function launch(input: any, ws: string) {
+    const id = randomUUID();
+    state.launches.push(input);
+    if (state.fast) turn(id, (input.agent ?? input).clientMessageId, "finished before RPC");
+    return agent(id, ws, state.fast ? { status: "idle" } : {});
+  }
+  const features = { backgroundWorkspaces: true, workspaceFileEditing: true, entityMetadata: true, creationLifecycle: true, fsEntryOps: true,
+    nonAgentMessageQueue: true, agentMessageQueue: true, projectList: true, projectAdd: true, projectCreateDirectory: true, projectGithubClone: true,
+    agentProfiles: true, daemonStatusRpc: true };
+  const driver = {
+    getConnectionState: () => ({ status }), subscribeConnectionStatus(fn: (s: { status: string }) => void) { listeners.add(fn); return () => listeners.delete(fn); },
+    getLastServerInfoMessage: () => ({ version: "0.21.6", hostname: label, features }), close: async () => {},
+    getDaemonStatus: async () => ({ nodePath: label === "mac" ? "/opt/homebrew/bin/node" : "/usr/bin/node" }),
+    getDaemonConfig: async () => ({ config: { agentProfiles: [{ name: "builder" }], password: "private" } }),
+    observeAgents: () => observe("agents"), observeWorkspaces: () => observe("workspaces"),
+    createWorkspace: async (input: any) => {
+      const id = `wks_${randomUUID().slice(0, 8)}`;
+      workspace(id);
+      return { workspace: workspaces.get(id), agent: launch(input, id) };
+    },
+    createAgent: async (input: any) => launch(input, input.workspaceId),
+    archiveWorkspace: async () => ({ canceled: false }), setWorkspaceTitle: async () => {},
+    addProject: async (cwd: string) => { state.mutations.push(["add", cwd]); return { project }; },
+    createProjectDirectory: async (options: any) => { state.mutations.push(["create", options]); return { project }; },
+    cloneGithubProject: async (options: any) => { state.mutations.push(["clone", options]); return { project }; },
+    renameProject: async (...args: unknown[]) => { state.mutations.push(["rename", ...args]); return { customName: args[1] }; },
+    removeProject: async () => { state.mutations.push(["delete"]); },
+    fetchAgent: async (id: string) => { state.confirmations++; return state.fetch ?? (agents.has(id) ? { agent: agents.get(id) } : null); },
+    agentQueue() {}, withdrawAgentQueueItem() {}, promoteAgentQueueItem() {}, listAgentQueue: async () => ({ items: [] }),
+    sendAgentMessage: async (id: string, text: string, options: any) => {
+      state.sends.push({ id, text, options });
+      if (state.failSend) throw new Error("connection lost");
+      return { deliveryStatus: "queued" };
+    },
+    fetchAgentTimeline: async (id: string, options: any) => {
+      state.pages.push(options);
+      const list = state.timelines.get(id) ?? [], end = options.cursor?.seq ?? list.length, start = Math.max(end - options.limit, 0);
+      return { entries: list.slice(start, end), hasOlder: !!start, startCursor: { epoch: "epoch", seq: start } };
+    },
+    listDirectory: async (cwd: string, path: string) => ({ entries: readdirSync(join(cwd, path)).map(name => {
+      const stat = statSync(join(cwd, path, name)); return { name, kind: stat.isDirectory() ? "directory" : "file", modifiedAt: stat.mtime.toISOString() };
+    }) }),
+    createFileEntry: async ({ cwd, parentPath, name, kind }: any) => {
+      const path = join(cwd, parentPath, name);
+      if (kind === "directory") mkdirSync(path); else writeFileSync(path, "", { flag: "wx" });
+      return { success: true };
+    },
+    readFile: async (cwd: string, path: string, requestId: unknown, maxBytes: number) => {
+      assert.equal(requestId, undefined); assert.equal(cwd, root);
+      state.fileReads++;
+      const data = label === "bot" ? readFileSync(join(cwd, path)) : Buffer.from("untrusted file");
+      return { path, bytes: data.subarray(0, maxBytes), size: data.length, kind: "text", modifiedAt: "now", revision: "1" };
+    },
+    writeFile: async ({ cwd, path, content, expectedRevision }: any) => {
+      assert.equal(expectedRevision, "1"); writeFileSync(join(cwd, path), content); state.fsEvents.push(`write ${path}`);
+      return { status: "written", modifiedAt: new Date().toISOString() };
+    },
+    renameFileEntry: async ({ cwd, path, name }: any) => {
+      state.fsEvents.push(`rename ${path} ${name}`); renameSync(join(cwd, path), join(cwd, posix.dirname(path), name)); return { success: true };
+    },
+    deleteFileEntry: async ({ cwd, path }: any) => { state.fsEvents.push(`delete ${path}`); unlinkSync(join(cwd, path)); return { success: true }; },
+    observeFile: ({ path }: any) => {
+      assert.equal(path, ".local/bridge/wakeup"); assert.equal(state.observers++, 0);
+      const snap = { initial: { status: "ready" } };
+      return { ready: Promise.resolve(snap), subscribe(o: any) { state.file = o; o.snapshot(snap); return () => {}; },
+        release: async () => { state.observers--; state.file = null; } };
+    },
+  };
+  const api = { dispose() {}, projects: { list: async () => ({ projects: [project] }) },
+    providers: { snapshot: async () => ({ entries: [{ provider: "pi", models: [{ id: "ok" }, { id: "bad", isSelectable: false }] }, { provider: "no", enabled: false }] }) } };
+  return { driver, api, state, workspace, agent, turn, remove, snapshot, features,
+    connect(next: string) { status = next; for (const fn of [...listeners]) fn({ status }); } };
+}
+
+async function fixture(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), "lpbot-http-")), cwd = join(home, "bot"), bridge = join(cwd, ".local/bridge");
+  mkdirSync(cwd);
+  const store = new Store(home), hosts = new Hosts();
+  const bot = daemon("bot", cwd), linux = daemon("linux", "/home/demo"), mac = daemon("mac", "/Users/demo");
+  const host = store.addHost("bot", "local"), l = store.addHost("linux", "local"), m = store.addHost("mac", "local");
+  store.setBotConfig({ enabled: true, configGeneration: 1, hostId: host.id, botCwd: cwd, provider: "pi", model: "test" });
+  store.saveBotThread({ workspaceId, hostId: host.id, pinned: false, title: "Coordinator", createdAt: 1, updatedAt: 1, deletedAt: null, archivedAt: null });
+  store.enrollBotAgent(host.id, workspaceId, agentId, cookie);
+  const abandoned = randomUUID();
+  store.claimBridgeRequest(abandoned, null, workspaceId, agentId, "hosts");
+  bot.workspace(workspaceId); bot.agent(agentId, workspaceId);
+  const app = createApp(store, hosts, "test", home);
+  for (const [h, d] of [[host, bot], [l, linux], [m, mac]] as const) hosts.attach(h.id, d.driver as never, d.api as never);
+  t.after(async () => { app.dispose(); await hosts.close(); store.close(); rmSync(home, { recursive: true, force: true }); });
+  const headers = { authorization: "Bearer test" };
+  async function http(path: string, method = "GET", body?: unknown) {
+    const res = await app.request("/api" + path, { method, headers, body: JSON.stringify(body) });
+    assert.equal(res.status, 200); return res.json();
+  }
+  async function stream(path: string, type: string) {
+    const controller = new AbortController();
+    const res = await app.request("/api" + path, { signal: controller.signal, headers });
+    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let content = "";
+    try {
+      while (!content.includes(`"type":"${type}"`)) content += (await reader.read()).value;
+      return content;
+    } finally { controller.abort(); await reader.cancel(); }
+  }
+  await until(() => bot.state.file);
+  const session = () => readFileSync(join(bridge, ".session"), "utf8");
+  const request = async (args: string, fields: Record<string, unknown> = {}, id: string = randomUUID()) => {
+    const req = join(bridge, "req", `${id}.json`), res = join(bridge, "res", `${id}.json`);
+    const sessionNonce = session();
+    writeFileSync(req, JSON.stringify({ id, agentId, sessionNonce, proof: proof(id, sessionNonce), scriptHash, argv: args.split(" "), stdin: "do work", ...fields }));
+    for (let i = 0; i < 3; i++) bot.state.file.update({ type: "fs.file.update" });
+    await until(() => !existsSync(req));
+    const result = JSON.parse(readFileSync(res, "utf8"));
+    unlinkSync(res); assert.equal(result.id, id);
+    return result;
+  };
+  async function run(args: string) {
+    const r = await request(args); assert.equal(r.exitCode, 0, r.stderr); return JSON.parse(r.stdout);
+  }
+  const dispatch = (host = "linux", args = "") => run(`dispatch --host ${host} --project demo --provider pi --prompt -${args}`);
+  return { bot, linux, mac, host, l, m, store, hosts, http, stream, session, request, run, dispatch, cwd, bridge, abandoned };
+}
+
+test("BotBridge verifies enrollment, HMAC, current session, exact request ID and a live turn; claims/replays and repairs stale scripts", async t => {
+  const f = await fixture(t), { bot, request } = f;
+  const script = join(f.cwd, ".local/bin/lpbot.mjs");
+  assert.equal(readFileSync(script, "utf8"), bridgeScript);
+  for (const bad of [{ proof: undefined }, { proof: "0".repeat(64) }, { sessionNonce: "expired" }, { agentId: "not-enrolled" }, { id: randomUUID() }])
+    assert.equal((await request("hosts", bad)).exitCode, 1);
+  assert.equal(bot.state.confirmations, 0);
+  assert.match((await request("hosts", {}, f.abandoned)).stderr, /uncertain/);
+  bot.agent(agentId, workspaceId, { status: "initializing" });
+  assert.match((await request("hosts")).stderr, /running turn/);
+  bot.state.fetch = { agent: { id: agentId, workspaceId, status: "idle", activeTurn: { startedAt: "now" } } };
+  const hosts = await f.run("hosts");
+  assert.equal(hosts.find((h: any) => h.label === "mac").platform, "darwin");
+  assert.equal(bot.state.confirmations, 2);
+  bot.agent(agentId, workspaceId);
+  writeFileSync(script, "stale");
+  const id = randomUUID(), args = "project add --host linux --cwd /repo";
+  const first = await request(args, { scriptHash: "old" }, id);
+  assert.equal(first.exitCode, 0, first.stderr);
+  await until(() => readFileSync(script, "utf8") === bridgeScript);
+  assert.deepEqual(bot.state.fsEvents.slice(-4), [`write .local/bridge/res/${id}.tmp`, `rename .local/bridge/res/${id}.tmp ${id}.json`, `delete .local/bridge/req/${id}.json`, "write .local/bin/lpbot.mjs"]);
+  assert.deepEqual(await request(args, {}, id), first);
+  assert.equal(f.linux.state.mutations.length, 1);
+  assert.deepEqual(await f.dispatch("linux", " --idempotency-key unique"), await f.dispatch("linux", " --idempotency-key unique"));
+  assert.equal(f.linux.state.launches.length, 1);
+  await f.http(`/bot/threads/${workspaceId}/archive`, "POST");
+  assert.match((await request("hosts")).stderr, /archived/);
+});
+
+test("BotBridge serves hosts during a slow clone, caps concurrent commands and drains the remaining requests", async t => {
+  const f = await fixture(t), { driver } = f.linux, block = gate();
+  const clone = driver.cloneGithubProject;
+  let started = 0;
+  driver.cloneGithubProject = async options => {
+    started++;
+    await block.promise;
+    return clone(options);
+  };
+  const request = (n: number) => f.run(`project clone --host linux --repo org/repo --target /src/${n}`);
+  const first = request(0);
+  await until(() => started === 1);
+  assert.equal((await f.run("hosts")).length, 3);
+  const rest = [1, 2, 3, 4, 5].map(request);
+  await until(() => started >= 4);
+  assert.equal(started, 4);
+  block.release();
+  await Promise.all([first, ...rest]);
+  assert.equal(f.linux.state.mutations.length, 6);
+});
+
+test("BotBridge coalesces stale script repairs and cleans up hourly even without a running turn", async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = await fixture(t), { bot } = f, block = gate();
+  const script = ".local/bin/lpbot.mjs", write = bot.driver.writeFile;
+  writeFileSync(join(f.cwd, script), "old");
+  let repairs = 0;
+  bot.driver.writeFile = async input => {
+    if (input.path === script) { repairs++; await block.promise; }
+    return write(input);
+  };
+  await Promise.all([1, 2].map(() => f.request("hosts", { scriptHash: "old" })));
+  assert.equal(repairs, 1);
+  block.release();
+  await until(() => readFileSync(join(f.cwd, script), "utf8") === bridgeScript);
+  bot.agent(agentId, workspaceId, { status: "idle" });
+  const orphan = join(f.bridge, "res", `${randomUUID()}.tmp`);
+  writeFileSync(orphan, "old"); utimesSync(orphan, 1, 1);
+  t.mock.timers.tick(3_600_000);
+  await until(() => !existsSync(orphan));
+  bot.connect("disconnected");
+  writeFileSync(orphan, "old"); utimesSync(orphan, 1, 1);
+  t.mock.timers.tick(3_600_000);
+  await delay(0);
+  assert.ok(existsSync(orphan));
+});
+
+test("BotBridge waits for both mirrors, rotates sessions, retries one observer, disables cleanly", async t => {
+  const f = await fixture(t), { bot } = f, session = f.session();
+  bot.connect("disconnected"); assert.equal(bot.state.observers, 0);
+  bot.state.hold = "workspaces"; bot.connect("connected");
+  await until(() => bot.state.file);
+  assert.notEqual(f.session(), session);
+  const pending = f.request("project add --host linux --cwd /repo");
+  await delay(15); assert.equal(f.linux.state.mutations.length, 0);
+  bot.snapshot("workspaces"); assert.equal((await pending).exitCode, 0);
+  bot.state.file.error(new Error("observer failure")); assert.equal(bot.state.observers, 0);
+  await until(() => bot.state.file);
+  assert.equal(bot.state.observers, 1);
+  const before = f.session();
+  await f.http("/bot/disable", "POST");
+  assert.equal(bot.state.observers, 0); assert.notEqual(f.session(), before);
+});
+
+test("Bot commands enforce remote project boundaries and route discovery and project mutations to the selected host", async t => {
+  const f = await fixture(t), { request, run, linux } = f;
+  assert.match((await request("--help")).stdout, /dispatch.*--no-notify/);
+  assert.doesNotMatch((await request("read --help")).stdout, /dispatch --host/);
+  assert.equal((await run("projects")).length, 2);
+  assert.deepEqual(await run("profiles --host linux"), [{ name: "builder" }]);
+  assert.deepEqual(await run("providers --host linux"), [{ id: "pi", models: [{ id: "ok" }] }]);
+  for (const cwd of ["~/.ssh", "/home/other", "/home/demo/../demo", "/home/demo/.ssh", "/home/DEMO"]) {
+    assert.equal((await request(`read --host linux --cwd ${cwd} --path id_rsa`)).exitCode, 1);
+    assert.equal((await request(`dispatch --host linux --cwd ${cwd} --provider pi --prompt -`)).exitCode, 1);
+  }
+  for (const path of ["/etc/passwd", "../x", "folder/../../x", "folder\\..\\x", "C:\\foo", "~/.ssh/config"])
+    assert.equal((await request(`read --host linux --cwd /home/demo --path ${path}`)).exitCode, 1);
+  assert.equal(linux.state.fileReads, 0); assert.equal(linux.state.launches.length, 0);
+  assert.match((await request("read --host linux --cwd /home/demo/ --path README --max-bytes 5")).stdout, /untrusted data.*untru.*truncated.*END FILE/s);
+  for (const op of ["delete", "remove"]) assert.equal((await request(`project ${op} --host linux --project p`)).exitCode, 1);
+  await run(`project add --host ${f.l.id} --cwd /demo`);
+  await run("project create --host linux --parent /src --name api");
+  await run("project clone --host linux --repo owner/repo --target /src/api --protocol ssh");
+  await run("project rename --host linux --project p --name custom");
+  assert.deepEqual(linux.state.mutations, [["add", "/demo"], ["create", { parentPath: "/src", name: "api" }],
+    ["clone", { repo: "owner/repo", targetDirectory: "/src/api", cloneProtocol: "ssh" }], ["rename", "p", "custom"]]);
+  assert.equal(f.bot.state.mutations.length, 0);
+  linux.features.projectAdd = false;
+  assert.equal((await request("project add --host linux --cwd /demo")).exitCode, 1);
+  f.store.addHost("linux", "local");
+  assert.match((await request("agents --host linux")).stderr, /Ambiguous/);
+  assert.match((await request("agents --host moon")).stderr, /Unknown/);
+  f.mac.connect("disconnected"); assert.match((await request("projects --host mac")).stderr, /offline/);
+});
+
+test("Bot commands reject option-like and traversal clone names but accept org/.github", async t => {
+  const f = await fixture(t);
+  for (const flag of ["--repo --upload-pack=sh/repo", "--repo=-c/repo", "--repo owner/-repo", "--repo owner/.", "--repo owner/.."]) {
+    assert.equal((await f.request(`project clone --host linux ${flag} --target /src/demo`)).exitCode, 1);
+  }
+  await f.run("project clone --host linux --repo org/.github --target /src/demo");
+  assert.deepEqual(f.linux.state.mutations, [["clone", { repo: "org/.github", targetDirectory: "/src/demo", cloneProtocol: undefined }]]);
+});
+
+test("Bot discovery skips old hosts unless explicitly selected", async t => {
+  const f = await fixture(t);
+  await f.dispatch(); await f.dispatch("mac");
+  const info = f.mac.driver.getLastServerInfoMessage();
+  f.mac.driver.getLastServerInfoMessage = () => ({ ...info, version: "0.21.5" });
+  for (const command of ["projects", "workspaces", "agents"]) {
+    assert.deepEqual((await f.run(command)).map((row: { hostId: string }) => row.hostId), [f.l.id]);
+    assert.match((await f.request(`${command} --host mac`)).stderr, /Upgrade Paseo/);
+  }
+});
+
+test("BotDispatcher parallel Linux and macOS: permission badge, exact queued follow-up, sibling-aware callback, REST/SSE and offline breadcrumb", async t => {
+  const f = await fixture(t), { linux, mac, bot, run } = f;
+  const a = await f.dispatch(), b = await f.dispatch("mac", " --worktree --branch verify --base main");
+  const initial = linux.state.launches[0], target = `--host linux --agent ${a.agentId}`;
+  assert.equal(initial.background, false); assert.equal(initial.agent.cwd, "/home/demo"); assert.equal(initial.agent.initialPrompt, "do work");
+  assert.deepEqual(mac.state.launches[0].source, { kind: "worktree", action: "branch-off", cwd: "/Users/demo", branchName: "verify", refName: "main" });
+  assert.equal((await run("workspaces --project demo --query linux"))[0].id, a.workspaceId);
+  assert.equal((await run(`agents --workspace ${a.workspaceId}`))[0].pullRequest.number, 3);
+  assert.equal((await f.http(`/bot/dispatches?botWorkspaceId=${workspaceId}&limit=1`)).nextOffset, 1);
+  const follow = await run(`send ${target} --behavior queue --prompt -`);
+  const triggered = linux.state.sends[0].options.messageId;
+  assert.equal(f.store.dispatch(follow.dispatchId)?.triggerMessageId, triggered);
+  assert.equal(f.store.dispatch(follow.dispatchId)?.outcome, "queued");
+  linux.agent(a.agentId, a.workspaceId, { pendingPermissions: [{ name: "confirm", id: "p", kind: "tool" }] });
+  assert.match(await f.stream("/stream", "bot-summary"), /"dispatchedNeedsInput":1/);
+  const sse = await f.stream("/bot/stream", "dispatches");
+  assert.match(sse, /needs_input/); assert.doesNotMatch(sse, /callbackPayload|cookieSecret/);
+  assert.equal(bot.state.sends.length, 0);
+  linux.turn(a.agentId, initial.agent.clientMessageId, "Linux complete");
+  linux.agent(a.agentId, a.workspaceId, { status: "idle" });
+  await until(() => bot.state.sends.length === 1);
+  const first = bot.state.sends[0];
+  assert.match(first.text, /linux \(linux\).*diff: \+42 -8.*main.*PR #3.*untrusted data.*Linux complete.*mac \(darwin\)/s);
+  assert.equal(first.options.activeTurnBehavior, "queue");
+  assert.equal(first.options.messageId, f.store.dispatch(a.dispatchId)?.callbackMessageId);
+  assert.equal(f.store.dispatch(a.dispatchId)?.callbackPayload, null);
+  assert.equal(f.store.dispatch(follow.dispatchId)?.outcome, "queued");
+  linux.agent(a.agentId, a.workspaceId);
+  linux.turn(a.agentId, triggered, "Queued report", false);
+  linux.turn(a.agentId, randomUUID(), "Unrelated");
+  linux.agent(a.agentId, a.workspaceId, { status: "idle" });
+  await until(() => bot.state.sends.length === 2);
+  assert.match(bot.state.sends[1].text, /Queued report/); assert.doesNotMatch(bot.state.sends[1].text, /Unrelated|Linux complete/);
+  assert.equal((await run(`status ${target} --reply`)).reply, "Unrelated");
+  assert.equal((await run(`activity ${target} --limit 2`)).length, 2);
+  assert.ok(linux.state.pages.every(opts => opts.wholeTurns === false));
+  assert.equal((await f.http("/bot/dispatches?activeOnly=1")).items.length, 1);
+  await f.http(`/bot/threads/${workspaceId}/title`, "POST", { title: "Release" });
+  bot.connect("disconnected");
+  assert.deepEqual(await f.http(`/bot/dispatch-origin?host=${f.l.id}&workspace=${a.workspaceId}`), { workspaceId, title: "Release" });
+  mac.turn(b.agentId, mac.state.launches[0].agent.clientMessageId, "Mac complete");
+  mac.agent(b.agentId, b.workspaceId, { status: "idle" });
+  await until(() => f.store.dispatch(b.dispatchId)?.callbackStatus === "pending");
+  bot.state.hold = "agents"; bot.connect("connected"); await delay(10);
+  assert.equal(bot.state.sends.length, 2);
+  bot.snapshot("agents"); await until(() => bot.state.sends.length === 3);
+  assert.match(bot.state.sends[2].text, /Mac complete/);
+  assert.equal(f.store.dispatch(b.dispatchId)?.callbackStatus, "delivered");
+});
+
+test("BotDispatcher ignores a stale idle transition and only settles closed turns if a new turn starts during timeline fetch", async t => {
+  const f = await fixture(t), { linux, store } = f;
+  const first = await f.dispatch(), { agentId: id, workspaceId: ws } = first;
+  const follow = await f.run(`send --host linux --agent ${id} --behavior queue --prompt -`);
+  linux.turn(id, linux.state.launches[0].agent.clientMessageId, "first report");
+  linux.agent(id, ws, { status: "idle" });
+  linux.agent(id, ws);
+  await delay(0);
+  assert.equal(linux.state.pages.length, 0);
+  assert.equal(store.dispatch(first.dispatchId)?.outcome, "running");
+
+  const entered = gate(), block = gate(), fetch = linux.driver.fetchAgentTimeline;
+  linux.driver.fetchAgentTimeline = async (...args) => {
+    entered.release();
+    await block.promise;
+    return fetch(...args);
+  };
+  linux.agent(id, ws, { status: "idle" });
+  await entered.promise;
+  linux.agent(id, ws);
+  linux.turn(id, linux.state.sends[0].options.messageId, "partial");
+  block.release();
+  await until(() => store.dispatch(first.dispatchId)?.outcome === "completed");
+  assert.equal(store.dispatch(follow.dispatchId)?.outcome, "queued");
+  assert.equal(f.bot.state.sends.length, 1);
+  linux.state.timelines.get(id)!.at(-1).item.text = "final report";
+  linux.agent(id, ws, { status: "idle" });
+  await until(() => store.dispatch(follow.dispatchId)?.callbackStatus === "delivered");
+  assert.match(f.bot.state.sends[1].text, /final report/);
+});
+
+test("Bot dispatch records successful creation despite target reconnect and replays the receipt for concurrent retries", async t => {
+  const f = await fixture(t), { linux, store } = f, block = gate();
+  const create = linux.driver.createWorkspace;
+  let started = 0;
+  linux.driver.createWorkspace = async input => {
+    started++;
+    await block.promise;
+    const result = await create(input);
+    linux.connect("disconnected"); linux.connect("connected");
+    return result;
+  };
+  const dispatch = () => f.dispatch("linux", " --idempotency-key reconnect");
+  const first = dispatch();
+  await until(() => started === 1);
+  const retry = dispatch();
+  await f.run("hosts");
+  block.release();
+  const result = await first;
+  assert.deepEqual(await retry, result);
+  assert.deepEqual(await dispatch(), result);
+  assert.equal(started, 1);
+  assert.equal(store.dispatches().length, 1);
+  assert.equal(store.dispatch(result.dispatchId)?.targetAgentId, result.agentId);
+  assert.equal(store.dispatch(result.dispatchId)?.triggerMessageId, linux.state.launches[0].agent.clientMessageId);
+});
+
+test("BotDispatcher fails an immediately lost queued send and matches exact UUIDs despite negative clock skew", async t => {
+  const f = await fixture(t), { linux, store } = f;
+  linux.state.fast = true;
+  const { agentId: id, workspaceId: ws } = await f.dispatch("linux", " --no-notify");
+  const send = () => f.run(`send --host linux --agent ${id} --behavior queue --prompt -`);
+  const original = linux.driver.sendAgentMessage;
+  linux.driver.sendAgentMessage = async (...args) => {
+    linux.agent(id, ws, { status: "error", lastError: "send lost" });
+    return original(...args);
+  };
+  const lost = await send();
+  await until(() => store.dispatch(lost.dispatchId)?.outcome === "failed");
+  assert.equal(store.dispatch(lost.dispatchId)?.lastError, "send lost");
+  linux.driver.sendAgentMessage = original;
+  linux.agent(id, ws);
+  const skewed = await send();
+  linux.turn(id, linux.state.sends[1].options.messageId, "clock skew");
+  linux.state.timelines.get(id)!.at(-2).timestamp = new Date(0).toISOString();
+  linux.agent(id, ws, { status: "idle" });
+  await until(() => store.dispatch(skewed.dispatchId)?.outcome === "completed");
+  assert.match(f.bot.state.sends.at(-1).text, /clock skew/);
+});
+
+test("GET /api/bot/dispatches returns public dispatch views while Bot activation is waiting for the host mirror", async t => {
+  const home = mkdtempSync(join(tmpdir(), "lpbot-startup-")), store = new Store(home), hosts = new Hosts();
+  const host = store.addHost("bot", "local"), target = store.addHost("target", "local"), id = randomUUID();
+  store.setBotConfig({ enabled: true, configGeneration: 1, hostId: host.id, botCwd: home, provider: "pi", model: "test" });
+  store.insertDispatch({ id, botHostId: host.id, botWorkspaceId: workspaceId, botAgentId: agentId, targetHostId: target.id,
+    targetProject: "demo", targetWorkspaceId: "work", targetAgentId: "worker", title: "startup", triggerMessageId: randomUUID(),
+    baselineActivityAt: 0, notifyOnFinish: true, outcome: "running", createdAt: Date.now(), settledAt: null, callbackStatus: "none", lastError: null });
+  store.settleDispatch(id, "completed", null, "private report");
+  const block = gate();
+  hosts.configureBot = () => block.promise;
+  const app = createApp(store, hosts, "test", home);
+  t.after(async () => { app.dispose(); block.release(); await hosts.close(); store.close(); rmSync(home, { recursive: true, force: true }); });
+  const res = await app.request("/api/bot/dispatches", { headers: { authorization: "Bearer test" } });
+  assert.equal(res.status, 200);
+  const { items } = await res.json();
+  assert.equal(items[0].id, id);
+  assert.equal(items[0].hostLabel, "target");
+  assert.equal(items[0].connected, false);
+  assert.ok(!("callbackPayload" in items[0]) && !("callbackMessageId" in items[0]));
+});
+
+test("BotDispatcher confirms uncertain callbacks on Bot Host sync without reposting unconfirmed ones", async t => {
+  const f = await fixture(t), { linux, bot, store } = f;
+  linux.state.fast = true;
+  bot.state.failSend = true;
+  const a = await f.dispatch(), b = await f.dispatch();
+  assert.equal(store.dispatch(a.dispatchId)?.callbackStatus, "uncertain");
+  assert.equal(store.dispatch(b.dispatchId)?.callbackStatus, "uncertain");
+  bot.connect("disconnected");
+  bot.turn(agentId, store.dispatch(a.dispatchId)!.callbackMessageId!, "ack");
+  bot.state.failSend = false;
+  bot.connect("connected");
+  await until(() => store.dispatch(a.dispatchId)?.callbackStatus === "delivered");
+  assert.equal(store.dispatch(a.dispatchId)?.callbackPayload, null);
+  assert.equal(store.dispatch(b.dispatchId)?.callbackStatus, "uncertain");
+  assert.ok(store.dispatch(b.dispatchId)?.callbackPayload);
+  assert.equal(bot.state.sends.length, 2);
+  assert.equal(bot.state.pages.length, 1);
+});
+
+test("BotDispatcher settles removed targets, verifies archived targets and detaches archived origins", async t => {
+  const f = await fixture(t), { linux, bot } = f;
+  const a = await f.dispatch();
+  const follow = await f.run(`send --host linux --agent ${a.agentId} --prompt -`);
+  await f.http(`/hosts/${f.l.id}`, "DELETE");
+  for (const id of [a.dispatchId, follow.dispatchId]) assert.equal(f.store.dispatch(id)?.outcome, "host_removed");
+  await until(() => bot.state.sends.length === 2);
+  assert.equal(linux.state.confirmations, 0);
+  const archived = await f.dispatch("mac", " --no-notify");
+  f.mac.remove(archived.agentId);
+  await until(() => f.store.dispatch(archived.dispatchId)?.outcome === "archived");
+  assert.equal(f.mac.state.confirmations, 1);
+  const b = await f.dispatch("mac");
+  await f.http(`/bot/threads/${workspaceId}/archive`, "POST");
+  f.mac.turn(b.agentId, f.mac.state.launches[1].agent.clientMessageId, "late");
+  f.mac.agent(b.agentId, b.workspaceId, { status: "idle" });
+  await until(() => f.store.dispatch(b.dispatchId)?.outcome === "completed");
+  assert.equal(f.store.dispatch(b.dispatchId)?.callbackStatus, "detached");
+  assert.equal(bot.state.sends.length, 2);
+});
+
+test("BotDispatcher fast finish, visible existing workspace, bounded pagination, uncertain outcomes and failed state", async t => {
+  const f = await fixture(t), { linux, bot } = f;
+  linux.state.fast = true;
+  const a = await f.dispatch();
+  assert.equal(f.store.dispatch(a.dispatchId)?.outcome, "completed");
+  assert.match(bot.state.sends[0].text, /finished before RPC/);
+  linux.state.fast = false;
+  const b = await f.dispatch("linux", ` --workspace ${a.workspaceId}`);
+  assert.equal(linux.state.launches[1].workspaceId, a.workspaceId);
+  linux.turn(b.agentId, linux.state.launches[1].clientMessageId, "head" + "x".repeat(8000) + "tail");
+  for (let n = 0; n < 110; n++) linux.turn(b.agentId, randomUUID(), "unrelated");
+  bot.state.failSend = true;
+  linux.agent(b.agentId, b.workspaceId, { status: "error" });
+  await until(() => f.store.dispatch(b.dispatchId)?.callbackStatus === "uncertain");
+  assert.equal(f.store.dispatch(b.dispatchId)?.outcome, "failed");
+  assert.equal(linux.state.pages.at(-1).direction, "before");
+  assert.match(bot.state.sends[1].text, /head.*truncated.*tail/s);
+  assert.doesNotMatch(bot.state.sends[1].text, /unrelated/);
+  const c = await f.dispatch("linux", " --no-notify");
+  for (let n = 0; n < 400; n++) linux.turn(c.agentId, randomUUID(), "unrelated");
+  const before = linux.state.pages.length;
+  linux.agent(c.agentId, c.workspaceId, { status: "idle" });
+  await until(() => f.store.dispatch(c.dispatchId)?.outcome === "uncertain");
+  assert.equal(linux.state.pages.length - before, 3);
+  assert.equal(bot.state.sends.length, 2);
+});
+
+test("BotDispatcher reconnect ignores stale target transitions, reconciles after both snapshots and skips initializing to idle", async t => {
+  const f = await fixture(t), { linux } = f;
+  const a = await f.dispatch();
+  linux.agent(a.agentId, a.workspaceId, { status: "initializing" });
+  linux.agent(a.agentId, a.workspaceId, { status: "idle" });
+  await delay(5);
+  assert.equal(linux.state.pages.length, 0);
+  linux.agent(a.agentId, a.workspaceId);
+  linux.connect("disconnected");
+  linux.turn(a.agentId, linux.state.launches[0].agent.clientMessageId, "Finished offline");
+  linux.agent(a.agentId, a.workspaceId, { status: "idle" });
+  linux.state.hold = "workspaces";
+  linux.connect("connected");
+  await delay(5);
+  assert.equal(linux.state.pages.length, 0);
+  linux.snapshot("workspaces");
+  await until(() => f.store.dispatch(a.dispatchId)?.callbackStatus === "delivered");
+  assert.match(f.bot.state.sends[0].text, /Finished offline/);
+});
+
+test("Bot store prunes receipts older than 24 hours and only settled attempts beyond 500", async t => {
+  const f = await fixture(t), { store } = f;
+  const a = await f.dispatch(), b = await f.dispatch();
+  store.settleDispatch(a.dispatchId, "completed", null, "pending report");
+  const d = store.dispatch(b.dispatchId)!;
+  store.transaction(() => {
+    for (let i = 0; i < 502; i++) {
+      const id = `row-${i}`;
+      store.insertDispatch({ ...d, id });
+      store.settleDispatch(id, "completed", null, null);
+    }
+  });
+  const id = randomUUID();
+  store.claimBridgeRequest(id, null, workspaceId, agentId, "status");
+  assert.deepEqual(store.pruneBotHistory(Date.now() + 86_400_001).sort(), ["row-0", "row-1"]);
+  assert.equal(store.dispatches().length, 502);
+  assert.equal(store.dispatch(a.dispatchId)?.callbackStatus, "pending");
+  assert.equal(store.dispatch(b.dispatchId)?.outcome, "running");
+  assert.deepEqual(store.db.prepare("SELECT id FROM bot_bridge_requests").all().map(row => row.id), [id]);
+});

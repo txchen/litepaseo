@@ -74,6 +74,18 @@ export function registerBotRoutes(app: App, { store, hosts, streamValidity, enco
   app.post("/api/bot/threads/:ws/archive", async c => c.json(await update(c.req.param("ws"), "archive")));
   app.post("/api/bot/threads/:ws/restore", async c => c.json(await update(c.req.param("ws"), "restore")));
   app.delete("/api/bot/threads/:ws", async c => c.json(await update(c.req.param("ws"), "delete")));
+  app.get("/api/bot/dispatches", c => {
+    const { botWorkspaceId, activeOnly, limit, offset } = z.object({ botWorkspaceId: name.optional(),
+      activeOnly: z.enum(["0", "1", "true", "false"]).optional(), limit: z.coerce.number().int().min(1).max(100).default(30),
+      offset: z.coerce.number().int().nonnegative().default(0) }).parse(c.req.query());
+    const rows = store.dispatches({ botHostId: bot.enabled().hostId, botWorkspaceId, activeOnly: activeOnly === "1" || activeOnly === "true", limit: limit + 1, offset });
+    return c.json({ items: rows.slice(0, limit).map(d => bot.dispatcher.view(d)), nextOffset: rows.length > limit ? offset + limit : null });
+  });
+  app.get("/api/bot/dispatch-origin", c => {
+    const { host, workspace } = z.object({ host: name, workspace: name }).parse(c.req.query());
+    const config = store.botConfig();
+    return c.json(config?.enabled ? store.dispatchOrigin(config.hostId, host, workspace) : null);
+  });
   app.get("/api/bot/files", async c => c.json(await bot.repo().list(hostPath.parse(c.req.query("path") ?? "."), c.req.query("includeLocal") === "1")));
   app.get("/api/bot/file", async c => c.json(await bot.repo().read(hostPath.parse(c.req.query("path")), c.req.query("includeLocal") === "1")));
   app.put("/api/bot/file", async c => {
@@ -88,6 +100,7 @@ export function registerBotRoutes(app: App, { store, hosts, streamValidity, enco
   app.get("/api/bot/git/commits", async c => c.json(await bot.repo().commits()));
   app.get("/api/bot/git/diff", async c => c.json(await bot.repo().diff(z.string().regex(/^[a-f\d]{4,80}$/i).parse(c.req.query("sha")), hostPath.parse(c.req.query("path")))));
   app.get("/api/bot/stream", c => eventStream(c.req.raw.signal, send => {
+    const dispatches = cursor(bot.dispatcher.views, c.req.query("dgeneration"), c.req.query("dsince"));
     const threads = cursor(bot.threads, c.req.query("tgeneration"), c.req.query("tsince"));
     const agents = cursor(hosts.botAgents, c.req.query("generation"), c.req.query("since"));
     let stateJson = "";
@@ -97,7 +110,8 @@ export function registerBotRoutes(app: App, { store, hosts, streamValidity, enco
       const state = bot.state(), json = JSON.stringify(state);
       if (json !== stateJson) send({ type: "state", state } satisfies BotMessage);
       stateJson = json;
-      const t = threads(), a = agents();
+      const t = threads(), a = agents(), d = dispatches();
+      if (d) send({ type: "dispatches", ...d } satisfies BotMessage);
       if (t) send({ type: "threads", ...t } satisfies BotMessage);
       if (a) send({ type: "agents", ...a } satisfies BotMessage);
     };

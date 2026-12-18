@@ -9,6 +9,7 @@
     "dist",
     "README.md",
     "CHANGELOG.md",
+    "docs/bot.md",
     "docs/cloudflare-access.md",
     "docs/guide.md",
     "docs/performance-plan.md",

@@ -4,6 +4,7 @@ Detailed setup, feature configuration, security, and CLI reference for LitePaseo
 
 ## Contents
 
+- [LitePaseo Bot](bot.md)
 - [Interactive UI (`app` & `/ui`)](#interactive-ui-app--ui)
 - [HTTPS & remote access](#https--remote-access)
 - [Phone app, notifications & security](#phone-app-notifications--security)
@@ -48,6 +49,8 @@ Open your HTTPS address and install from the browser's menu. On iPhone/iPad, use
 - **When an agent needs your input** (permission requests and questions)
 - **When a turn fails** (errors and failed runs)
 - **When a turn finishes** (completed replies)
+
+Turns driven by an active coordinator agent—whether through Paseo's built-in delegation or [LitePaseo Bot](bot.md)—automatically keep child `turn-done` and `turn-failed` pushes quiet while the outer thread is waiting, so you receive one summary alert from the outermost conversation. Permission and question prompts (`needs_input`) always notify immediately and deep-link straight to the exact thread when tapped on mobile PWA.
 
 For Apple devices, set a contact once with `litepaseo config set push-subject mailto:you@example.com` and restart (see [Configuration](#configuration)). If browser push registration fails, see [Web Push troubleshooting](troubleshooting.md#web-push-registration-errors).
 

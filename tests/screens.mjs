@@ -134,11 +134,69 @@ try {
       route.fulfill(
         sse(
           { type: "hosts", hosts },
+          { type: "bot-summary", enabled: true, counts: { needs_input: 0, running: 2, review: 1 }, alerts: [], dispatchedNeedsInput: 0 },
           { type: "workspaces-snapshot", generation: "wg", seq: 1, workspaces },
           { type: "snapshot", generation: "g", seq: 1, agents },
         ),
       ),
     );
+    await page.route("**/api/bot/stream**", (route) => {
+      const now = Date.now();
+      const botThreads = [
+        { workspaceId: "bw-daily", hostId: "mac", title: "Daily control", pinned: true, createdAt: now - 7 * 86400e3, updatedAt: now - 3600e3, archivedAt: null, deletedAt: null },
+        { workspaceId: "bw-release", hostId: "mac", title: "Cross-platform release", pinned: false, createdAt: now - 2 * 86400e3, updatedAt: now - 60e3, archivedAt: null, deletedAt: null },
+        { workspaceId: "bw-latency", hostId: "mac", title: "API latency investigation", pinned: false, createdAt: now - 86400e3, updatedAt: now - 4 * 3600e3, archivedAt: null, deletedAt: null },
+        { workspaceId: "bw-digest", hostId: "mac", title: "Weekday morning digest", scheduleId: "bs-1", pinned: false, createdAt: now - 5 * 86400e3, updatedAt: now - 9 * 3600e3, archivedAt: null, deletedAt: null },
+      ];
+      const botAgents = [
+        { key: "mac:ba-daily", hostId: "mac", id: "ba-daily", workspaceId: "bw-daily", title: "Daily control", status: "idle", provider: "codex", cwd: "/Users/me/.litepaseo-bot", project: ".litepaseo-bot", projectKey: "bot", activityAt: now - 3600e3, model: "gpt-6-astra", thinking: "medium", modeId: "full", attention: false, state: "done", unread: false, lastError: null, pendingPermissions: [] },
+        { key: "mac:ba-release", hostId: "mac", id: "ba-release", workspaceId: "bw-release", title: "Cross-platform release", status: "idle", provider: "codex", cwd: "/Users/me/.litepaseo-bot", project: ".litepaseo-bot", projectKey: "bot", activityAt: now - 60e3, model: "gpt-6-astra", thinking: "medium", modeId: "full", attention: false, state: "done", unread: false, lastError: null, pendingPermissions: [], contextUsed: 184_000, contextMax: 1_000_000 },
+        { key: "mac:ba-latency", hostId: "mac", id: "ba-latency", workspaceId: "bw-latency", title: "API latency investigation", status: "idle", provider: "pi", cwd: "/Users/me/.litepaseo-bot", project: ".litepaseo-bot", projectKey: "bot", activityAt: now - 4 * 3600e3, model: "anthropic/claude-opus-5-5", thinking: "medium", modeId: null, attention: false, state: "unread", unread: true, lastError: null, pendingPermissions: [] },
+        { key: "mac:ba-digest", hostId: "mac", id: "ba-digest", workspaceId: "bw-digest", title: "Weekday morning digest", status: "idle", provider: "pi", cwd: "/Users/me/.litepaseo-bot", project: ".litepaseo-bot", projectKey: "bot", activityAt: now - 9 * 3600e3, model: "anthropic/claude-opus-5-5", thinking: "low", modeId: null, attention: false, state: "done", unread: false, lastError: null, pendingPermissions: [] },
+      ];
+      const botDispatches = [
+        {
+          id: "bd-1", botId: "default", botHostId: "mac", botWorkspaceId: "bw-release", botAgentId: "ba-release",
+          targetHostId: "build", targetProject: "desktop-launcher", targetWorkspaceId: "w0", targetAgentId: "a0",
+          title: "Linux build & smoke test", triggerMessageId: "m-1", baselineActivityAt: now - 240e3, notifyOnFinish: true,
+          outcome: "running", callbackStatus: "none", lastError: null, createdAt: now - 190e3, settledAt: null, updatedAt: now - 10e3,
+          hostLabel: "build-01", platform: "linux", connected: true, state: "running", workspaceTitle: "Linux build & smoke test", branch: "release/0.22",
+        },
+        {
+          id: "bd-2", botId: "default", botHostId: "mac", botWorkspaceId: "bw-release", botAgentId: "ba-release",
+          targetHostId: "mac", targetProject: "desktop-launcher", targetWorkspaceId: "w1", targetAgentId: "a1",
+          title: "macOS build & smoke test", triggerMessageId: "m-2", baselineActivityAt: now - 240e3, notifyOnFinish: true,
+          outcome: "running", callbackStatus: "none", lastError: null, createdAt: now - 185e3, settledAt: null, updatedAt: now - 12e3,
+          hostLabel: "MacBook Pro", platform: "darwin", connected: true, state: "running", workspaceTitle: "macOS build & smoke test", branch: "release/0.22",
+        },
+        {
+          id: "bd-3", botId: "default", botHostId: "mac", botWorkspaceId: "bw-release", botAgentId: "ba-release",
+          targetHostId: "mac", targetProject: "litepaseo", targetWorkspaceId: "w2", targetAgentId: "a2",
+          title: "Verify SSE reconnect tests", triggerMessageId: "m-3", baselineActivityAt: now - 1800e3, notifyOnFinish: true,
+          outcome: "completed", callbackStatus: "delivered", lastError: null, createdAt: now - 1700e3, settledAt: now - 1200e3, updatedAt: now - 1200e3,
+          hostLabel: "MacBook Pro", platform: "darwin", connected: true, state: "done", workspaceTitle: "Verify SSE reconnect tests", branch: "main",
+          diffStat: { additions: 142, deletions: 28 }, pullRequest: { number: 128, state: "open", checksStatus: "passing" },
+        },
+      ];
+      const botSchedules = [
+        {
+          id: "bs-1", name: "Weekday morning digest", cron: "0 9 * * 1-5", timezone: "America/Los_Angeles",
+          prompt: "Summarize yesterday's commits, open PRs, and failing checks across all hosts.",
+          targetMode: "dedicated", targetWorkspaceId: "bw-digest", provider: null, model: null, thinkingOptionId: null, modeId: null,
+          maxRuns: null, runCount: 14, expiresAt: null, status: "active", pauseReason: null,
+          lastRunAt: now - 9 * 3600e3, nextRunAt: now + 15 * 3600e3, createdAt: now - 20 * 86400e3, updatedAt: now - 9 * 3600e3,
+        },
+      ];
+      return route.fulfill(
+        sse(
+          { type: "state", state: { config: { enabled: true, hostId: "mac", botCwd: "/Users/me/.litepaseo-bot", provider: "codex", model: "gpt-6-astra", thinkingOptionId: "medium", modeId: "full", enableGenUi: false, createdAt: now - 30 * 86400e3 }, hosts: hosts.map(h => ({ id: h.id, label: h.label, problem: h.state === "connected" ? null : "Host is offline." })) } },
+          { type: "threads", generation: "bt", seq: 1, snapshot: botThreads },
+          { type: "agents", generation: "ba", seq: 1, snapshot: botAgents },
+          { type: "dispatches", generation: "bd", seq: 1, snapshot: botDispatches },
+          { type: "schedules", generation: "bs", seq: 1, snapshot: botSchedules },
+        ),
+      );
+    });
     await page.route("**/timeline/stream", (route) =>
       route.fulfill(sse({ type: "ops", ops: [{ type: "reset", epoch: "e", rows: timelineRows, hasOlder: true, startCursor: { epoch: "e", seq: 1 } }] })),
     );
@@ -363,6 +421,86 @@ try {
   for (const colorScheme of ["light", "dark"]) {
     await shoot(`readme-genui-${colorScheme}`, { viewport: { width: 1280, height: 760 }, deviceScaleFactor: 1, colorScheme, timelineRows: readmeGenUiRows }, openReadmeGenUi);
   }
+  // Curated LitePaseo Bot showcase for the README.
+  // Regenerate: SCREENS=readme-bot node tests/screens.mjs docs/images
+  const readmeBotRows = [
+    row({
+      type: "user_message",
+      text: "Run the desktop launcher build and smoke tests on both Linux and macOS, and summarize any failures.",
+    }),
+    row({
+      type: "tool_call",
+      callId: "bc1",
+      name: "read",
+      status: "completed",
+      error: null,
+      detail: { type: "read", filePath: "projects.md" },
+    }),
+    row({
+      type: "tool_call",
+      callId: "bc2",
+      name: "shell",
+      status: "completed",
+      error: null,
+      detail: {
+        type: "shell",
+        command: 'node .local/bin/lpbot.mjs dispatch --host build-01 --project desktop-launcher --title "Linux build & smoke test" --provider codex --model gpt-6-astra --prompt -',
+        exitCode: 0,
+        output: '{"dispatchId":"bd-1","hostId":"build","workspaceId":"w0","agentId":"a0"}',
+      },
+    }),
+    row({
+      type: "tool_call",
+      callId: "bc3",
+      name: "shell",
+      status: "completed",
+      error: null,
+      detail: {
+        type: "shell",
+        command: 'node .local/bin/lpbot.mjs dispatch --host mac --project desktop-launcher --title "macOS build & smoke test" --provider codex --model gpt-6-astra --prompt -',
+        exitCode: 0,
+        output: '{"dispatchId":"bd-2","hostId":"mac","workspaceId":"w1","agentId":"a1"}',
+      },
+    }),
+    row({
+      type: "assistant_message",
+      text: [
+        "Dispatched parallel test runs on both platforms:",
+        "",
+        "- **build-01 (linux)** — `desktop-launcher` (`release/0.22`), building and running Linux smoke tests.",
+        "- **MacBook Pro (darwin)** — `desktop-launcher` (`release/0.22`), building and running macOS smoke tests.",
+        "",
+        "Both sessions are open as ordinary workspaces under `desktop-launcher` if you want to inspect live logs or diffs. You'll get one summary notification once both platforms report back.",
+      ].join("\n"),
+    }),
+  ];
+  const openReadmeBot = async (page) => {
+    await login(page);
+    await page.getByRole("tab", { name: /^Bot/ }).click();
+    await page.locator(".bot-threads").getByRole("button", { name: "Cross-platform release", exact: true }).click();
+    await page.locator(".bot-waiting").waitFor();
+    await page.locator(".bot-waiting").getByRole("button", { name: "Dispatched", exact: true }).click();
+    await page.locator(".bot-panel").waitFor();
+    await page.getByText("Dispatched parallel test runs on both platforms:").waitFor();
+    await page.waitForTimeout(200);
+  };
+  for (const colorScheme of ["light", "dark"]) {
+    await shoot(`readme-bot-${colorScheme}`, { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme, timelineRows: readmeBotRows }, openReadmeBot);
+  }
+  const openBotCollapsed = async (page) => {
+    await login(page);
+    await page.getByRole("tab", { name: /^Bot/ }).click();
+    await page.locator(".bot-threads").getByRole("button", { name: "Cross-platform release", exact: true }).click();
+    await page.locator(".bot-waiting").waitFor();
+    await page.getByText("Dispatched parallel test runs on both platforms:").waitFor();
+    await page.waitForTimeout(200);
+  };
+  await shoot("bot-collapsed-dark", { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: "dark", timelineRows: readmeBotRows }, openBotCollapsed);
+  await shoot("bot-mobile-dark", { ...mobile, colorScheme: "dark", timelineRows: readmeBotRows }, async (page) => {
+    await login(page);
+    await page.getByRole("tab", { name: /^Bot/ }).click();
+    await page.locator(".bot-threads").getByRole("button", { name: "Cross-platform release", exact: true }).waitFor();
+  });
   await shoot("login", desktop, async () => {});
   await shoot("desktop-empty", desktop, login);
   await shoot("desktop-chat", desktop, openChat);

@@ -350,7 +350,7 @@ function quoteImage(path: string) {
   if (tab.value !== "bot") showConversation();
   addTimelineTextToChat(composingKey.value, path);
 }
-const timelineImage = ".file-view .file-image, .file-view .file-markdown img, .row-assistant .prose img, .row-user .user-images img, .row-user .system-notice-card .prose img, .tool-thumbnail img";
+const timelineImage = ".file-view .file-image, .file-view .file-markdown img, .row-assistant .prose img, .row-user .user-images img, .row-user .system-notice-card .prose img, .row-user .dispatch-card .prose img, .tool-thumbnail img";
 function onTimelineClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
   if (event.defaultPrevented && target?.closest(".file-view")) return;

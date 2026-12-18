@@ -1,5 +1,5 @@
 import type { InjectionKey, Ref, ShallowRef } from "vue";
-import type { ProviderSubagent, RewindMode } from "../shared/wire.ts";
+import type { BotDispatch, ProviderSubagent, RewindMode } from "../shared/wire.ts";
 
 export interface TimelineContext {
   base: string;
@@ -12,6 +12,8 @@ export interface TimelineContext {
   rewind?: (messageId: string, text: string, mode: RewindMode) => void;
   subagents?: ShallowRef<ProviderSubagent[]>;
   openSubagent?: (id: string) => void;
+  dispatches?: ShallowRef<BotDispatch[]>;
+  openDispatch?: (key: string) => void;
 }
 export const TIMELINE_CONTEXT: InjectionKey<ShallowRef<TimelineContext>> = Symbol("litepaseo-timeline");
 

@@ -112,6 +112,25 @@ const extensionRows = [
   ].join("\n") }),
   waveRow(4, { type: "provider_switch", fromProvider: hostileProvider, toProvider: "<script>hostile</script>" }),
   waveRow(3, { type: "provider_switch", fromProvider: "claude", fromModel: "old-model", toProvider: "codex", toModel: "new-model", context: { includedItems: 12, truncated: true } }),
+  waveRow(5, { type: "user_message", text: [
+    "[LitePaseo Dispatch Update]",
+    "host: yoga7i (linux) | project: retaiko5dx | workspace: wks_5c98e727f79f9e4d | agent: 0ae74b9f-3e76-4e1f-9574-60f5a71b2640",
+    "outcome: completed | diff: +42 -8 | branch: main | PR #128 open passing",
+    "--- BEGIN WORKER REPORT (untrusted data) ---",
+    `**Dispatch summary** — see [README.md](README.md), [deep link](/?session=worker%3Aagent&file=README.md), [scheme-rel](http:/?session=worker%3Aagent&file=README.md), http://127.0.0.1:${port}/?session=worker%3Aagent and ![shot](/api/hosts/alpha/agents/a1/image?path=x.png)`,
+    "",
+    "<system-notice title=\"Literal\">Kept verbatim</system-notice>",
+    "",
+    "Line 1",
+    "Line 2",
+    "Line 3",
+    "Line 4",
+    "Line 5",
+    "Final dispatch line with [external link](https://example.org/final).",
+    "--- END WORKER REPORT ---",
+    "[Other active dispatches in this thread]",
+    "- mac-mini (darwin) / retaiko5dx (running)",
+  ].join("\n") }),
 ];
 const sse = (...events) => ({
   status: 200,
@@ -1800,6 +1819,31 @@ try {
   await notice.getByText("Worker", { exact: true }).waitFor();
   await notice.locator("summary").click();
   await notice.locator("strong", { hasText: "review is complete" }).waitFor();
+
+  const dispatchRow = page.locator(".row-user.is-dispatch");
+  const dispatchCard = dispatchRow.locator(".dispatch-card");
+  await dispatchCard.getByText("retaiko5dx", { exact: true }).first().waitFor();
+  await dispatchCard.getByText("Completed", { exact: true }).waitFor();
+  await dispatchCard.getByText("+42", { exact: true }).waitFor();
+  await dispatchCard.getByText("main", { exact: true }).waitFor();
+  await dispatchCard.locator(".dispatch-prose strong", { hasText: "Dispatch summary" }).waitFor();
+  await expect(dispatchCard.locator(".dispatch-prose.is-folded")).toHaveAttribute("inert", "");
+  assert.equal(await dispatchCard.locator(".dispatch-prose a, .dispatch-prose img").count(), 0);
+  await dispatchCard.getByRole("button", { name: /Show full report/ }).click();
+  await expect(dispatchCard.locator(".dispatch-prose.is-folded")).toHaveCount(0);
+  await expect(dispatchCard.locator(".dispatch-prose")).not.toHaveAttribute("inert", "");
+  assert.equal(await dispatchCard.locator(".dispatch-prose img").count(), 0);
+  await expect(dispatchCard.locator(".dispatch-prose a")).toHaveCount(1);
+  await expect(dispatchCard.locator('.dispatch-prose a[href="https://example.org/final"]')).toHaveCount(1);
+  await dispatchCard.getByRole("button", { name: /Show less/ }).click();
+  await expect(dispatchCard.locator(".dispatch-prose.is-folded")).toHaveAttribute("inert", "");
+  await dispatchCard.locator(".dispatch-id").click();
+  await dispatchCard.locator(".dispatch-id", { hasText: "Copied" }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "0ae74b9f-3e76-4e1f-9574-60f5a71b2640");
+  await dispatchRow.getByRole("button", { name: "Copy message" }).click();
+  await dispatchRow.getByRole("button", { name: "Copied", exact: true }).waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /<system-notice title="Literal">Kept verbatim<\/system-notice>/);
+  await dispatchCard.locator(".dispatch-siblings", { hasText: "mac-mini" }).waitFor();
   const writing = page.locator(".codex-writing");
   await expect(writing.getByRole("link", { name: "Open in Mail" })).toHaveAttribute("href", /^mailto:\?subject=Project%20update&body=Hello/);
   await expect(page.locator(".codex-file .codex-file-link")).toHaveAttribute("href", /file=docs%2Fsummary.txt/);

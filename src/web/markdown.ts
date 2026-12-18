@@ -23,14 +23,30 @@ const emphasis = (s: string) =>
 /** Stands in for a finished tag; NUL is stripped from the input, so it cannot be forged. */
 const TOKEN = /\u0000(\d+)\u0000/g;
 
-function safeUrl(url: string) {
+function safeUrl(url: string, allowAppLinks: boolean) {
   const trimmed = url.trim();
-  return /^(https?:|mailto:)/i.test(trimmed) ? trimmed : null;
+  if (/^mailto:/i.test(trimmed)) return trimmed;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  if (!allowAppLinks) {
+    try {
+      const parsed = new URL(trimmed);
+      const origin = typeof globalThis.location?.origin === "string" ? globalThis.location.origin : "";
+      if (origin && parsed.origin === origin) return null;
+    } catch {
+      return null;
+    }
+  }
+  return trimmed;
 }
 /** This app's own file links (see rewriteFileLinks): handled in-page, not opened in a new tab. */
 const appLink = (url: string) => /^(\/\?session=|#litepaseo-copy-path=)/.test(url);
 
-function inline(text: string): string {
+export interface RenderMarkdownOptions {
+  /** Allow app-internal file links and host image paths (disable for untrusted foreign-workspace text). */
+  allowAppLinks?: boolean;
+}
+
+function inline(text: string, allowAppLinks: boolean): string {
   // Split out code spans first so their content is never formatted.
   const parts = text.split(/(`+)([\s\S]*?[^`])\1(?!`)/);
   let out = "";
@@ -47,21 +63,27 @@ function inline(text: string): string {
     const restore = (html: string): string => html.replace(TOKEN, (_m, n: string) => restore(held[Number(n)]!));
     let s = escape(parts[i].replace(/\u0000/g, ""));
     // Only images served by this app (rewritten local references); remote images stay links.
-    s = s.replace(/!\[([^\]]*)\]\((\/api\/hosts\/[^)\s]+)\)/g, (_m, alt: string, src: string) =>
-      hold(`<img src="${src}" alt="${alt}" loading="lazy" decoding="async">`));
+    if (allowAppLinks) {
+      s = s.replace(/!\[([^\]]*)\]\((\/api\/hosts\/[^)\s]+)\)/g, (_m, alt: string, src: string) =>
+        hold(`<img src="${src}" alt="${alt}" loading="lazy" decoding="async">`));
+    }
     s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;((?:(?!&quot;).)*)&quot;)?\)/g, (match, label: string, href: string, title?: string) => {
+      // Never place a held tag placeholder inside an HTML attribute (href/title).
+      if (href.includes("\u0000") || title?.includes("\u0000")) return match;
       const raw = unescape(href);
       const titled = title ? ` title="${title}"` : "";
-      if (appLink(raw)) return hold(`<a href="${escape(raw)}"${titled}>${emphasis(label)}</a>`);
-      const url = safeUrl(raw);
+      if (allowAppLinks && appLink(raw)) return hold(`<a href="${escape(raw)}"${titled}>${emphasis(label)}</a>`);
+      const url = safeUrl(raw, allowAppLinks);
       return url
         ? hold(`<a href="${escape(url)}"${titled} target="_blank" rel="noopener noreferrer">${emphasis(label)}</a>`)
         : match;
     });
     s = s.replace(
       /(^|[\s(])(https?:\/\/[^\s<)\u0000]+[^\s<).,;:!?'"\u0000])/g,
-      (_m, lead: string, url: string) =>
-        `${lead}${hold(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}`,
+      (match, lead: string, url: string) =>
+        safeUrl(unescape(url), allowAppLinks)
+          ? `${lead}${hold(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}`
+          : match,
     );
     out += restore(emphasis(s));
   }
@@ -69,13 +91,13 @@ function inline(text: string): string {
 }
 
 const isTableDivider = (line: string) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(line) && line.includes("|");
-const cells = (line: string) =>
+const cells = (line: string, allowAppLinks: boolean) =>
   line
     .trim()
     .replace(/^\|/, "")
     .replace(/\|$/, "")
     .split("|")
-    .map((cell) => inline(cell.trim()));
+    .map((cell) => inline(cell.trim(), allowAppLinks));
 
 export function backtickFence(text: string, minimum: number): string {
   let length = minimum;
@@ -83,12 +105,13 @@ export function backtickFence(text: string, minimum: number): string {
   return "`".repeat(length);
 }
 
-export function renderMarkdown(source: string): string {
+export function renderMarkdown(source: string, options?: RenderMarkdownOptions): string {
+  const allowAppLinks = options?.allowAppLinks ?? true;
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const html: string[] = [];
   let paragraph: string[] = [];
   const flush = () => {
-    if (paragraph.length) html.push(`<p>${paragraph.map(inline).join("<br>")}</p>`);
+    if (paragraph.length) html.push(`<p>${paragraph.map((line) => inline(line, allowAppLinks)).join("<br>")}</p>`);
     paragraph = [];
   };
   for (let i = 0; i < lines.length; i++) {
@@ -111,7 +134,7 @@ export function renderMarkdown(source: string): string {
     if (heading) {
       flush();
       const level = Math.min(heading[1].length + 2, 6);
-      html.push(`<h${level}>${inline(heading[2])}</h${level}>`);
+      html.push(`<h${level}>${inline(heading[2], allowAppLinks)}</h${level}>`);
       continue;
     }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
@@ -124,14 +147,14 @@ export function renderMarkdown(source: string): string {
       const quote: string[] = [];
       for (; i < lines.length && /^\s*>/.test(lines[i]); i++) quote.push(lines[i].replace(/^\s*>\s?/, ""));
       i--;
-      html.push(`<blockquote>${renderMarkdown(quote.join("\n"))}</blockquote>`);
+      html.push(`<blockquote>${renderMarkdown(quote.join("\n"), options)}</blockquote>`);
       continue;
     }
     if (line.includes("|") && i + 1 < lines.length && isTableDivider(lines[i + 1])) {
       flush();
-      const head = cells(line);
+      const head = cells(line, allowAppLinks);
       const rows: string[][] = [];
-      for (i += 2; i < lines.length && lines[i].includes("|") && lines[i].trim(); i++) rows.push(cells(lines[i]));
+      for (i += 2; i < lines.length && lines[i].includes("|") && lines[i].trim(); i++) rows.push(cells(lines[i], allowAppLinks));
       i--;
       html.push(
         `<div class="table"><table><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rows
@@ -152,11 +175,12 @@ export function renderMarkdown(source: string): string {
           const nested = m[1].length >= 2 ? ' class="nested"' : "";
           items.push(
             task
-              ? `<li class="task${m[1].length >= 2 ? " nested" : ""}"><span class="check${task[1] === " " ? "" : " done"}"></span>${inline(task[2])}</li>`
-              : `<li${nested}>${inline(m[3])}</li>`,
+              ? `<li class="task${m[1].length >= 2 ? " nested" : ""}"><span class="check${task[1] === " " ? "" : " done"}"></span>${inline(task[2], allowAppLinks)}</li>`
+              : `<li${nested}>${inline(m[3], allowAppLinks)}</li>`,
           );
         } else if (lines[i].trim() && /^\s{2,}/.test(lines[i]) && items.length) {
-          items[items.length - 1] = items[items.length - 1].replace(/<\/li>$/, ` ${inline(lines[i].trim())}</li>`);
+          const continuation = inline(lines[i].trim(), allowAppLinks);
+          items[items.length - 1] = items[items.length - 1].replace(/<\/li>$/, () => ` ${continuation}</li>`);
         } else break;
       }
       i--;

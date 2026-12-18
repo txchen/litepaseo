@@ -84,10 +84,12 @@ function rewind(messageId: string, text: string, mode: RewindMode) {
     } finally { rewinding.value = false; }
   });
 }
+const openDispatch = (key: string) => emit("open", key);
 const context = computed<TimelineContext>(() => {
   const a = active.value;
   return { base: a ? "/api" + agentPath(a) : "", cwd: a?.cwd ?? "", workspace: config.value?.botCwd,
-    session: a?.key, localHost: !!host.value?.local, rewindModes: a?.rewind, rewinding, rewind };
+    session: a?.key, localHost: !!host.value?.local, rewindModes: a?.rewind, rewinding, rewind,
+    dispatches, openDispatch };
 });
 provide(TIMELINE_CONTEXT, context);
 

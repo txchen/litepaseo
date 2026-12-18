@@ -12,7 +12,7 @@ export function formatSelectionQuote(text: string, code?: { language?: string })
     .split("\n").map((line) => line ? `> ${line}` : ">").join("\n");
 }
 
-const MESSAGE = ".row-assistant, .row-reasoning, .row-tool .tool-body, .row-user .bubble";
+const MESSAGE = ".row-assistant, .row-reasoning, .row-tool .tool-body, .row-user .bubble, .row-user .dispatch-card-body";
 const EXCLUDED = "input, textarea, [contenteditable]:not([contenteditable='false']), .table-actions";
 const CODE = "pre, .tool-pre, code, .terminal-output";
 

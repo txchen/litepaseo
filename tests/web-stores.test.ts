@@ -169,12 +169,34 @@ test("renderMarkdown keeps links and images intact through later formatting", as
   // Entities in hrefs are escaped once, not twice.
   assert.equal(p(renderMarkdown("[q](https://a.dev/?a=1&b='x')")), `<a href="https://a.dev/?a=1&amp;b=&#39;x&#39;" ${ext}>q</a>`);
 
-  // Forged placeholders and attribute breakouts stay inert text.
-  for (const attack of ["\u00000\u0000 [a](https://a.dev)", '[x](https://a.dev"onmouseover="alert(1))', "[x](javascript:alert(1)) <script>", '![x" onerror="alert(1)](/api/hosts/h/a.png)']) {
+  // Forged placeholders, nested image-in-attribute syntax, and attribute breakouts stay inert text.
+  for (const attack of [
+    "\u00000\u0000 [a](https://a.dev)",
+    '[x](https://a.dev"onmouseover="alert(1))',
+    "[x](javascript:alert(1)) <script>",
+    '![x" onerror="alert(1)](/api/hosts/h/a.png)',
+    '[x](https://a.dev "![a](/api/hosts/h/i.png)")',
+    "[x](https://a.dev/![a](/api/hosts/h/i.png))",
+  ]) {
     const html = renderMarkdown(attack);
     assert.doesNotMatch(html, /\u0000|<script|href="javascript|" onerror=|"onmouseover=/, attack);
     for (const tag of html.match(/<[^>]+>/g) ?? []) assert.match(tag, /^<\/?[a-z]+(\s[a-z-]+="[^"<>]*")*\s*\/?>$/, `well-formed tag in ${attack}: ${tag}`);
   }
+
+  // List continuation lines insert replacement metacharacters literally without exponential growth.
+  const bomb = ["- start", ...Array.from({ length: 24 }, () => "  $` $& $' $$")].join("\n");
+  const renderedBomb = renderMarkdown(bomb);
+  assert.ok(renderedBomb.length < 1000, `bounded output length: ${renderedBomb.length}`);
+  assert.ok(renderedBomb.includes("$` $&amp; $&#39; $$"));
+
+  // Disabling allowAppLinks keeps app-internal session/copy links, single-slash scheme-relative URLs,
+  // same-origin links/autolinks and host images inert while preserving external https links.
+  const untrusted = renderMarkdown(
+    "[README](/?session=worker%3Aagent&file=README.md) [rel](https:/?session=worker%3Aagent&file=README.md) [copy](#litepaseo-copy-path=a) ![shot](/api/hosts/h/image?path=a.png) [web](https://a.dev)",
+    { allowAppLinks: false },
+  );
+  assert.doesNotMatch(untrusted, /href="\/\?session=|href="https?:\/\?session=|href="#litepaseo-copy-path=|<img\b/);
+  assert.match(untrusted, /<a href="https:\/\/a\.dev"[^>]*>web<\/a>/);
 });
 
 test("newId returns RFC 4122 v4 UUIDs, also where randomUUID is missing (plain-http LAN)", async () => {

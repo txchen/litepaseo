@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
 import type { PromptMarker } from "../shared/wire.ts";
+import { summarizeDispatchPreview } from "./dispatch-updates.ts";
 
 /**
  * Paseo's chat outline: one tick per user prompt along the left edge. Resting on the rail for a
@@ -65,6 +66,9 @@ function tickStyle(index: number) {
 function jump(index: number) {
   emit("jump", visiblePrompts.value[index].seq);
 }
+function labelOf(preview: string) {
+  return summarizeDispatchPreview(preview) || preview || "(no text)";
+}
 </script>
 
 <template>
@@ -78,14 +82,14 @@ function jump(index: number) {
       <button
         type="button"
         class="outline-target"
-        :aria-label="`${i + 1} of ${visiblePrompts.length}: ${p.preview}`"
+        :aria-label="`${i + 1} of ${visiblePrompts.length}: ${labelOf(p.preview)}`"
         :aria-current="i === activeIndex ? 'location' : undefined"
         @click="jump(i)"
       >
         <span class="outline-tick" :class="{ 'is-active': i === activeIndex, 'is-pointed': previewing && i === pointed }" :style="tickStyle(i)"></span>
       </button>
       <div v-if="previewing && i === pointed" class="outline-preview" aria-hidden="true">
-        <span class="outline-preview-text">{{ p.preview || "(no text)" }}</span>
+        <span class="outline-preview-text">{{ labelOf(p.preview) }}</span>
       </div>
     </div>
   </nav>

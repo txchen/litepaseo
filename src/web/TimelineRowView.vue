@@ -15,6 +15,7 @@ import { TIMELINE_CONTEXT, fileReferenceHref, formatFullTimestamp, formatMessage
 import MarkdownDisclosure from "./MarkdownDisclosure.vue";
 import { turnWork } from "./turn-work.ts";
 import { longPrompt, plainUserMessageText, splitAssistantContent, splitUserSystemEnvelopes } from "./structured-content.ts";
+import { parseDispatchMessage } from "./dispatch-updates.ts";
 import { rewriteCodexCitations } from "./codex-blocks.ts";
 import { clipDetail, todoContent, toolContent } from "./block-content.ts";
 import { disclosures } from "./disclosure-store.ts";
@@ -28,6 +29,7 @@ import StepPager from "./StepPager.vue";
 import TodoChecklist from "./TodoChecklist.vue";
 import ReasoningSectionBody from "./ReasoningSectionBody.vue";
 import SystemNoticeCard from "./SystemNoticeCard.vue";
+import DispatchCard from "./DispatchCard.vue";
 import { prefs } from "./preferences.ts";
 import type { RewindMode } from "../shared/wire.ts";
 
@@ -96,13 +98,18 @@ function rewriteAssistant(source: string) {
   if (!links) return rewriteIssueLinks(rewriteImageSources(text, ctx.base));
   return rewriteIssueLinks(rewriteFileLinks(rewriteMessageImages(text, ctx.base, links), links));
 }
+const dispatchCard = computed(() =>
+  item.value.type === "user_message" ? parseDispatchMessage(String(item.value.text ?? "")) : null,
+);
 const userSegments = computed(() =>
-  item.value.type === "user_message" ? splitUserSystemEnvelopes(String(item.value.text ?? "")) : null,
+  item.value.type === "user_message" && !dispatchCard.value ? splitUserSystemEnvelopes(String(item.value.text ?? "")) : null,
 );
 const workSummary = computed(() => props.work ? turnWork(members.value, context?.value.cwd ?? "") : null);
-const foldable = computed(() => userSegments.value
-  ? userSegments.value.some(segment => segment.type === "text" && longPrompt(segment.text))
-  : longPrompt(String(item.value.text ?? "")));
+const foldable = computed(() => dispatchCard.value
+  ? false
+  : userSegments.value
+    ? userSegments.value.some(segment => segment.type === "text" && longPrompt(segment.text))
+    : longPrompt(String(item.value.text ?? "")));
 const rowKey = computed(() => scope.value + ":" + row.value.seqStart);
 const choiceKey = computed(() => rowKey.value + (props.work ? ":files" : ":prompt"));
 const expanded = computed(() => {
@@ -125,6 +132,8 @@ const assistantContent = computed(() => {
   ) : rewriteAssistant(source);
 });
 const renderBody = (text: string) => renderMarkdown(rewriteAssistant(text));
+/** Dispatch reports come from a worker workspace, not this Bot conversation; never resolve or activate internal app links/images. */
+const renderDispatchBody = (text: string) => renderMarkdown(rewriteIssueLinks(text), { allowAppLinks: false });
 const assistantEl = ref<HTMLElement | null>(null);
 let tables: ReturnType<typeof attachTableTools>;
 let decorating = true;
@@ -276,8 +285,9 @@ async function copyMessage() {
       </template>
     </template>
   </div>
-  <div v-else-if="item.type === 'user_message'" class="row row-user" @reveal-prompt="foldable && expand(true)">
-    <template v-if="userSegments">
+  <div v-else-if="item.type === 'user_message'" class="row row-user" :class="{ 'is-dispatch': !!dispatchCard }" @reveal-prompt="(foldable || !!dispatchCard) && expand(true)">
+    <DispatchCard v-if="dispatchCard" :card="dispatchCard" :images="userImages" :expanded="expanded" :render-body="renderDispatchBody" @toggle="expand" />
+    <template v-else-if="userSegments">
       <div class="assistant-segments">
         <div v-if="userImages.length" class="bubble" tabindex="-1"><div class="user-images">
           <a v-for="(url, index) in userImages" :key="url" :href="url" target="_blank" rel="noopener noreferrer" >

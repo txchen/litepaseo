@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.23.0
+
+- **Bot `/learn`, AI Auto-title, and Fork**:
+  - Added the Bot-only **`/learn`** slash command (composer autocomplete + folded `<system-notice kind="bot-learn">`) to distill repeatable workflows and pitfalls from a conversation into `~/.litepaseo-bot/skills/<name>.md`.
+  - Added **Auto-title** (`POST /api/bot/threads/:ws/auto-title`, sharing LitePaseo's AI helper OpenAI / Pi CLI backend with 7-second **Undo**) and **Fork…** (`ForkBotThread.vue` using Paseo `buildAgentForkContext` text attachments) directly in the Bot thread menu.
+- **Interval & one-time Bot Schedules + Stop**:
+  - Extended `bot_schedules` (zero SQLite schema migration) to support **`@every <1m..30d>`** fixed intervals and **`@once <ISO | +relative>`** one-time runs (UI 3-way `Cron | Interval | Once` picker + `lpbot.mjs schedule create/update --every / --once`), **Stop active run** (`POST /api/bot/schedules/:id/stop` & `lpbot.mjs schedule stop`), and a 12-hour stale-run recovery safeguard.
+- **Cross-host dispatch reliability & bridge upgrades (from real overnight runs)**:
+  - Fixed Bot sidebar badge double-counting by counting active states **per Bot thread** instead of summing Bot agents + dispatched workers.
+  - Coalesced duplicate `[LitePaseo Dispatch Update]` callbacks when multiple active dispatches on the same target agent settle together (while preserving `Notifier` delegation suppression for earlier rows in the batch) and fixed failed dispatches to preserve real `lastError` instead of trailing assistant text/images.
+  - Added **`lpbot.mjs ls`** (registered-project-confined remote directory listing), **`--check-in <5m..6h>`** periodic progress check-ins for long-running workers (serialized per Bot agent, auto-cleaned on settlement), **`--prompt-file <path>`** (256 KiB streamed read), `dispatch --workspace` title inheritance, and stronger **Coordinator-only** rules in Bot prompts.
+- **Bot Onboarding & Settings polish**:
+  - Redesigned `BotOnboarding.vue` into aligned `.card` sections with proper `.switch` toggles, responsive 2-column agent pickers, loading indicators, automatic one-shot `/settings/providers/refresh` when a cold daemon initially returns an empty model list, and an explicit **Refresh** button.
+
 ## 0.22.5
 
 - Deduplicated active Bot `waitingDispatches` per target agent in `use-bot-session.ts` so follow-up `send` prompts to an already-running worker no longer double-count in the **Waiting on N agents** bar, chips, or Bot thread `↗ N` badges.

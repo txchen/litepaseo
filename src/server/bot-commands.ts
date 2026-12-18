@@ -14,7 +14,7 @@ import type { Store } from "./store.ts";
 const scheduleOptions = "[--timezone <tz>] [--target dedicated|thread|current|new] [--thread <wsId>] [--provider <p>] [--model <m>] [--thinking <t>] [--mode <mode>]";
 const boardColumn = `[--column ${BOARD_COLUMNS.join("|")}]`;
 const boardFields = `${boardColumn} [--tag <t>]... [--tags <a,b>] [--description -|<text>]`;
-const catalog = [
+export const catalog = [
   `board list ${boardColumn} [--tag <tag>] [--query <q>]`,
   "board show <id>",
   `board add --title <t> ${boardFields} [--link-current | --link-host <h> --link-agent <id>]`,

@@ -1,7 +1,15 @@
 import { createHash } from "node:crypto";
+import { catalog } from "./bot-commands.ts";
 
-// Hash the body only: the header identifies the installed transport, not the server command catalog.
-const body = String.raw`import fs from 'node:fs';
+const catalogHeader = [
+  "// Thin transport forwarder: commands execute on the LitePaseo server.",
+  "// Run `node .local/bin/lpbot.mjs --help` for full usage. Current server commands:",
+  ...catalog.map(line => `//   ${line}`),
+  "",
+].join("\n");
+
+// Hash includes the catalog comment so upgrading LitePaseo auto-syncs newly added commands into existing Bot repos.
+const body = catalogHeader + String.raw`import fs from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHmac } from 'node:crypto';

@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createApp } from "../src/server/app.ts";
 import { boardSchema } from "../src/server/board.ts";
+import { bridgeScript } from "../src/server/bot-bridge-script.ts";
 import { Hosts } from "../src/server/hosts.ts";
 import { Store } from "../src/server/store.ts";
 import type { Board } from "../src/shared/wire.ts";
@@ -153,4 +154,6 @@ test("installed lpbot.mjs manages Plan cards over the authenticated bridge, stre
     stderr: "text: Too small: expected string to have >=1 characters\n",
   });
   assert.deepEqual(store.board(), before);
+  assert.match(bridgeScript, /\/\/\s+board list /);
+  assert.match(bridgeScript, /\/\/\s+board add /);
 });

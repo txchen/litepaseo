@@ -200,6 +200,8 @@ h3 {
   background: var(--accent-soft);
 }
 .badge {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 1px 8px 1px 7px;
   border-radius: 999px;
   background: var(--surface-2);

@@ -61,6 +61,12 @@ From any Bot thread, you can ask Bot to:
 - **Dispatch parallel cross-host workers**: for example, run builds and smoke tests for a cross-platform app on Linux and macOS in parallel from one Bot thread.
 - **Step into details anytime**: dispatched workers run as **ordinary, visible Paseo workspaces** under their target projects (default `local` checkout, with `--worktree` available on request). Click any card in **Dispatched** or the **Waiting** bar to inspect live logs, Changes diffs, Files, and Terminals, then click **`← Bot`** in the header to jump straight back.
 
+## Kanban Plan
+
+From a Bot thread, run `node .local/bin/lpbot.mjs board --help` for all card commands. Use `board list` to find a card and `board show <id>` to check it. For finished work, use `board update <id> --column Done`.
+
+To permanently remove a card and its comments, run `node .local/bin/lpbot.mjs board delete <id>`. This leaves linked conversations and Bot threads intact. The command prints `{"ok":true}` on success and exits with an error if the card does not exist.
+
 ## Quiet, Outer-Thread Notifications
 
 - While a Bot thread (or any ordinary Paseo coordinator thread) is waiting on delegated workers, **worker `turn-done` and `turn-failed` push notifications are suppressed automatically**, and the outer thread does not send premature `turn-done` alerts while waiting.
@@ -80,6 +86,6 @@ Open the **Schedules** tab in Bot—or ask Bot directly in chat (e.g., *"Every w
 
 - Every bridge request requires a live Paseo `PASEO_AGENT_ID`, an active running turn, a per-connection `.session` nonce, and an `HMAC-SHA256` proof derived from a launch-time `LITEPASEO_BOT_COOKIE` (never written to disk).
 - Cross-host `read` and `dispatch` paths are **strictly confined to registered Paseo project roots** on each target host.
-- Destructive operations (`removeProject`, remote file deletion, daemon config/password mutation, LitePaseo auth/settings) are excluded from the bridge.
+- Destructive remote operations (`removeProject`, remote file deletion, daemon config/password mutation, LitePaseo auth/settings) are excluded from the bridge.
 
 For internal architecture and protocol details, see [docs/bot-design.md](bot-design.md).

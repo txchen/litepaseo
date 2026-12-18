@@ -82,7 +82,7 @@ test("all HTTP Plan writes broadcast committed revisions and persist Bot links w
   assert.equal((await write("PATCH", path, { botWorkspaceId: null })).agentId, "a");
 });
 
-test("installed lpbot.mjs manages Plan cards over the authenticated bridge, streams each edit, and cannot delete", { timeout: 30000 }, async t => {
+test("installed lpbot.mjs manages Plan cards over the authenticated bridge and streams edits and deletions", { timeout: 30000 }, async t => {
   const home = mkdtempSync(join(tmpdir(), "lp-board-bot-")), cwd = join(home, "bot");
   mkdirSync(cwd);
   const store = new Store(home), hosts = new Hosts();
@@ -120,10 +120,11 @@ test("installed lpbot.mjs manages Plan cards over the authenticated bridge, stre
   assert.match(await run(["--help"]), /board add/);
   const help = await run(["board", "--help"]);
   assert.match(help, /board comment <id> .*--text .*--stdin/);
-  assert.doesNotMatch(help, /board delete/);
+  assert.match(help, /board delete <id>/);
   const task = await edit(["add", "--title", "Ship", "--column", "Backlog", "--tag", "Docs", "--tag", "Test", "--tags", "docs, Web", "--description", "-", "--link-current"], "Long\n**notes**");
   assert.deepEqual([task.column, task.tags, task.botWorkspaceId, task.description], ["Backlog", ["Docs", "Test", "Web"], workspaceId, "Long\n**notes**"]);
-  assert.equal((await edit(["add", "--title", "Other"])).column, "Todo");
+  const other = await edit(["add", "--title", "Other"]);
+  assert.equal(other.column, "Todo");
   const matches = await board(["list", "--column", "Backlog", "--tag", "docs", "--query", "NOTES"]);
   assert.equal(matches.length, 1);
   assert.equal(matches[0].id, task.id);
@@ -142,7 +143,7 @@ test("installed lpbot.mjs manages Plan cards over the authenticated bridge, stre
   const done = await edit(["update", task.id, "--column", "Done", "--unlink"]);
   assert.equal(done.botWorkspaceId, null);
   const before = store.board();
-  await assert.rejects(board(["delete", task.id]), { stderr: "Unsupported command. See --help.\n" });
+  await assert.rejects(board(["delete"]), { code: 1, stderr: "Missing card ID\n" });
   await assert.rejects(board(["update", task.id, "--unlink", "--link-current"]), { stderr: "Conflicting link options\n" });
   await assert.rejects(board(["update", task.id, "--column", "Later"]), {
     stderr: 'column: Invalid option: expected one of "Backlog"|"Todo"|"Doing"|"Done"\n',
@@ -154,6 +155,11 @@ test("installed lpbot.mjs manages Plan cards over the authenticated bridge, stre
     stderr: "text: Too small: expected string to have >=1 characters\n",
   });
   assert.deepEqual(store.board(), before);
+  assert.deepEqual(await board(["delete", task.id]), { ok: true });
+  const after = { revision: before.revision + 1, cards: [other] };
+  assert.deepEqual(await next(), after);
+  await assert.rejects(board(["delete", task.id]), { code: 1, stderr: "Task not found\n" });
+  assert.deepEqual(store.board(), after);
   assert.match(bridgeScript, /\/\/\s+board list /);
   assert.match(bridgeScript, /\/\/\s+board add /);
 });

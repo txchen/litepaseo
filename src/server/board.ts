@@ -45,11 +45,23 @@ export function addBoardCard(store: Store, input: CardPatch & { title: string })
   return task;
 }
 
-/** Synchronous read-modify-write at the latest revision: independent field edits never interleave. */
-function editCard(store: Store, id: string, change: (task: BoardCard) => BoardCard) {
+function locateCard(store: Store, id: string) {
   const board = store.board();
   const index = board.cards.findIndex(c => c.id === id);
   if (index < 0) throw new HttpError(404, "Task not found");
+  return { board, index };
+}
+
+export function deleteBoardCard(store: Store, id: string) {
+  const { board, index } = locateCard(store, id);
+  board.cards.splice(index, 1);
+  saveBoard(store, board);
+  return { ok: true };
+}
+
+/** Synchronous read-modify-write at the latest revision: independent field edits never interleave. */
+function editCard(store: Store, id: string, change: (task: BoardCard) => BoardCard) {
+  const { board, index } = locateCard(store, id);
   const task = { ...change(board.cards[index]), updatedAt: Date.now() };
   board.cards[index] = task;
   saveBoard(store, board);

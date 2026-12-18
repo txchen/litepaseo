@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { BOARD_COLUMNS, type AgentSummary, type CardPatch, type MessageDeliveryMode } from "../shared/wire.ts";
-import { addBoardCard, commentBoardCard, updateCard } from "./board.ts";
+import { addBoardCard, commentBoardCard, deleteBoardCard, updateCard } from "./board.ts";
 import { formatBotOnce } from "./bot-cron.ts";
 import { type BotDispatcher, checkInInterval, excerpt, platformFromPath, type Origin } from "./bot-dispatcher.ts";
 import type { BotScheduler } from "./bot-scheduler.ts";
@@ -22,6 +22,7 @@ export const catalog = [
   `board add --title <t> ${boardFields} [--link-current | --link-host <h> --link-agent <id>]`,
   `board update <id> [--title <t>] ${boardFields} [--clear-tags] [--link-current | --link-host <h> --link-agent <id> | --unlink]`,
   "board comment <id> (--text -|<text> | --stdin)",
+  "board delete <id>",
   "schedule list",
   `schedule create --name <n> (${scheduleTime}) ${scheduleOptions} [--max-runs <n>] [--expires-at <iso>] --prompt -`,
   `schedule update <id> [--name <n>] [${scheduleTime}] ${scheduleOptions} [--max-runs <n|none>] [--expires-at <iso|none>] [--prompt -]`,
@@ -63,7 +64,7 @@ export function parseCommand(argv: string[]) {
     "Use host ID or unique label. Read stdin (256 KiB) with --prompt -, --description - or --text -. --stdin is shorthand for --prompt - or --text -.",
     ...(usages.some(line => line.includes("--prompt")) ? ["Use --prompt-file <path> instead of --prompt - to read a local UTF-8 file (256 KiB)."] : []),
     ...(usages.some(line => line.startsWith("board ")) ? [
-      "Board: add defaults to Todo. Update replaces supplied tags or links; --clear-tags and --unlink remove them. Mark finished cards Done.",
+      "Board: add defaults to Todo. Update replaces supplied tags or links; --clear-tags and --unlink remove them. Mark finished cards Done. Delete permanently removes a card and its comments.",
     ] : []),
   ].join("\n") : null;
   return { command, flags, values, help, id, tags, key: help ? undefined : flags.get("idempotency-key") };
@@ -147,6 +148,7 @@ export class BotCommands {
           .map(({ id, title, column, tags, hostId, agentId, botWorkspaceId }) => ({ id, title, column, tags, hostId, agentId, botWorkspaceId }));
       }
       if (command !== "board add" && !id) throw new Error("Missing card ID");
+      if (command === "board delete") return deleteBoardCard(this.store, id!);
       if (command === "board show") {
         const card = this.store.board().cards.find(c => c.id === id);
         if (!card) throw new Error("Task not found");

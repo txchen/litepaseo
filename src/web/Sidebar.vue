@@ -8,6 +8,7 @@ import SessionList from "./SessionList.vue";
 import { cycleTheme, theme } from "./theme.ts";
 import UsagePanel, { type UsageReport } from "./UsagePanel.vue";
 
+export type Mode = "projects" | "bot";
 export type Tab = "bot" | "chat" | "board" | "hosts" | "settings" | "schedules";
 
 /**
@@ -28,6 +29,7 @@ const props = defineProps<{
   usage: UsageReport | null;
   usageLoading: boolean;
   directoryState: StreamState;
+  mode: Mode;
   tab: Tab;
   botSummary?: BotSummary;
 }>();
@@ -42,6 +44,7 @@ const emit = defineEmits<{
   new: [group: ProjectGroup<WorkspaceSummary>];
   menu: [thread: WorkspaceSummary, x: number, y: number];
   projectMenu: [group: ProjectGroup<WorkspaceSummary>, x: number, y: number];
+  switchMode: [mode: Mode];
   openTab: [tab: Tab];
   refreshUsage: [reportId?: string, hostIds?: string[]];
   openUsage: [];
@@ -95,10 +98,17 @@ const liveLabel = computed(() =>
       : "Reconnecting",
 );
 
-const countSummary = computed(() => {
-  const { needs_input, running, review } = props.counts;
+function describeCounts({ needs_input, running, review }: BotSummary["counts"]) {
   return needs_input || running || review ? `Needs you ${needs_input}, running ${running}, to review ${review}` : "";
-});
+}
+const countSummary = computed(() => describeCounts(props.counts));
+const botStatus = computed(() => props.botSummary
+  ? [describeCounts(props.botSummary.counts), ...props.botSummary.alerts].filter(Boolean).join(" · ") : "");
+function changeMode(event: KeyboardEvent) {
+  const other = (event.currentTarget as HTMLElement).querySelector<HTMLButtonElement>('[aria-selected="false"]');
+  other?.focus();
+  other?.click();
+}
 
 defineExpose({
   /** The search shortcut (/ or ⌘K / Ctrl K). */
@@ -116,8 +126,29 @@ defineExpose({
 <template>
   <aside class="sidebar">
     <slot />
-    <!-- Compact navigation, as in Paseo: search and the few pages, then the workspace list. -->
     <div v-if="instanceName" class="instance-name" :title="instanceName">{{ instanceName }}</div>
+    <div class="segmented mode-switch" role="tablist" aria-label="Sidebar mode" @keydown.left.right.prevent="changeMode">
+      <button role="tab" aria-label="Projects" :aria-selected="mode === 'projects'" :class="{ chosen: mode === 'projects' }"
+        :tabindex="mode === 'projects' ? 0 : -1" :title="countSummary" @click="emit('switchMode', 'projects')">
+        <span class="mode-label"><Icon name="folder" :size="15" />Projects</span>
+        <span v-if="mode === 'bot' && (counts.needs_input || counts.running)" class="board-counts">
+          <span v-if="counts.needs_input" class="count needs_input" title="Needs input">{{ counts.needs_input }}</span>
+          <span v-if="counts.running" class="count running" title="Running">{{ counts.running }}</span>
+        </span>
+      </button>
+      <button role="tab" aria-label="Bot" :aria-selected="mode === 'bot'" :class="{ chosen: mode === 'bot' }"
+        :tabindex="mode === 'bot' ? 0 : -1" :title="botStatus" @click="emit('switchMode', 'bot')">
+        <span class="mode-label"><Icon name="bot" :size="15" />Bot</span>
+        <span v-if="botSummary?.enabled || botSummary?.alerts.length" class="board-counts">
+          <span v-if="botSummary.alerts.length" class="needs_input" :title="botSummary.alerts.join(', ')"><Icon name="alert" :size="13" /></span>
+          <template v-for="(count, lane) in botSummary.counts" :key="lane">
+            <span v-if="count" class="count" :class="lane" :title="lane.replace('_', ' ')">{{ count }}</span>
+          </template>
+        </span>
+      </button>
+    </div>
+    <slot v-if="mode === 'bot'" name="bot-sidebar" />
+    <template v-else>
     <nav class="side-nav" aria-label="Pages">
       <label class="side-row side-search" :class="{ active: !!query }">
         <Icon name="search" :size="15" />
@@ -137,15 +168,6 @@ defineExpose({
         <span v-if="countSummary" class="board-counts" aria-hidden="true">
           <template v-for="(count, lane) in counts" :key="lane">
             <span v-if="count" class="count" :class="lane">{{ count }}</span>
-          </template>
-        </span>
-      </button>
-      <button class="side-row" aria-label="Bot" :class="{ chosen: tab === 'bot' }" @click="emit('openTab', 'bot')">
-        <Icon name="bot" :size="15" />Bot
-        <span v-if="botSummary?.enabled || botSummary?.alerts.length" class="board-counts">
-          <span v-if="botSummary.alerts.length" :title="botSummary.alerts.join(', ')"><Icon name="alert" :size="14" /></span>
-          <template v-for="(count, lane) in botSummary.counts" :key="lane">
-            <span v-if="count" class="count" :class="lane" :title="lane.replace('_', ' ')">{{ count }}</span>
           </template>
         </span>
       </button>
@@ -236,12 +258,14 @@ defineExpose({
       @archive="(thread) => emit('archiveThread', thread)"
       @archive-many="(threads) => emit('archiveThreads', threads)"
     />
+    </template>
     <UsagePanel :report="usage" :loading="usageLoading" @refresh="(reportId, hostIds) => emit('refreshUsage', reportId, hostIds)" @open="emit('openUsage')" />
     <div class="side-foot">
       <span class="live" :class="'is-' + directoryState" :title="'Directory stream: ' + directoryState">
         <span class="live-dot"></span>{{ liveLabel }}
       </span>
       <button
+        v-if="mode === 'projects'"
         class="icon-btn"
         title="Import CLI session"
         aria-label="Import CLI session"
@@ -250,6 +274,7 @@ defineExpose({
         <Icon name="download" :size="15" />
       </button>
       <button
+        v-if="mode === 'projects'"
         class="icon-btn"
         title="Archived workspaces"
         aria-label="Archived workspaces"
@@ -290,3 +315,16 @@ defineExpose({
     </div>
   </aside>
 </template>
+
+<style scoped>
+.mode-switch { flex: none; margin: 6px 0 8px; }
+.mode-switch button { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 5px; padding: 4px; height: auto; min-height: 32px; }
+.mode-label { display: flex; align-items: center; gap: 5px; }
+.mode-switch button:hover { color: var(--fg); }
+.mode-switch .board-counts { margin: 0; align-items: center; justify-content: center; flex-wrap: wrap; gap: 3px; font: 600 11px var(--mono); }
+.mode-switch .board-counts:empty { display: none; }
+.mode-switch .count { padding: 1px 3px; border-radius: 5px; background: color-mix(in srgb, currentColor 10%, transparent); }
+@media (max-width: 760px) {
+  .mode-switch button { min-height: 38px; font-size: 14px; }
+}
+</style>

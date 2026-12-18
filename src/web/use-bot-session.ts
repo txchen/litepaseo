@@ -1,0 +1,109 @@
+import { computed, ref, shallowRef, watch } from "vue";
+import type { AgentSummary, BotDispatch, BotMessage, BotSchedule, BotState, BotThread, Change } from "../shared/wire.ts";
+import { openStream } from "./event-stream.ts";
+
+function collection<T>(key: (item: T) => string) {
+  const map = new Map<string, T>();
+  const list = shallowRef<T[]>([]);
+  let generation = "", seq = -1;
+  return {
+    list,
+    clear() {
+      generation = "";
+      seq = -1;
+      map.clear();
+      list.value = [];
+    },
+    cursor: (prefix = "") => `${prefix}generation=${encodeURIComponent(generation)}&${prefix}since=${seq}`,
+    apply(data: { generation: string; seq: number; snapshot?: T[]; changes?: Change<T>[] }) {
+      if (data.snapshot) {
+        map.clear();
+        for (const item of data.snapshot) map.set(key(item), item);
+      }
+      for (const change of data.changes ?? []) {
+        if (change.value) map.set(change.key, change.value);
+        else map.delete(change.key);
+      }
+      generation = data.generation;
+      seq = data.seq;
+      list.value = [...map.values()];
+    },
+  };
+}
+
+/** The sidebar and the chat share one stream, even while a footer page replaces the chat. */
+export function useBotSession(connected: () => boolean, onUnauthorized: () => void) {
+  const state = shallowRef<BotState>();
+  const live = ref(false);
+  const threadId = ref<string | null>(null), agentKey = ref<string | null>(null);
+  const settings = ref(false), panel = ref(false);
+  const side = ref<"Dispatched" | "Knowledge" | "Schedules">("Dispatched");
+  const menu = shallowRef<BotThread | null>(null);
+  const threads = collection<BotThread>(t => t.workspaceId);
+  const agents = collection<AgentSummary>(a => a.key);
+  const dispatches = collection<BotDispatch>(d => d.id);
+  const schedules = collection<BotSchedule>(s => s.id);
+  const thread = computed(() => threads.list.value.find(t => t.workspaceId === threadId.value));
+  const waitingDispatches = computed(() => dispatches.list.value.filter(d => d.notifyOnFinish !== false && d.callbackStatus !== "detached"
+    && !d.settledAt && (d.outcome === "queued" || d.outcome === "running")));
+
+  // A notification, create or restore can select the thread before the stream contains it.
+  let threadsSynced = false, awaitingThread = false, expectingNew = false;
+  function select(id: string | null, expectNew = false) {
+    if (threadId.value !== id) { agentKey.value = null; expectingNew = false; }
+    threadId.value = id;
+    if (expectNew && id && !thread.value) expectingNew = true;
+    awaitingThread = !!id && !thread.value && (expectingNew || !threadsSynced);
+    if (id && !thread.value && !awaitingThread && threads.list.value.length) {
+      threadId.value = threads.list.value[0].workspaceId;
+    }
+  }
+  watch(threads.list, list => {
+    if (thread.value) { awaitingThread = false; expectingNew = false; }
+    else if (threadsSynced && !expectingNew) {
+      awaitingThread = false;
+      select(list[0]?.workspaceId ?? null);
+    } else if (!awaitingThread && list.length) select(list[0].workspaceId);
+  });
+
+  watch(connected, (enabled, _, cleanup) => {
+    if (!enabled) return;
+    let closed = false;
+    const stream = openStream({
+      url: () => `/api/bot/stream?${threads.cursor("t")}&${agents.cursor()}&${dispatches.cursor("d")}&${schedules.cursor("s")}`,
+      onState(status) {
+        if (closed) return;
+        live.value = status === "live";
+        if (status === "unauthorized") onUnauthorized();
+      },
+      onMessage(raw) {
+        if (closed) return;
+        const data = raw as BotMessage;
+        if (data.type === "state") state.value = data.state;
+        else if (data.type === "threads") { threadsSynced = true; threads.apply(data); }
+        else if (data.type === "dispatches") dispatches.apply(data);
+        else if (data.type === "schedules") schedules.apply(data);
+        else agents.apply(data);
+      },
+    });
+    cleanup(() => {
+      closed = true;
+      stream.close();
+      live.value = settings.value = panel.value = false;
+      side.value = "Dispatched";
+      menu.value = null;
+      threadsSynced = awaitingThread = expectingNew = false;
+      state.value = undefined;
+      threads.clear();
+      agents.clear();
+      dispatches.clear();
+      schedules.clear();
+    });
+  });
+  return {
+    state, live, threadId, thread, agentKey, select, settings, panel, side, menu,
+    threads: threads.list, agents: agents.list, dispatches: dispatches.list, schedules: schedules.list, waitingDispatches,
+  };
+}
+
+export type BotSession = ReturnType<typeof useBotSession>;

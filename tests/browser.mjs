@@ -1647,7 +1647,28 @@ try {
   await botPage.route("**/api/bot/dispatch-origin?*", route => route.fulfill({ json: botThread }));
   await botPage.route("**/timeline/stream*", route => route.fulfill(sse({ type: "ops", ops: [] })));
   await botPage.goto(`http://127.0.0.1:${port}`);
-  await botPage.getByRole("button", { name: "Bot", exact: true }).click();
+  const modes = botPage.locator(".sidebar").getByRole("tablist", { name: "Sidebar mode" });
+  const projectsMode = modes.getByRole("tab", { name: "Projects" });
+  const botMode = modes.getByRole("tab", { name: "Bot" });
+  const botThreads = botPage.locator(".sidebar .bot-threads");
+  const botToggle = botPage.getByRole("button", { name: "Dispatched, Knowledge and Schedules" });
+  const botPanel = botPage.locator(".bot-panel");
+  const foot = botPage.locator(".side-foot");
+  await expect(projectsMode).toHaveAttribute("aria-selected", "true");
+  await expect(botMode.locator(".needs_input")).toHaveText("1");
+  await expect(foot.getByLabel("Archived workspaces")).toBeVisible();
+  await expect(foot.getByLabel("Import CLI session")).toBeVisible();
+  assert.equal(await botPage.evaluate(() => performance.getEntriesByType("resource").some(r => /BotPage|BotThreadList|api\/bot\/stream/.test(r.name))), false);
+  await botMode.click();
+  await expect(botMode).toHaveAttribute("aria-selected", "true");
+  await expect(projectsMode.locator(".needs_input")).toHaveText("1");
+  await expect(botThreads).toBeVisible();
+  await expect(botPage.locator(".bot-page .bot-threads, .sidebar .session-list, .side-nav")).toHaveCount(0);
+  await expect(foot.getByLabel("Archived workspaces")).toHaveCount(0);
+  await expect(foot.getByLabel("Import CLI session")).toHaveCount(0);
+  await expect(botToggle).toHaveAttribute("aria-pressed", "false");
+  await expect(botPanel).toBeHidden();
+  assert.ok(await botPage.locator(".bot-page > .chat").evaluate(el => el.clientWidth === el.parentElement.clientWidth));
   await expect(botPage).toHaveTitle(/^\(1\)/);
   await expect(botPage.locator(".bot-row", { hasText: "Other thread" }).locator(".status-dot.is-waiting")).toBeVisible();
   await expect(botPage.locator(".bot-row", { hasText: "Release checks" }).locator(".status-dot.is-attention")).toBeVisible();
@@ -1660,11 +1681,15 @@ try {
   await expect(waitingBar).toContainText("Waiting on 1 agent");
   await expect(waitingBar.getByRole("button", { name: /Beta · infra.*queued/ })).toBeVisible();
   await expect(waitingBar.locator(".chat-chip")).toHaveCount(1);
+  await waitingBar.getByRole("button", { name: "Dispatched" }).click();
   await expect(botPage.getByLabel("Dispatched agents")).toContainText("Silent");
   await expect(botPage.getByLabel("Dispatched agents")).toContainText("Detached");
   await botPage.getByRole("button", { name: "All threads" }).click();
   await botPage.getByRole("button", { name: /darwin.*Build release.*needs input/ }).click();
+  await expect(projectsMode).toHaveAttribute("aria-selected", "true");
+  await expect(botPage.locator(".agent-tab.chosen")).toContainText(worker.title);
   await botPage.getByRole("button", { name: "← Bot · Release checks" }).click();
+  await expect(botMode).toHaveAttribute("aria-selected", "true");
   await expect(botPage.locator(".bot-row.chosen")).toContainText("Release checks");
   await expect(waitingBar).toContainText("Waiting · 1 needs input");
   await expect(waitingBar.getByRole("button", { name: /offline worker.*offline/ })).toBeDisabled();
@@ -1672,7 +1697,26 @@ try {
   await waitingBar.getByRole("button", { name: /Beta · infra.*needs input/ }).click();
   await expect(botPage.locator(".agent-tab.chosen")).toContainText(worker.title);
   await botPage.getByRole("button", { name: "← Bot · Release checks" }).click();
-  await botPage.locator(".bot-panel").getByRole("button", { name: /Schedules/ }).click();
+  // Both modes remember a non-default selection, and the footer doesn't replace the sidebar.
+  await projectsMode.click();
+  await botPage.locator(".agent-tab .file-tab-open", { hasText: helper.title }).click();
+  await botMode.click();
+  await expect(botPage.locator(".chat-title")).toHaveText(botThread.title);
+  for (const name of ["Schedules", "Hosts", "Settings"]) {
+    await foot.getByRole("button", { name: new RegExp("^" + name) }).click();
+    await expect(botPage.locator(".page-head")).toContainText(name);
+    await expect(botThreads).toBeVisible();
+  }
+  await botThreads.getByRole("button", { name: botThread.title, exact: true }).click();
+  await expect(botPage.locator(".chat-title")).toHaveText(botThread.title);
+  await projectsMode.click();
+  await expect(botPage.locator(".agent-tab.chosen")).toContainText(helper.title);
+  await botMode.click();
+  await expect(botPage.locator(".chat-title")).toHaveText(botThread.title);
+  await expect(botPanel).toBeHidden();
+  await botToggle.click();
+  await expect(botToggle).toHaveAttribute("aria-pressed", "true");
+  await botPanel.getByRole("button", { name: /Schedules/ }).click();
   const schedulesPanel = botPage.getByLabel("Bot schedules");
   await schedulesPanel.getByRole("button", { name: "Create schedule" }).click();
   const scheduleDialog = botPage.getByRole("dialog", { name: "Schedule settings" });
@@ -1706,6 +1750,12 @@ try {
   await boundDialog.getByRole("button", { name: "Retarget schedules & archive" }).click();
   await expect(boundDialog).toBeHidden();
   assert.deepEqual(archiveChoice, { scheduleAction: "retarget", retargetWorkspaceId: "other" });
+  await botToggle.click();
+  await expect(botPanel).toBeHidden();
+  botSchedule = { ...botSchedule, status: "paused", pauseReason: "target_thread_removed" };
+  scheduleSeq++;
+  await botThreads.getByRole("button", { name: /Review schedules/ }).click();
+  await expect(schedulesPanel.getByRole("alert")).toContainText("target thread removed");
 
   // A suspended mobile PWA may get only the cached tap, or both it and the worker message.
   await botPage.setViewportSize({ width: 390, height: 844 });
@@ -1765,14 +1815,14 @@ try {
   await focusApp();
   await expect(mobileTitle).toHaveText("Other thread");
   await back();
-  await expect(botPage.locator(".detail-open .bot-threads")).toBeVisible();
+  await expect(botThreads).toBeVisible();
   await botPage.getByRole("button", { name: "Bot settings" }).click();
   await expect(botPage.locator(".bot-setup")).toBeVisible();
   await workerMessage(await cacheTap(botTap));
   await tapConsumed();
   await expect(mobileTitle).toHaveText(botThread.title);
   await back();
-  await expect(botPage.locator(".detail-open .bot-threads")).toBeVisible();
+  await expect(botThreads).toBeVisible();
   await focusApp();
   await revealApp();
   await botPage.locator(".bot-row").getByRole("button", { name: "Other thread", exact: true }).click();
@@ -1804,23 +1854,38 @@ try {
   assert.equal(new URL(botPage.url()).search, "");
   await focusApp();
   await expect(botPage.locator(".detail-open .agent-tab.chosen")).toContainText(helper.title);
-  await botPage.waitForFunction(() => history.state?.litepaseoDetail && !history.state.botPane);
+  await botPage.waitForFunction(() => history.state?.litepaseoDetail && !history.state.botPanel);
   // A reload keeps history.state, but the next detail still needs its own Back entry.
   await botPage.reload();
-  await expect(botPage.getByRole("button", { name: "Bot", exact: true })).toBeVisible();
+  await expect(botMode).toBeVisible();
   await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
   assert.equal(await botPage.evaluate(() => history.state), null);
+  await botMode.click();
+  await expect(botThreads).toBeVisible();
+  await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
+  await botThreads.getByRole("button", { name: botThread.title, exact: true }).click();
+  await expect(mobileTitle).toHaveText(botThread.title);
+  await expect(botPanel).toBeHidden();
+  await botToggle.click();
+  await expect(botPanel).toBeVisible();
+  await back();
+  await expect(mobileTitle).toHaveText(botThread.title);
+  await back();
+  await expect(botThreads).toBeVisible();
+  await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
+  await projectsMode.click();
+  await expect(botPage.getByRole("button", { name: "Kanban" })).toBeVisible();
   await cacheTap({ ...botTap, at: Date.now() + 3_000 });
   await cacheTap(sessionTap); // Older despite being stored last.
   await focusApp();
   await expect(mobileTitle).toHaveText(botThread.title);
   await tapConsumed();
-  // Leaving nested Bot panes via a non-notification path also keeps just one detail entry.
+  // Leaving the Bot drawer via a non-notification path also keeps just one detail entry.
   await waitingBar.getByRole("button", { name: "Dispatched" }).click();
   await expect(botPage.getByLabel("Dispatched agents")).toBeVisible();
   await botPage.keyboard.press("n");
   await expect(botPage.locator("section.new-session")).toBeVisible();
-  await botPage.waitForFunction(() => history.state?.litepaseoDetail && !history.state.botPane);
+  await botPage.waitForFunction(() => history.state?.litepaseoDetail && !history.state.botPanel);
   await back();
   await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
   // A stale cold link must also resolve after the first snapshot, not strand the PWA.
@@ -1829,6 +1894,27 @@ try {
   await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
   await expect(botPage.locator(".toast[role=alert]")).toBeVisible();
   await expect(botPage.getByText("Starting session…")).toHaveCount(0);
+  await botPage.getByRole("button", { name: "Dismiss", exact: true }).click();
+
+  // Disabled Bot has a sidebar prompt and opens onboarding directly in the detail pane.
+  const disabledBot = { config: null, hosts: [{ id: "alpha", label: "Alpha", problem: null }] };
+  let enabled = false;
+  await botPage.route("**/api/bot/stream**", route => enabled ? route.fallback() : route.fulfill(sse({ type: "state", state: disabledBot })));
+  await botPage.route("**/api/hosts/alpha/providers", route => route.fulfill({ json: [
+    { id: "codex", label: "Codex", modes: [], models: [{ id: "gpt-5", label: "GPT-5", thinking: [] }] },
+  ] }));
+  await botPage.route("**/api/bot/enable", route => {
+    enabled = true;
+    return route.fulfill({ json: { ...disabledBot, config: { enabled: true, hostId: "alpha" }, thread: botThread } });
+  });
+  await botMode.click();
+  await expect(botThreads).toContainText("Bot not enabled yet");
+  await botThreads.getByRole("button", { name: "Enable Bot" }).click();
+  await botPage.locator("main .bot-setup").getByRole("button", { name: "Enable Bot" }).click();
+  await expect(mobileTitle).toHaveText(botThread.title);
+  await botPage.getByRole("button", { name: "Back to threads" }).click();
+  await expect(botThreads).toBeVisible();
+  await expect(botThreads.locator(".bot-row.chosen")).toContainText(botThread.title);
   await botPage.close();
 
   // Brave refuses push until a setting is on; the error names that setting, not the raw one.

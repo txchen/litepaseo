@@ -15,6 +15,7 @@ const props = defineProps<{
   agent: AgentSummary;
   thread: Pick<WorkspaceSummary, "name" | "pinnedAt" | "branch"> | null;
   mode?: "bot";
+  botPanel?: boolean;
   origin?: { title: string; workspaceId: string } | null;
   /** The agent's host, named when there is more than one host. */
   hostLabel: string | undefined;
@@ -103,7 +104,7 @@ onUnmounted(cancelHold);
 
 <template>
   <header class="chat-head">
-    <button class="icon-btn back" aria-label="Back to sessions" @click="emit('back')">
+    <button class="icon-btn back" :aria-label="mode === 'bot' ? 'Back to threads' : 'Back to sessions'" @click="emit('back')">
       <Icon name="back" :size="18" />
     </button>
     <span class="status-dot chat-status" :class="dot(agent)" :title="agent.state === 'waiting' ? 'Waiting on background work' : agent.status"></span>
@@ -155,8 +156,9 @@ onUnmounted(cancelHold);
       <span v-if="subagents.tone !== 'idle'" class="status-dot" :class="'is-' + subagents.tone"></span>
       <Icon v-else name="bot" :size="14" /><span>{{ subagents.label }}</span>
     </button>
-    <button v-if="mode === 'bot'" class="icon-btn" aria-label="Dispatched and Knowledge" title="Dispatched and Knowledge" @click="emit('knowledge')">
-      <Icon name="folder" :size="16" />
+    <button v-if="mode === 'bot'" class="icon-btn" :class="{ chosen: botPanel }" :aria-pressed="botPanel"
+      aria-label="Dispatched, Knowledge and Schedules" title="Dispatched, Knowledge and Schedules" @click="emit('knowledge')">
+      <Icon name="panel" :size="16" />
     </button>
     <template v-else>
       <button

@@ -5,6 +5,7 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from "./safe-storage.ts";
 import { computed, defineAsyncComponent, nextTick, onUnmounted, provide, ref, shallowRef, watch } from "vue";
 import type { AgentBackgroundWorkItem, AgentSummary, ForkContextResult, HostState, ProviderSubagent, RewindMode, WorkspaceSummary } from "../shared/wire.ts";
 import { comparePinnedFirst, type ProjectGroup } from "./directory-store.ts";
+import { useBotSession } from "./use-bot-session.ts";
 import { useAppSession } from "./use-app-session.ts";
 import { useDirectoryStream } from "./use-directory-stream.ts";
 import { useCommandProfiles } from "./use-command-profiles.ts";
@@ -23,7 +24,7 @@ import ProjectMenu from "./ProjectMenu.vue";
 import ProjectSettings from "./ProjectSettings.vue";
 const ImagePreview = defineAsyncComponent(() => import("./ImagePreview.vue"));
 import type { GalleryImage } from "./image-zoom.ts";
-import Sidebar, { type Tab } from "./Sidebar.vue";
+import Sidebar, { type Mode, type Tab } from "./Sidebar.vue";
 import ChatHeader from "./ChatHeader.vue";
 import ConversationView from "./ConversationView.vue";
 import ComposerDock from "./ComposerDock.vue";
@@ -46,6 +47,7 @@ import { applyTheme, theme } from "./theme.ts";
 import { useSessionNavigation } from "./session-navigation.ts";
 import { clearPreviews } from "./ResultPreview.vue";
 import type { CommandAction } from "./CommandCenter.vue";
+const BotThreadList = defineAsyncComponent(() => import("./BotThreadList.vue"));
 const BotPage = defineAsyncComponent(() => import("./BotPage.vue"));
 const KanbanPage = defineAsyncComponent(() => import("./KanbanPage.vue"));
 const HostSettings = defineAsyncComponent(() => import("./HostSettings.vue"));
@@ -92,15 +94,14 @@ const {
     pendingJump.value = null;
     if (reason === "user") {
       tabs.clear();
+      bot.select(null);
       settingsHost.value = null;
       usage.value = null;
     }
+    closeBotPanel();
     closeDirectory();
   },
-  openBot(workspaceId) {
-    botLink.value = workspaceId;
-    openTab("bot");
-  },
+  openBot,
   openSession,
 });
 const { botSummary, hosts, directory, agentDirectory, directoryState, directorySynced, serverVersion, openDirectory, closeDirectory } =
@@ -117,7 +118,10 @@ const selectedThread = ref<string | null>(null),
   readyKey = ref<string | null>(null),
   query = ref(""),
   detailOpen = ref(false);
+const mode = ref<Mode>("projects");
 const tab = ref<Tab>("chat");
+let projectsTab: Tab = "chat";
+const bot = useBotSession(() => authenticated.value && mode.value === "bot", () => signOut("ended"));
 
 // O(1) per directory message: map lookups, not scans.
 const active = computed(() => {
@@ -141,7 +145,6 @@ function openSubagent(id: string | null) {
   panel.value = "subagents";
 }
 
-const botLink = ref<string | null>(null);
 const dispatchOrigin = shallowRef<{ workspaceId: string; title: string } | null>(null);
 watch([tab, selectedThread, () => botSummary.value?.enabled, authenticated], async ([current, key, enabled, signedIn], _, cleanup) => {
   dispatchOrigin.value = null;
@@ -155,18 +158,6 @@ watch([tab, selectedThread, () => botSummary.value?.enabled, authenticated], asy
 const botPage = ref<InstanceType<typeof BotPage> | null>(null);
 const botAgent = shallowRef<AgentSummary | null>(null);
 const botReady = ref<string | null>(null);
-function unwindBotPanes() {
-  // Keep the ordinary detail entry for the destination, not Bot's nested panes.
-  if (compact.matches && history.state?.botPane) history.go(-(history.state.botDepth ?? 1));
-}
-watch(tab, (next, previous) => {
-  if (previous === "bot") unwindBotPanes();
-  if (next !== "bot") {
-    botAgent.value = null;
-    botReady.value = null;
-    botLink.value = null;
-  }
-});
 const composing = computed(() => tab.value === "bot" ? botAgent.value : active.value);
 const composingKey = computed(() => tab.value === "bot" ? botAgent.value?.key ?? null : selectedKey.value);
 const currentView = () => tab.value === "bot" ? botPage.value?.conversation : conversation.value;
@@ -449,7 +440,7 @@ watch(labelFilter, () => applyDirectoryFilter());
 watch(hideDone, hide => { safeSetItem("litepaseo-hide-done", String(hide)); applyDirectoryFilter(); }, { immediate: true });
 
 function select(key: string) {
-  tab.value = "chat";
+  setTab("chat");
   newSession.value = null;
   selectedKey.value = key;
   const agent = agentDirectory.get(key);
@@ -458,7 +449,7 @@ function select(key: string) {
   openDetail();
 }
 function selectThread(key: string) {
-  tab.value = "chat";
+  setTab("chat");
   newSession.value = null;
   selectedThread.value = key;
   selectedKey.value = agentDirectory.indexed(key, 1)[0]?.key ?? null;
@@ -487,19 +478,80 @@ function closeDetail() {
   else detailOpen.value = false;
 }
 function onPopState() {
+  if (!history.state?.botPanel) bot.panel.value = false;
   if (detailOpen.value && !history.state?.litepaseoDetail) {
     detailOpen.value = false;
     newSession.value = null;
-    botLink.value = null;
+    bot.settings.value = false;
   }
 }
 window.addEventListener("popstate", onPopState);
-function openTab(next: Tab) {
+// Footer pages belong to the current sidebar; ordinary conversations and Kanban always use Projects.
+function setTab(next: Tab) {
+  if (next === "chat" || next === "board") mode.value = "projects";
+  if (next === "bot") mode.value = "bot";
+  if (mode.value === "projects") projectsTab = next;
+  if (next !== "bot") {
+    closeBotPanel();
+    bot.settings.value = false;
+    botAgent.value = null;
+    botReady.value = null;
+  }
   tab.value = next;
+}
+function switchMode(next: Mode) {
+  if (mode.value === next) return;
+  mode.value = next;
+  setTab(next === "bot" ? "bot" : projectsTab);
+  newSession.value = null;
+}
+function openTab(next: Tab) {
+  setTab(next);
   if (next !== "chat") newSession.value = null;
   if (next !== "chat" || selectedKey.value || newSession.value) openDetail();
   else closeDetail();
 }
+
+function openBot(id?: string, expectNew = false) {
+  if (id) bot.select(id, expectNew);
+  bot.settings.value = false;
+  if (compact.matches) closeBotPanel();
+  openTab("bot");
+}
+function openBotSettings() {
+  openBot();
+  bot.settings.value = !!bot.state.value?.config?.enabled;
+}
+function createBotThread() {
+  void action(async () => {
+    const result = await api("/bot/threads", "POST", {}, 180_000);
+    if (authenticated.value && mode.value === "bot") openBot(result.workspaceId, true);
+  });
+}
+function backFromBot() {
+  if (compact.matches) closeDetail();
+  else if (bot.settings.value) bot.settings.value = false;
+  else switchMode("projects");
+}
+// The mobile drawer is one extra entry over the normal app detail, never a second list.
+function closeBotPanel() {
+  if (history.state?.botPanel) history.back();
+  bot.panel.value = false;
+}
+function toggleBotPanel() {
+  if (bot.panel.value) return closeBotPanel();
+  if (compact.matches) history.pushState({ litepaseoDetail: true, botPanel: true }, "");
+  bot.panel.value = true;
+}
+function openBotSchedules() {
+  openBot();
+  bot.side.value = "Schedules";
+  if (!bot.panel.value) toggleBotPanel();
+}
+watch(isCompact, compact => {
+  closeBotPanel();
+  if (compact && detailOpen.value && tab.value === "bot") openDetail();
+});
 
 const sidebar = ref<InstanceType<typeof Sidebar> | null>(null);
 const composerDock = ref<InstanceType<typeof ComposerDock> | null>(null);
@@ -563,7 +615,7 @@ const { draftHostId, profileActions } = useCommandProfiles({
 });
 function openProfileDraft(hostId: string, profileId: string) {
   const sameHostRecent = allWorkspaces.value.find((w) => w.hostId === hostId);
-  tab.value = "chat";
+  setTab("chat");
   selectedThread.value = null;
   selectedKey.value = null;
   newSession.value = {
@@ -676,7 +728,7 @@ function onGlobalKey(event: KeyboardEvent) {
     void undoArchive();
     return;
   }
-  if (event.key === "/" && !typing && !mod) {
+  if (event.key === "/" && !typing && !mod && mode.value === "projects") {
     event.preventDefault();
     if (detailOpen.value && compact.matches) closeDetail();
     sidebar.value?.focusSearch();
@@ -693,7 +745,7 @@ function startNew(group?: ProjectGroup<WorkspaceSummary>) {
   // Without a project, start where you worked last: the most recent thread in the current view.
   const recent = group ? group.items.at(0) : directory.range(0, 1)[0];
   const empty = !recent && group ? group.emptyProjects?.values().next().value : undefined;
-  tab.value = "chat";
+  setTab("chat");
   selectedThread.value = null;
   selectedKey.value = null;
   newSession.value = {
@@ -712,7 +764,7 @@ function startNewAgentInWorkspace() {
   const t = activeThread.value;
   if (!a || !a.workspaceId) return;
   const cwd = workspaceCwd.value || a.cwd;
-  tab.value = "chat";
+  setTab("chat");
   selectedThread.value = null;
   selectedKey.value = null;
   newSession.value = {
@@ -793,7 +845,7 @@ async function forkThread(thread: WorkspaceSummary) {
   }
   await action(async () => {
     const forkContext = (await api(path(agent) + "/fork-context", "POST", {}, 60_000)) as ForkContextResult;
-    tab.value = "chat";
+    setTab("chat");
     selectedThread.value = null;
     selectedKey.value = null;
     newSession.value = {
@@ -1045,6 +1097,8 @@ onUnmounted(() => {
       :usage="usage"
       :usage-loading="usageLoading"
       :directory-state="directoryState"
+      :mode="mode"
+      @switch-mode="switchMode"
       :tab="tab"
       :bot-summary="botSummary"
       @select="selectThread"
@@ -1062,6 +1116,11 @@ onUnmounted(() => {
       @archive-thread="archiveThread"
       @archive-threads="archiveThreads"
     >
+      <template #bot-sidebar>
+        <BotThreadList :session="bot" :api="api" :action="action" :busy="busy"
+          @select="openBot" @new="createBotThread" @settings="openBotSettings" @schedules="openBotSchedules"
+          @removed="isCompact && detailOpen && closeDetail()" @error="error = $event" />
+      </template>
       <div
         class="sidebar-resize"
         :class="{ 'is-dragging': resizing }"
@@ -1098,8 +1157,8 @@ onUnmounted(() => {
         v-if="tab === 'settings'"
         :request="api"
         :hosts="hosts"
-        @open-hosts="settingsHost = null; tab = 'hosts'"
-        @open-host-settings="(host) => { settingsHost = hosts.find(h => h.id === host.id) ?? null; tab = 'hosts'; }"
+        @open-hosts="settingsHost = null; setTab('hosts')"
+        @open-host-settings="(host) => { settingsHost = hosts.find(h => h.id === host.id) ?? null; setTab('hosts'); }"
         :instance-name="instanceName"
         @instance-changed="(name) => instanceName = name"
         :totp-enabled="!!authInfo?.totp"
@@ -1118,10 +1177,11 @@ onUnmounted(() => {
 
       <BotPage
         v-else-if="tab === 'bot'"
-        ref="botPage" v-model:link="botLink" :api="api" :action="action" :busy="busy" :hosts="hosts"
+        ref="botPage" :session="bot" :api="api" :action="action" :busy="busy" :hosts="hosts"
         :is-compact="isCompact" :visible="!isCompact || detailOpen" :suggestions-ready="suggestionsReady" :composer="composer"
         :on-add-to-chat="addTimelineTextToChat" :on-send-to-chat="sendTimelineTextToChat"
-        @open="openKnownSession" @view="botAgent = $event" @ready="botReady = $event" @back="closeDetail" @timeline-click="onTimelineClick"
+        @select="openBot" @new="createBotThread" @toggle-panel="toggleBotPanel" @back="backFromBot"
+        @open="openKnownSession" @view="botAgent = $event" @ready="botReady = $event" @timeline-click="onTimelineClick"
         @error="error = $event" @unauthorized="signOut('ended')" @rename-agent="renamingAgent = $event"
         @close-agent="closeAgent" @agent-menu="openAgentTabMenu"
       />
@@ -1154,7 +1214,7 @@ onUnmounted(() => {
           :agent="active"
           :thread="activeThread"
           :origin="dispatchOrigin"
-          @open-bot="botLink = $event; openTab('bot')"
+          @open-bot="openBot"
           :host-label="hostLabels.get(active.hostId)"
           :show-host="hosts.length > 1"
           :parent="parentAgent"

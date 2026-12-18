@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.22.5
+
+- Deduplicated active Bot `waitingDispatches` per target agent in `use-bot-session.ts` so follow-up `send` prompts to an already-running worker no longer double-count in the **Waiting on N agents** bar, chips, or Bot thread `↗ N` badges.
+
 ## 0.22.4
 
 - Prevented `.badge` pills (such as `Waiting · 1` in the chat header) from wrapping onto two lines or shrinking inside tight flex rows.

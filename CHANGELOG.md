@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.22.0
+
+- **LitePaseo Bot (cross-host coordinator)**:
+  - Added a top-of-sidebar **Projects | Bot** mode switch that turns the single left sidebar into a dedicated Bot workspace above all Paseo projects—keeping Bot threads isolated from ordinary Paseo lists (`background: true` + LitePaseo directory partitioning) while leaving dispatched workers as normal, visible Paseo workspaces.
+  - Added **Enable Bot** onboarding for any connected Paseo `0.21.6+` host (supporting clean LitePaseo server machines with no local Paseo daemon), automatically scaffolding a multi-file Git knowledge repository in `~/.litepaseo-bot` (`AGENTS.md`, `projects.md` auto-synced across all connected hosts, `workflows/`, `projects/`, `tasks/`, `templates/`, `skills/`) or binding an existing portal directory in place.
+  - Added an authenticated, zero-dependency file-mailbox bridge (`.local/bin/lpbot.mjs`) running over existing Paseo connections (no inbound ports, no daemon plugins, no remote CLI install, `HMAC-SHA256` cookie proofs never written to disk, and strict project-root confinement), enabling cross-host discovery, remote project creation/cloning (`add`/`create`/`clone`/`rename`), parallel multi-platform dispatch (e.g., Linux + macOS from one thread), sibling-aware completion callbacks, live **Waiting on N agents** status bars, a collapsible **Dispatched / Knowledge / Schedules** panel, and a **`← Bot`** return breadcrumb.
+  - Added LitePaseo-managed **Bot Schedules** (`dedicated`, `thread`, and `new` target modes) with DST-safe 5-field cron evaluation, `UNIQUE(schedule_id, scheduled_for)` at-most-once claims, 5-minute missed-run grace, `max_runs` accounting, bound-thread archive/delete prompts, and chat-driven `lpbot.mjs schedule` commands.
+  - Upgraded SQLite schema to `v2` (`bot_threads`, `bot_agent_tokens`, `bot_bridge_requests`, `bot_dispatches`, `bot_schedules`, `bot_schedule_runs`) while keeping `litepaseo restore` backwards-compatible with existing `v1` backups.
+- **Quiet delegated notifications & reliable mobile PWA deep links**:
+  - Automatically suppressed intermediate `turn-done` notifications on waiting coordinators (`waitingOn > 0` or active Bot dispatches) and suppressed `turn-done` / `turn-failed` pushes from child/worker turns driven by an active coordinator (covering native Paseo multi-level delegation and Bot dispatches), so only the outermost thread notifies while `needs_input` permission prompts still alert immediately.
+  - Hardened mobile PWA notification taps (`public/sw.js` + `use-app-session.ts`) with per-tap Cache Storage handoff (`/__sw-pending-nav?id=...`), `focus()` fallback to `openWindow`, reconnect-safe `directorySynced` gating, and clean compact Back navigation.
+- **Paseo 0.21.6 SDK & refreshed documentation**:
+  - Updated `@getpaseo/client` and `@getpaseo/protocol` to `0.21.6`.
+  - Refreshed `README.md` with light/dark Bot showcase screenshots and added the user-facing [LitePaseo Bot Guide](docs/bot.md).
+
 ## 0.21.0
 
 - **Local Pi CLI backend for AI helper (suggestions & auto-title)**:

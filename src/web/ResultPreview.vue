@@ -7,7 +7,7 @@ export function clearPreviews() { cache.clear(); }
 import { ref, watch } from "vue";
 import type { AgentSummary, WorkspaceSummary } from "../shared/wire.ts";
 import { agentPath } from "./use-api.ts";
-const props = defineProps<{ thread: WorkspaceSummary; agent?: AgentSummary }>();
+const props = defineProps<{ thread?: WorkspaceSummary; agent?: AgentSummary }>();
 const reply = ref("");
 watch(() => {
   const a = props.agent;
@@ -34,7 +34,7 @@ watch(() => {
 </script>
 <template>
   <div v-if="agent" class="result-preview">
-    <small>{{ agent.provider }} · {{ agent.state.replace('_', ' ') }}<template v-if="thread.diffStat"> · +{{ thread.diffStat.additions }} −{{ thread.diffStat.deletions }}</template></small>
+    <small>{{ agent.provider }} · {{ agent.state.replace('_', ' ') }}<template v-if="thread?.diffStat"> · +{{ thread.diffStat.additions }} −{{ thread.diffStat.deletions }}</template></small>
     <div v-if="reply" class="preview-reply">{{ reply }}</div>
   </div>
 </template>

@@ -554,6 +554,7 @@ watch(isCompact, compact => {
 });
 
 const sidebar = ref<InstanceType<typeof Sidebar> | null>(null);
+const botThreadList = ref<InstanceType<typeof BotThreadList> | null>(null);
 const composerDock = ref<InstanceType<typeof ComposerDock> | null>(null);
 const newSessionRef = ref<InstanceType<typeof NewSession> | null>(null);
 const newSession = ref<{
@@ -696,6 +697,18 @@ async function restoreArchivedWorkspace(hostId: string, workspaceId: string) {
   });
 }
 
+function focusSidebarSearch() {
+  if (detailOpen.value && compact.matches) {
+    // Mobile detail (and the Bot tools drawer over it) hides the sidebar until popstate.
+    if (history.state?.litepaseoDetail) {
+      window.addEventListener("popstate", focusSidebarSearch, { once: true });
+      closeDetail();
+      return;
+    }
+    closeDetail();
+  }
+  void nextTick(() => (mode.value === "bot" ? botThreadList.value : sidebar.value)?.focusSearch());
+}
 function onGlobalKey(event: KeyboardEvent) {
   if (event.defaultPrevented) return;
   const target = event.target as HTMLElement | null;
@@ -728,10 +741,9 @@ function onGlobalKey(event: KeyboardEvent) {
     void undoArchive();
     return;
   }
-  if (event.key === "/" && !typing && !mod && mode.value === "projects") {
+  if (event.key === "/" && !typing && !mod) {
     event.preventDefault();
-    if (detailOpen.value && compact.matches) closeDetail();
-    sidebar.value?.focusSearch();
+    if (!event.repeat) focusSidebarSearch();
   } else if (event.key === "n" && !typing && !mod && !event.altKey && authenticated.value && !newSession.value) {
     event.preventDefault();
     startNew();
@@ -989,6 +1001,22 @@ watch(
     void api(path(a) + "/read", "POST", {}).catch(() => (readSent = ""));
   },
 );
+let botThreadReadSent = "";
+watch(
+  () => visibleBot.value && pageForeground.value && bot.thread.value?.unread && botReady.value === visibleBot.value.key
+    ? { workspaceId: bot.thread.value.workspaceId, activityAt: visibleBot.value.activityAt }
+    : null,
+  (t) => {
+    if (!t) {
+      if (!bot.thread.value?.unread) botThreadReadSent = "";
+      return;
+    }
+    const marker = `${t.workspaceId}@${t.activityAt}`;
+    if (botThreadReadSent === marker) return;
+    botThreadReadSent = marker;
+    void api(`/bot/threads/${encodeURIComponent(t.workspaceId)}/read`, "POST", {}).catch(() => (botThreadReadSent = ""));
+  },
+);
 
 // Usage is read on login, visibility and panel open; no idle polling.
 const usage = shallowRef<UsageReport | null>(null);
@@ -1116,9 +1144,9 @@ onUnmounted(() => {
       @archive-threads="archiveThreads"
     >
       <template #bot-sidebar>
-        <BotThreadList :session="bot" :api="api" :action="action" :busy="busy"
+        <BotThreadList ref="botThreadList" :session="bot" :api="api" :action="action" :busy="busy"
           @select="openBot" @new="createBotThread" @settings="openBotSettings" @schedules="openBotSchedules"
-          @removed="isCompact && detailOpen && closeDetail()" @error="error = $event" />
+          @show-list="isCompact && detailOpen && closeDetail()" @error="error = $event" />
       </template>
       <div
         class="sidebar-resize"

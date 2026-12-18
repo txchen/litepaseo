@@ -39,7 +39,24 @@ export class BotManager {
     this.dispatcher = new BotDispatcher(store, hosts, () => this.changed());
     this.scheduler = new BotScheduler(store, hosts, queue, this, () => this.changed());
     this.bridge = new BotBridge(store, hosts, new BotCommands(store, hosts, this.dispatcher, this.scheduler, () => this.sync()));
-    this.stops = [hosts.onHostsChanged(() => this.changed()), hosts.onTransition((prev, next) => {
+    let workspaceSeq = hosts.botWorkspaces.seq;
+    this.stops = [hosts.onHostsChanged(() => this.changed()), hosts.onAgentsChanged(() => {
+      // The directory wakeup covers agents and workspaces across all hosts. Only visit changed Bot rows.
+      const workspaces = hosts.botWorkspaces;
+      if (workspaceSeq === workspaces.seq) return;
+      const changes = workspaces.changesSince(workspaceSeq);
+      workspaceSeq = workspaces.seq;
+      if (!this.config?.enabled) return;
+      const prefix = `${this.config.hostId}:`;
+      const ids = changes ? changes.filter(c => c.key.startsWith(prefix)).map(c => c.key.slice(prefix.length))
+        : this.threads.snapshot().map(t => t.workspaceId);
+      const seq = this.threads.seq;
+      for (const id of ids) {
+        const t = this.threads.get(id);
+        if (t) this.publishThread(t);
+      }
+      if (this.threads.seq !== seq) this.changed();
+    }), hosts.onTransition((prev, next) => {
       const key = (next ?? prev!).key;
       const before = this.lanes.get(key);
       if (before && before !== "done") this.counts[before]--;
@@ -88,11 +105,19 @@ export class BotManager {
     counts.running += this.dispatcher.running;
     return { type: "bot-summary", enabled, dispatchedNeedsInput, counts, alerts: [...(problem ? [problem] : []), ...this.scheduler.alerts.values()] };
   }
+  private publishThread(t: BotThread) {
+    const workspace = this.hosts.botWorkspaces.get(`${t.hostId}:${t.workspaceId}`);
+    const labels = workspace?.labels, unread = workspace?.unread;
+    if (this.threads.get(t.workspaceId) === t && t.unread === unread && JSON.stringify(t.labels) === JSON.stringify(labels)) return t;
+    const thread = { ...t, labels, unread };
+    this.threads.set(t.workspaceId, thread);
+    return thread;
+  }
   private async activate(config: BotConfig) {
     this.config = config;
     for (const t of this.threads.snapshot()) this.threads.delete(t.workspaceId);
     const records = this.store.botThreads(config.hostId);
-    if (config.enabled) for (const t of records) if (!t.archivedAt && !t.deletedAt) this.threads.set(t.workspaceId, t);
+    if (config.enabled) for (const t of records) if (!t.archivedAt && !t.deletedAt) this.publishThread(t);
     if (!config.enabled) {
       this.scheduler.configure();
       this.dispatcher.configure();
@@ -258,7 +283,7 @@ export class BotManager {
     }
     this.hosts.syncBotConfig(config);
     this.hosts.registerBotThread(workspaceId);
-    this.threads.set(workspaceId, thread);
+    thread = this.publishThread(thread);
     this.changed();
     return thread;
   }
@@ -268,6 +293,9 @@ export class BotManager {
     if (!thread || thread.hostId !== config.hostId || thread.deletedAt || !!thread.archivedAt !== archived)
       throw new HttpError(404, "Bot thread not found.");
     return thread;
+  }
+  workspaceDriver(workspaceId?: string) {
+    return this.driver(workspaceId === undefined ? this.enabled().hostId : this.thread(workspaceId).hostId);
   }
   async addAgent(workspaceId: string, initialPrompt?: string) {
     const config = this.enabled();
@@ -329,8 +357,8 @@ export class BotManager {
     });
     for (const schedule of changedSchedules) this.scheduler.refresh(schedule);
     if (t.archivedAt) this.threads.delete(id);
-    else this.threads.set(id, t);
+    const result = t.archivedAt ? t : this.publishThread(t);
     this.changed();
-    return t;
+    return result;
   }
 }

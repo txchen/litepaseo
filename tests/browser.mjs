@@ -1623,6 +1623,36 @@ try {
     else botSchedule.status = path.endsWith("/pause") ? "paused" : "active";
     return route.fulfill({ json: botSchedule });
   });
+  const extraBotThreads = ["Review", "Discard", "Batch A", "Batch B", "Batch C"].map((title, i) => ({
+    ...botThread, workspaceId: `extra-${i}`, title, labels: i ? [] : ["Urgent"], unread: !i,
+  }));
+  const botLabels = [{ name: "Urgent", color: "amber" }], botArchived = [], botMutations = [];
+  const latestReply = { ...summary("coordinator", []), key: "coordinator:newest", id: "newest", workspaceId: "extra-0", activityAt: Date.now() - 300_000 };
+  await botPage.route("**/api/hosts/coordinator/agents/newest/result-preview", route => route.fulfill({ json: { reply: "Latest Bot reply" } }));
+  await botPage.route("**/api/bot/labels", route => route.fulfill({ json: { labels: botLabels } }));
+  await botPage.route("**/api/bot/labels/*", route => {
+    const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop());
+    assert.equal(route.request().method(), "DELETE");
+    botLabels.splice(botLabels.findIndex(l => l.name === name), 1);
+    for (const t of extraBotThreads) t.labels = t.labels.filter(l => l !== name);
+    return route.fulfill({ json: {} });
+  });
+  await botPage.route("**/api/bot/threads/archived?*", route => route.fulfill({ json: { items: botArchived, nextOffset: null } }));
+  await botPage.route("**/api/bot/threads/extra-**", route => {
+    const req = route.request(), [, id, op] = new URL(req.url()).pathname.match(/threads\/(extra-\d+)(?:\/(\w+))?$/);
+    const t = extraBotThreads.find(t => t.workspaceId === id), data = req.postDataJSON();
+    botMutations.push([id, op ?? req.method(), data]);
+    if (op === "pin" || op === "title") Object.assign(t, data);
+    else if (op === "labels") {
+      if (!botLabels.some(l => l.name === data.name)) botLabels.push({ name: data.name, color: data.color });
+      t.labels = data.assigned ? [...t.labels, data.name] : t.labels.filter(l => l !== data.name);
+    } else if (op === "read" || op === "unread") t.unread = op === "unread";
+    else if (op === "archive" || req.method() === "DELETE") {
+      extraBotThreads.splice(extraBotThreads.indexOf(t), 1);
+      if (op === "archive") botArchived.push({ ...t, archivedAt: Date.now() });
+    }
+    return route.fulfill({ json: {} });
+  });
   await botPage.route("**/api/bot/threads/release/archive", route => {
     archiveChoice = route.request().postDataJSON();
     return route.fulfill({ json: {} });
@@ -1630,10 +1660,10 @@ try {
   await botPage.route("**/api/bot/stream**", route => route.fulfill(sse(
     { type: "schedules", generation: "schedules", seq: scheduleSeq, snapshot: botSchedule ? [botSchedule] : [] },
     { type: "state", state: { config: { enabled: true, hostId: "coordinator" }, hosts: [] } },
-    { type: "threads", generation: "threads", seq: 1, snapshot: [{ ...botThread, workspaceId: "other", title: "Other thread" }, botThread, ...ownThreads] },
-    { type: "agents", generation: "agents", seq: 0, snapshot: ["other", "release", ...Object.keys(ownStates)].map(id => ({
+    { type: "threads", generation: "threads", seq: 1, snapshot: [{ ...botThread, workspaceId: "other", title: "Other thread" }, botThread, ...ownThreads, ...extraBotThreads] },
+    { type: "agents", generation: "agents", seq: 0, snapshot: ["other", "release", ...Object.keys(ownStates), "extra-0"].map(id => ({
       ...summary("coordinator", []), key: `coordinator:${id}`, id, workspaceId: id, unread: id === "other", state: ownStates[id] ? id : "done",
-    })) },
+    })).concat(latestReply) },
     { type: "dispatches", generation: "dispatches", seq: 1, snapshot: [dispatch,
       ...ownThreads.map(t => ({ ...dispatch, id: t.workspaceId, botWorkspaceId: t.workspaceId, state: "running" })),
       { ...dispatch, id: "offline", state: null, connected: false, targetProject: "offline worker" },
@@ -1645,6 +1675,7 @@ try {
     ] })));
   await botPage.route("**/api/bot/dispatch-origin?*", route => route.fulfill({ json: botThread }));
   await botPage.route("**/timeline/stream*", route => route.fulfill(sse({ type: "ops", ops: [] })));
+  await botPage.route("**/api/hosts/coordinator/agents/newest/timeline/stream*", route => route.fulfill(sse({ type: "ops", ops: [{ type: "reset", epoch: "e", rows: [] }] })));
   await botPage.goto(`http://127.0.0.1:${port}`);
   const modes = botPage.locator(".sidebar").getByRole("tablist", { name: "Sidebar mode" });
   const projectsMode = modes.getByRole("tab", { name: "Projects" });
@@ -1676,6 +1707,105 @@ try {
     await expect(row.locator(`.status-dot.is-${dot}`)).toBeVisible();
     await expect(row.locator(".badge")).toContainText("↗ 1");
   }
+  const botRows = botThreads.locator("nav .bot-row");
+  const review = botRows.filter({ hasText: "Review" });
+  const botSearch = botThreads.getByRole("searchbox", { name: "Search threads" });
+  const botOptions = botThreads.getByRole("button", { name: "View options" });
+  const botAction = async (title, name) => {
+    await botThreads.getByRole("button", { name: `Actions for ${title}`, exact: true }).click();
+    await botPage.getByRole("menuitem", { name, exact: true }).click();
+  };
+  await expect(botRows.locator(".session-age[title]")).toHaveCount(10);
+  await expect(review.locator(".session-age")).toHaveText("5m");
+  await expect(review.locator(".thread-label.lc-amber")).toBeVisible();
+  await review.hover();
+  await expect(review.locator(".row-quick-archive")).toHaveCSS("opacity", "1");
+  await expect(botPage.getByRole("group", { name: "Thread preview" })).toContainText("Latest Bot reply");
+  await expect(botThreads.locator(".bot-row.chosen")).toContainText("Other thread");
+  assert.deepEqual(botMutations, []);
+  await botPage.keyboard.press("/");
+  await expect(botSearch).toBeFocused();
+  await botSearch.fill("rEView");
+  await expect(botRows).toHaveCount(1);
+  await botSearch.fill("urgent");
+  await expect(botRows).toHaveCount(1);
+  await botSearch.clear();
+  await review.locator(".thread-label").click();
+  await expect(botThreads.getByLabel("Active label filter")).toContainText("Urgent");
+  await expect(botRows).toHaveCount(1);
+  await botThreads.getByLabel("Clear label filter").click();
+  await botOptions.click();
+  await botThreads.getByRole("radio", { name: "Status" }).click();
+  await expect(botThreads.locator(".side-label")).toHaveText(["Needs you · 2", "Failed · 1", "Running · 1", "Waiting · 1", "Unread · 1", "Done · 4"]);
+  await botThreads.getByLabel("Hide done").check();
+  await expect(botRows).toHaveCount(6);
+  assert.equal(await botPage.evaluate(() => localStorage.getItem("litepaseo-bot-hide-done")), "true");
+  await botThreads.getByLabel("Hide done").uncheck();
+  await botThreads.getByRole("radio", { name: "Recent" }).click();
+  await botThreads.getByRole("radio", { name: "Urgent" }).click();
+  await expect(botRows).toHaveCount(1);
+  await botThreads.getByLabel("Clear label filter").click();
+  await review.click({ button: "right" });
+  const botMenu = botPage.getByRole("menu", { name: "Actions for Review" });
+  await expect(botMenu.getByRole("menuitem")).toHaveText(["Pin", "Rename…", "Labels…", "Mark read", "Select multiple", "Archive", "Delete"]);
+  await botMenu.getByRole("menuitem", { name: "Pin" }).click();
+  await expect(review.locator(".pin-mark")).toBeVisible();
+  await botAction("Review", "Labels…");
+  const botLabelDialog = botPage.getByRole("dialog", { name: "Thread labels" });
+  await expect(botLabelDialog.locator(".label-toggle.chosen")).toHaveText("Urgent");
+  await expect(botLabelDialog.getByRole("radio")).toHaveCount(10);
+  await botLabelDialog.getByPlaceholder("New label name…").fill("Test label");
+  await botLabelDialog.getByRole("radio", { name: "emerald" }).click();
+  await botLabelDialog.getByRole("button", { name: "Add" }).click();
+  await expect(review.locator(".thread-label.lc-emerald")).toBeVisible();
+  await botLabelDialog.locator(".label-item", { hasText: "Test label" }).getByLabel("Delete label").click();
+  await expect(review.locator(".thread-label")).toHaveCount(1);
+  await botLabelDialog.getByRole("button", { name: "Close" }).click();
+  await botAction("Review", "Mark read");
+  await expect(review).not.toHaveClass(/unread/);
+  await review.getByRole("button", { name: "Review", exact: true }).click();
+  await expect(review).toHaveClass(/chosen/);
+  await botAction("Review", "Mark unread");
+  await expect(review).toHaveClass(/unread/);
+  await expect(botThreads.locator(".bot-row.chosen")).toHaveCount(0);
+  await review.getByRole("button", { name: "Review", exact: true }).click();
+  await expect(review).not.toHaveClass(/unread/);
+  await botThreads.getByRole("button", { name: "Other thread", exact: true }).click();
+  await botAction("Review", "Rename…");
+  const botRename = botPage.getByRole("dialog", { name: "Rename thread" });
+  await expect(botRename.getByLabel("Name")).toBeFocused();
+  await botRename.getByLabel("Name").fill("Review complete");
+  await botRename.getByRole("button", { name: "Save" }).click();
+  await expect(review).toContainText("Review complete");
+  await review.hover();
+  await review.getByRole("button", { name: "Archive Review complete" }).click();
+  await botPage.getByRole("alertdialog").getByRole("button", { name: "Archive" }).click();
+  await expect(review).toHaveCount(0);
+  await botAction("Discard", "Delete");
+  await botPage.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect(botRows.filter({ hasText: "Discard" })).toHaveCount(0);
+  assert.equal(botMutations.at(-1)[1], "DELETE");
+  await botSearch.fill("batch");
+  const botBatch = botThreads.getByRole("region", { name: "Batch thread actions" });
+  await botAction("Batch A", "Select multiple");
+  await botBatch.getByRole("button", { name: "Select all" }).click();
+  await expect(botRows.getByRole("checkbox", { checked: true })).toHaveCount(3);
+  await botPage.keyboard.press("Escape");
+  await expect(botBatch).toBeHidden();
+  await botAction("Batch A", "Select multiple");
+  await botRows.getByRole("checkbox", { name: "Batch C" }).click({ modifiers: ["Shift"] });
+  await botBatch.getByRole("button", { name: "Archive (3)" }).click();
+  await botPage.getByRole("alertdialog", { name: "Archive 3 threads?" }).getByRole("button", { name: "Archive" }).click();
+  await expect(botRows).toHaveCount(0);
+  assert.deepEqual(botMutations.slice(-3).map(([id, op]) => [id, op]), [["extra-2", "archive"], ["extra-3", "archive"], ["extra-4", "archive"]]);
+  await botSearch.clear();
+  const botArchiveButton = botThreads.getByRole("button", { name: "Archived", exact: true });
+  await botArchiveButton.click();
+  await expect(botThreads.locator(".archive-row .session-age[title]")).toHaveCount(4);
+  await botThreads.getByRole("searchbox", { name: "Search archived threads" }).fill("review");
+  await expect(botThreads.locator(".archive-row")).toHaveCount(1);
+  await expect(botThreads.locator(".archive-row")).toContainText("Review complete");
+  await botArchiveButton.click();
   const waitingBar = botPage.locator(".bot-waiting");
   await expect(waitingBar).toContainText("Waiting on 1 agent");
   await expect(waitingBar.getByRole("button", { name: /Beta · infra.*queued/ })).toBeVisible();
@@ -1740,9 +1870,16 @@ try {
   await expect(schedulesPanel).toContainText("Manual · skipped_offline");
   await schedulesPanel.getByRole("button", { name: "Run Once" }).click();
   await expect(schedulesPanel.getByLabel("Run logs").locator("p")).toHaveText([/Manual · skipped_running/, /Manual · skipped_offline/]);
-  await botPage.getByRole("button", { name: "Actions for Release checks" }).click();
-  await botPage.getByRole("dialog", { name: "Bot thread actions" }).getByRole("button", { name: "Archive" }).click();
   const boundDialog = botPage.getByRole("dialog", { name: "Bound schedules" });
+  await botAction("Other thread", "Select multiple");
+  await botRows.getByRole("checkbox", { name: "Release checks" }).click();
+  await botBatch.getByRole("button", { name: "Archive (2)" }).click();
+  await expect(boundDialog).toContainText("Morning checks");
+  await expect(boundDialog.getByRole("option", { name: /Other thread|Release checks/ })).toHaveCount(0);
+  await boundDialog.getByRole("button", { name: "Cancel" }).click();
+  await botBatch.getByLabel("Cancel selection").click();
+  assert.equal(archiveChoice, undefined);
+  await botAction("Release checks", "Archive");
   await expect(boundDialog).toContainText("Morning checks");
   await expect(boundDialog.getByRole("button", { name: "Pause schedules & archive" })).toBeVisible();
   await boundDialog.getByLabel("Schedule action").selectOption("other");
@@ -1862,6 +1999,20 @@ try {
   await botMode.click();
   await expect(botThreads).toBeVisible();
   await expect(botPage.locator(".shell")).not.toHaveClass(/detail-open/);
+  await botPage.emulateMedia({ colorScheme: "dark" });
+  await botThreads.getByRole("button", { name: "Actions for Release checks" }).click();
+  const mobileBotMenu = botPage.getByRole("menu", { name: "Actions for Release checks" });
+  await expect(mobileBotMenu.getByRole("menuitem", { name: "Delete" })).toBeInViewport();
+  assert.ok(await mobileBotMenu.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+  }));
+  assert.ok(await botThreads.evaluate(el => el.scrollWidth <= el.clientWidth && el.querySelector("nav").scrollWidth <= el.clientWidth));
+  await botPage.keyboard.press("Escape");
+  await botThreads.getByRole("button", { name: botThread.title, exact: true }).click();
+  await expect(mobileTitle).toHaveText(botThread.title);
+  await botPage.keyboard.press("/");
+  await expect(botSearch).toBeFocused();
   await botThreads.getByRole("button", { name: botThread.title, exact: true }).click();
   await expect(mobileTitle).toHaveText(botThread.title);
   await expect(botPanel).toBeHidden();

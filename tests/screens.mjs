@@ -140,12 +140,23 @@ try {
         ),
       ),
     );
+    await page.route("**/api/bot/labels**", (route) =>
+      route.fulfill({
+        json: {
+          labels: [
+            { name: "release", color: "indigo" },
+            { name: "perf", color: "amber" },
+            { name: "ops", color: "emerald" },
+          ],
+        },
+      }),
+    );
     await page.route("**/api/bot/stream**", (route) => {
       const now = Date.now();
       const botThreads = [
-        { workspaceId: "bw-daily", hostId: "mac", title: "Daily control", pinned: true, createdAt: now - 7 * 86400e3, updatedAt: now - 3600e3, archivedAt: null, deletedAt: null },
-        { workspaceId: "bw-release", hostId: "mac", title: "Cross-platform release", pinned: false, createdAt: now - 2 * 86400e3, updatedAt: now - 60e3, archivedAt: null, deletedAt: null },
-        { workspaceId: "bw-latency", hostId: "mac", title: "API latency investigation", pinned: false, createdAt: now - 86400e3, updatedAt: now - 4 * 3600e3, archivedAt: null, deletedAt: null },
+        { workspaceId: "bw-daily", hostId: "mac", title: "Daily control", pinned: true, labels: ["ops"], createdAt: now - 7 * 86400e3, updatedAt: now - 3600e3, archivedAt: null, deletedAt: null },
+        { workspaceId: "bw-release", hostId: "mac", title: "Cross-platform release", pinned: false, labels: ["release"], createdAt: now - 2 * 86400e3, updatedAt: now - 60e3, archivedAt: null, deletedAt: null },
+        { workspaceId: "bw-latency", hostId: "mac", title: "API latency investigation", pinned: false, labels: ["perf"], unread: true, createdAt: now - 86400e3, updatedAt: now - 4 * 3600e3, archivedAt: null, deletedAt: null },
         { workspaceId: "bw-digest", hostId: "mac", title: "Weekday morning digest", scheduleId: "bs-1", pinned: false, createdAt: now - 5 * 86400e3, updatedAt: now - 9 * 3600e3, archivedAt: null, deletedAt: null },
       ];
       const botAgents = [

@@ -179,6 +179,9 @@ export interface BotConfig extends BotLaunch {
   projectId?: string;
 }
 export interface BotThread {
+  /** Live Paseo workspace metadata, not persisted in bot_threads. */
+  labels?: string[];
+  unread?: boolean;
   scheduleId?: string | null;
   workspaceId: string;
   hostId: string;
@@ -534,7 +537,8 @@ export interface WorkspaceScriptInfo {
   terminalId: string | null;
 }
 
-export type WorkspaceLabelColor = "violet" | "sky" | "emerald" | "orange" | "pink" | "indigo" | "teal" | "red" | "amber" | "blue";
+export const LABEL_COLORS = ["violet", "sky", "emerald", "orange", "pink", "indigo", "teal", "red", "amber", "blue"] as const;
+export type WorkspaceLabelColor = typeof LABEL_COLORS[number];
 
 export interface WorkspaceLabelDef {
   name: string;

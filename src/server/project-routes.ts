@@ -3,7 +3,7 @@ import { UnknownHostError } from "./hosts.ts";
 import { IconCache } from "./media.ts";
 import { importProjectIcon, MAX_ICON_BYTES } from "./project-icon-import.ts";
 import { customIcons, errorMessage, hostPath, HttpError, isBotTarget, type App, type Ctx, type RouteContext } from "./route-context.ts";
-import type { ArchivedWorkspaceSummary, ProjectConfigState } from "../shared/wire.ts";
+import { LABEL_COLORS, type ArchivedWorkspaceSummary, type ProjectConfigState } from "../shared/wire.ts";
 
 const configErrors: Record<string, [string, 404 | 409 | 422 | 502]> = {
   project_not_found: ["The selected host has no record of this project.", 404],
@@ -200,7 +200,6 @@ export function registerProjectRoutes(app: App, ctx: RouteContext) {
     }
   });
 
-  const LABEL_COLORS = ["violet", "sky", "emerald", "orange", "pink", "indigo", "teal", "red", "amber", "blue"] as const;
   app.get("/api/hosts/:host/labels", async (c) => {
     const { driver } = hosts.get(c.req.param("host"));
     if (typeof driver.listWorkspaceLabels !== "function") return c.json({ labels: [] });

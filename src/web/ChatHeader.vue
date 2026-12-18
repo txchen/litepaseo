@@ -216,7 +216,7 @@ onUnmounted(cancelHold);
       v-if="thread"
       class="icon-btn head-tool"
       aria-label="Thread actions"
-      :title="mode === 'bot' ? 'Rename, pin, archive, delete' : 'Rename, pin, mark unread, archive'"
+      :title="mode === 'bot' ? 'Rename, pin, labels, mark unread, archive, delete' : 'Rename, pin, mark unread, archive'"
       @click="emit('menu', $event)"
     >
       <Icon name="more" :size="16" />

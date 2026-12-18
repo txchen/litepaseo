@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from "vue";
-import type { WorkspaceSummary } from "../shared/wire.ts";
+import type { BotThread, WorkspaceSummary } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
 import { useDialog } from "./use-dialog.ts";
 
-const props = defineProps<{ thread: WorkspaceSummary; busy: boolean }>();
+const props = defineProps<{ thread: WorkspaceSummary | BotThread; busy: boolean }>();
 /** null resets to the name Paseo derives from the branch or directory. */
 const emit = defineEmits<{ close: []; save: [title: string | null] }>();
-const value = ref(props.thread.title ?? props.thread.name);
+const workspace = "workspaceId" in props.thread ? null : props.thread;
+const value = ref(props.thread.title ?? workspace?.name ?? "");
 const input = ref<HTMLInputElement | null>(null);
 const sheet = ref<HTMLElement | null>(null);
 useDialog(sheet, () => emit("close"));
@@ -19,7 +20,7 @@ onMounted(() =>
 );
 function save() {
   const title = value.value.trim();
-  emit("save", title ? title : null);
+  if (title || workspace) emit("save", title || null);
 }
 </script>
 
@@ -33,12 +34,12 @@ function save() {
       <div class="sheet-body">
         <label class="field">
           <span>Name</span>
-          <input ref="input" v-model="value" maxlength="200" :placeholder="thread.name" />
+          <input ref="input" v-model="value" maxlength="200" :placeholder="workspace?.name" />
         </label>
-        <p class="row-sub">{{ thread.project }}{{ thread.branch ? " · " + thread.branch : "" }}</p>
+        <p v-if="workspace" class="row-sub">{{ workspace.project }}{{ workspace.branch ? " · " + workspace.branch : "" }}</p>
       </div>
       <footer class="sheet-foot">
-        <button v-if="thread.title" type="button" class="btn btn-ghost sheet-reset" :disabled="busy" @click="emit('save', null)">
+        <button v-if="workspace?.title" type="button" class="btn btn-ghost sheet-reset" :disabled="busy" @click="emit('save', null)">
           Reset to default
         </button>
         <button type="button" class="btn btn-ghost" :disabled="busy" @click="emit('close')">Cancel</button>

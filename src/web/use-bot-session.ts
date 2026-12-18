@@ -38,7 +38,12 @@ export function useBotSession(connected: () => boolean, onUnauthorized: () => vo
   const threadId = ref<string | null>(null), agentKey = ref<string | null>(null);
   const settings = ref(false), panel = ref(false);
   const side = ref<"Dispatched" | "Knowledge" | "Schedules">("Dispatched");
-  const menu = shallowRef<BotThread | null>(null);
+  const menu = shallowRef<{ workspaceId: string; x: number; y: number } | null>(null);
+  function openMenu(thread: BotThread, event: MouseEvent) {
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const pointer = event.type === "contextmenu" && (event.clientX !== 0 || event.clientY !== 0);
+    menu.value = { workspaceId: thread.workspaceId, x: pointer ? event.clientX : rect.left, y: pointer ? event.clientY : rect.bottom + 4 };
+  }
   const threads = collection<BotThread>(t => t.workspaceId);
   const agents = collection<AgentSummary>(a => a.key);
   const dispatches = collection<BotDispatch>(d => d.id);
@@ -48,8 +53,9 @@ export function useBotSession(connected: () => boolean, onUnauthorized: () => vo
     && !d.settledAt && (d.outcome === "queued" || d.outcome === "running")));
 
   // A notification, create or restore can select the thread before the stream contains it.
-  let threadsSynced = false, awaitingThread = false, expectingNew = false;
+  let threadsSynced = false, awaitingThread = false, expectingNew = false, leftUnread = false;
   function select(id: string | null, expectNew = false) {
+    leftUnread = false;
     if (threadId.value !== id) { agentKey.value = null; expectingNew = false; }
     threadId.value = id;
     if (expectNew && id && !thread.value) expectingNew = true;
@@ -58,7 +64,13 @@ export function useBotSession(connected: () => boolean, onUnauthorized: () => vo
       threadId.value = threads.list.value[0].workspaceId;
     }
   }
+  function leaveUnread() {
+    select(null);
+    // Do not automatically reopen it (and mark it read) on the next stream delta.
+    leftUnread = true;
+  }
   watch(threads.list, list => {
+    if (leftUnread) return;
     if (thread.value) { awaitingThread = false; expectingNew = false; }
     else if (threadsSynced && !expectingNew) {
       awaitingThread = false;
@@ -92,7 +104,7 @@ export function useBotSession(connected: () => boolean, onUnauthorized: () => vo
       live.value = settings.value = panel.value = false;
       side.value = "Dispatched";
       menu.value = null;
-      threadsSynced = awaitingThread = expectingNew = false;
+      threadsSynced = awaitingThread = expectingNew = leftUnread = false;
       state.value = undefined;
       threads.clear();
       agents.clear();
@@ -101,7 +113,7 @@ export function useBotSession(connected: () => boolean, onUnauthorized: () => vo
     });
   });
   return {
-    state, live, threadId, thread, agentKey, select, settings, panel, side, menu,
+    state, live, threadId, thread, agentKey, select, leaveUnread, settings, panel, side, menu, openMenu,
     threads: threads.list, agents: agents.list, dispatches: dispatches.list, schedules: schedules.list, waitingDispatches,
   };
 }

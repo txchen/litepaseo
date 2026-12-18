@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { BotMessage } from "../shared/wire.ts";
+import { LABEL_COLORS, type BotMessage } from "../shared/wire.ts";
 import type { BotManager } from "./bot-manager.ts";
 import { hostPath, HttpError, type App, type RouteContext } from "./route-context.ts";
 import { eventStream } from "./sse.ts";
@@ -62,6 +62,34 @@ export function registerBotRoutes(app: App, { store, hosts, streamValidity, enco
   app.get("/api/bot/threads/archived", c => {
     const { limit, offset } = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().nonnegative().default(0) }).parse(c.req.query());
     return c.json(store.archivedBotThreads(bot.enabled().hostId, limit, offset));
+  });
+  app.get("/api/bot/labels", async c => {
+    const driver = bot.workspaceDriver();
+    if (typeof driver.listWorkspaceLabels !== "function") return c.json({ labels: [] });
+    return c.json({ labels: (await driver.listWorkspaceLabels()).labels ?? [] });
+  });
+  const labelName = z.string().trim().min(1).max(60);
+  const assignment = z.object({ name: labelName, color: z.enum(LABEL_COLORS).default("blue"), assigned: z.boolean() }).strict();
+  app.post("/api/bot/threads/:ws/labels", async c => {
+    const { name, color, assigned } = assignment.parse(optionalJson(await c.req.text()));
+    const workspaceId = c.req.param("ws"), driver = bot.workspaceDriver(workspaceId);
+    if (typeof driver.setWorkspaceLabel !== "function") throw new HttpError(409, "Workspace labels are unsupported on this host.");
+    return c.json(await driver.setWorkspaceLabel({ workspaceId, label: { name, color }, assigned }));
+  });
+  app.delete("/api/bot/labels/:name", async c => {
+    const driver = bot.workspaceDriver();
+    if (typeof driver.deleteWorkspaceLabel !== "function") throw new HttpError(409, "Workspace labels are unsupported on this host.");
+    return c.json(await driver.deleteWorkspaceLabel({ name: labelName.parse(c.req.param("name")) }));
+  });
+  app.post("/api/bot/threads/:ws/read", async c => {
+    const ws = c.req.param("ws");
+    await bot.workspaceDriver(ws).clearWorkspaceAttention(ws);
+    return c.json({ ok: true });
+  });
+  app.post("/api/bot/threads/:ws/unread", async c => {
+    const ws = c.req.param("ws");
+    await bot.workspaceDriver(ws).markWorkspaceUnread(ws);
+    return c.json({ ok: true });
   });
   app.post("/api/bot/threads/:ws/agents", async c => {
     const ws = c.req.param("ws");

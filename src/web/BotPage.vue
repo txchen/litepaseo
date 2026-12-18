@@ -27,7 +27,7 @@ const emit = defineEmits<{
   view: [agent: AgentSummary | null]; ready: [key: string | null]; back: []; error: [message: string]; unauthorized: [];
   timelineClick: [event: MouseEvent]; renameAgent: [a: AgentSummary]; closeAgent: [a: AgentSummary]; agentMenu: [a: AgentSummary, event: MouseEvent];
 }>();
-const { state, live, settings, panel, side, thread, threadId, agentKey, threads, agents, dispatches, schedules, waitingDispatches, menu } = props.session;
+const { state, live, settings, panel, side, thread, threadId, agentKey, threads, agents, dispatches, schedules, waitingDispatches, openMenu } = props.session;
 const config = computed(() => state.value?.config);
 const host = computed(() => props.hosts.find(h => h.id === config.value?.hostId));
 const dock = ref<InstanceType<typeof ComposerDock> | null>(null);
@@ -144,7 +144,7 @@ onUnmounted(() => {
     <section v-show="!isCompact || !panel" class="chat">
       <ChatHeader v-if="thread && active" mode="bot" :agent="active" :thread="{ name: thread.title, pinnedAt: thread.pinned ? thread.updatedAt : 0, branch: null }"
           :host-label="host?.label" show-host :parent="null" :subagents="null" :agents="members" :selected-key="active.key" :tabs="tabs"
-          @back="emit('back')" @select-agent="agentKey = $event" @new-agent="createAgent" @menu="menu = thread" :bot-panel="panel" @knowledge="emit('togglePanel')"
+          @back="emit('back')" @select-agent="agentKey = $event" @new-agent="createAgent" @menu="openMenu(thread, $event)" :bot-panel="panel" @knowledge="emit('togglePanel')"
           @rename-agent="emit('renameAgent', $event)" @close-agent="emit('closeAgent', $event)" @agent-menu="(a,e) => emit('agentMenu', a, e)" />
       <div v-if="threadWaitingDispatches.length" class="bot-waiting">
         <span role="status">

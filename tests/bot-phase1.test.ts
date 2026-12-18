@@ -171,7 +171,7 @@ function fixture(t: TestContext, setup?: (store: Store) => void) {
     } finally { controller.abort(); await reader.cancel(); }
   }
   const enable = (status = 200) => request("/bot/enable", "POST", { hostId, existing: true, provider: "pi", model: "test", providerOptions: { custom: true } }, status);
-  return { request, enable, stream, hostId, hosts, store, driver, api, files, dirs, calls, subscriptions, info, observers, pushes, agent,
+  return { request, enable, stream, hostId, hosts, store, app, driver, api, files, dirs, calls, subscriptions, info, observers, pushes, agent,
     cancel: (v: boolean) => { canceled = v; }, conflict: () => { conflict = true; }, transient: (p: string) => { transient = p; } };
 }
 
@@ -271,6 +271,71 @@ test("ordinary create, import, workspace mutations and project removal reject Bo
   await f.request(base + "undo-archive", "POST", {}, 409);
   assert.ok(f.store.botThread(workspaceId)?.archivedAt);
   assert.equal(f.calls.length, 1);
+});
+
+test("Bot labels and attention use only active Bot workspaces on the configured host", async t => {
+  const f = fixture(t);
+  await f.request("/bot/labels", "GET", undefined, 409);
+  const { thread: { workspaceId } } = await f.enable();
+  const path = `/bot/threads/${workspaceId}`;
+  const label = { name: "On call", color: "teal" };
+  assert.deepEqual(await f.request("/bot/labels"), { labels: [] });
+  await f.request(`${path}/labels`, "POST", { ...label, assigned: true }, 409);
+  await f.request("/bot/labels/On%20call", "DELETE", undefined, 409);
+  const calls: unknown[] = [];
+  Object.assign(f.driver, {
+    listWorkspaceLabels: async () => ({ labels: [label] }),
+    setWorkspaceLabel: async (input: unknown) => { calls.push(input); return { ok: true }; },
+    deleteWorkspaceLabel: async (input: unknown) => { calls.push(input); return { ok: true }; },
+    clearWorkspaceAttention: async (id: string) => calls.push(["read", id]),
+    markWorkspaceUnread: async (id: string) => calls.push(["unread", id]),
+  });
+  assert.deepEqual(await f.request("/bot/labels"), { labels: [label] });
+  for (const input of [{ ...label, assigned: 0 }, { ...label, assigned: true, color: "lime" }, { name: " ", assigned: true }, { ...label }])
+    await f.request(`${path}/labels`, "POST", input, 400);
+  await f.request(`${path}/labels`, "POST", { ...label, assigned: true });
+  await f.request(`${path}/labels`, "POST", { name: label.name, assigned: false });
+  await f.request(`${path}/unread`, "POST");
+  await f.request(`${path}/read`, "POST");
+  await f.request("/bot/labels/On%20call", "DELETE");
+  await f.request(`${path}/archive`, "POST");
+  for (const id of ["normal", "private", workspaceId]) {
+    for (const op of ["labels", "read", "unread"]) await f.request(`/bot/threads/${id}/${op}`, "POST", { ...label, assigned: true }, 404);
+  }
+  assert.deepEqual(calls, [{ workspaceId, label, assigned: true }, { workspaceId, label: { ...label, color: "blue" }, assigned: false },
+    ["unread", workspaceId], ["read", workspaceId], { name: label.name }]);
+});
+
+test("Bot thread stream forwards workspace-only label and unread changes without persisting them", async t => {
+  const f = fixture(t);
+  const { thread: { workspaceId } } = await f.enable();
+  const response = await f.app.request("/api/bot/stream", { headers: { authorization: "Bearer test" }, signal: AbortSignal.timeout(5000) });
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  t.after(() => reader.cancel());
+  async function nextThreads() {
+    while (true) {
+      const { value, done } = await reader.read();
+      assert.ok(!done);
+      if (value.startsWith('data: {"type":"threads"')) return JSON.parse(value.slice(6));
+    }
+  }
+  assert.equal((await nextThreads()).snapshot[0].workspaceId, workspaceId);
+  const update = (labels: string[], status: string) => f.observers.get("workspaces").update({ type: "workspace_update",
+    payload: { kind: "upsert", workspace: { ...hidden, id: workspaceId, name: "Bot", workspaceKind: "directory", background: true, labels, status } } });
+  update(["On call"], "attention");
+  const changed = (await nextThreads()).changes[0];
+  assert.equal(changed.key, workspaceId);
+  assert.deepEqual(changed.value.labels, ["On call"]);
+  assert.equal(changed.value.unread, true);
+  const pinned = await f.request(`/bot/threads/${workspaceId}/pin`, "POST", { pinned: true });
+  assert.deepEqual(pinned.labels, ["On call"]);
+  assert.equal(f.store.botThread(workspaceId)?.labels, undefined);
+  await nextThreads();
+  update([], "done");
+  const cleared = (await nextThreads()).changes[0].value;
+  assert.equal(cleared.labels, undefined);
+  assert.equal(cleared.unread, false);
+  assert.equal(cleared.pinned, true);
 });
 
 test("Bot thread restore reactivates only tokens revoked by that archive, not repair or closing a tab", async t => {

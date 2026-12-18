@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.2
+
+- **Bot thread management upgrade**:
+  - Added Paseo-backed **Labels** for Bot threads (`GET /api/bot/labels`, `POST /api/bot/threads/:ws/labels`, `DELETE /api/bot/labels/:name`) with colored label chips, click-to-filter, and the 10-color `Labels…` dialog (zero SQLite schema migration).
+  - Added **last activity timestamps** (`relativeAge` with exact timestamp tooltips) on active and archived Bot threads, plus live **Mark read / Mark unread** (`/api/bot/threads/:ws/read` & `/unread`) with automatic workspace read-clearing when opening an unread thread.
+  - Added Bot thread **search** (wired to `/` shortcut and `Escape` clear), **View options** (`Recent` / `Status` grouping, persistent **Hide done**, label filter pills), desktop **hover reply previews**, a floating **context menu** (`Pin`, `Rename…`, `Labels…`, `Mark read/unread`, `Select multiple`, `Archive`, `Delete`), hover quick-archive, and schedule-aware **multi-select batch archive**.
+
 ## 0.22.1
 
 - Removed the redundant top instance-name header row from the sidebar (instance name still appears in browser tabs and the sign-in screen).

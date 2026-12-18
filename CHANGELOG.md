@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.22.1
+
+- Removed the redundant top instance-name header row from the sidebar (instance name still appears in browser tabs and the sign-in screen).
+
 ## 0.22.0
 
 - **LitePaseo Bot (cross-host coordinator)**:

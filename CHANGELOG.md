@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.3
+
+- **Bot ↔ Kanban Plan integration**:
+  - Upgraded the sidebar top switcher to 3 balanced tabs (**`Projects | Bot | Board`**), reclaiming a full sidebar row in Projects mode and making Kanban one tap away from both Projects and Bot without losing your active sidebar list.
+  - Upgraded the **Kanban Plan** board to 4 columns (**`Backlog / Todo / Doing / Done`**) with per-card category **`tags`** (quick-add, `TaskDialog` tag editor, click-to-filter bar), live **`{ type: "board", board }`** SSE synchronization across all open browsers, **`botWorkspaceId`** linking with graceful unavailable/unlink handling, **Open in Bot**, and one-click **Start in Bot** (creates a linked Bot thread, moves the card to `Doing`, and prefills the composer without auto-sending).
+  - Added Bot bridge commands **`lpbot.mjs board list|show|add|update|comment`** (supporting `--column`, `--tag`/`--tags`/`--clear-tags`, `--description -`, `--text -`/`--stdin`, `--link-current`, `--link-host`/`--link-agent`, `--unlink`, field-level validation errors, and intentionally excluding `board delete`).
+
 ## 0.22.2
 
 - **Bot thread management upgrade**:

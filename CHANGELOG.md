@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.24.0
+
+- **Replaced the Board / Agent lanes view with a dedicated `Tasks` board**:
+  - Removed the redundant live-agent lanes (`AgentBoard`) and renamed the top-level **Board** tab to **Tasks** (`Projects | Bot | Tasks`), removing all user-facing "Kanban" terminology.
+  - Upgraded **Tasks** (`TasksPage.vue`, `TaskCard.vue`) with HTML5 drag-and-drop across **Backlog / Todo / Doing / Done** and within-column reordering (plus keyboard/touch **Move up / Move down** buttons inside `TaskDialog`), inline per-column quick-add, instant search + tag chip filters, cleaner cards without permanent dropdown clutter, and a collapsible / truncated **Done** column that still accepts drag-and-drop completions.
+  - **Live Bot & Agent status on Task cards**: linked conversations and Bot threads now display live status pills (`Needs you` / `Needs input`, `Running` with resource-conscious 1s elapsed timer paused in hidden tabs, `Waiting · N`, `Failed`, `Unread`), workspace diff stats, and PR badges directly on task cards and inside `TaskDialog`.
+  - **Bot-side reverse awareness of Tasks**: Bot threads linked to one or more tasks display a compact **Linked tasks** bar right below the chat header—click any task title to open `TaskDialog` inline without leaving Bot, or click **Done / Reopen** to update its status immediately.
+  - **Quick jump to active workspaces by status**: clicking the active-count badge on the **Projects** sidebar tab (or running **Show workspaces by status** in Command Center) switches directly to `Projects` in **By status** view.
+- Hardened Bot dispatch callback formatting by stripping raw `file://` image noise from worker reports and guarding against fabricated dispatch callback headers.
+
 ## 0.23.2
 
 - Redesigned Bot `[LitePaseo Dispatch Update]` and `[LitePaseo Dispatch Check-in]` callback messages into dedicated full-width structured event cards (`DispatchCard.vue`) with semantic status accents, icon metadata chips (host/platform, branch, diff stats, PR status, copyable short agent ID), one-click **Open** navigation for host-verified live dispatches, Markdown-rendered worker reports with integrated folding previews, sibling active-dispatch pills, and concise Chat Outline previews.

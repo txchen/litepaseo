@@ -1703,11 +1703,12 @@ try {
     })).concat(latestReply) },
     { type: "dispatches", generation: "dispatches", seq: 1, snapshot: [dispatch,
       ...ownThreads.map(t => ({ ...dispatch, id: t.workspaceId, botWorkspaceId: t.workspaceId, state: "running" })),
-      { ...dispatch, id: "offline", state: null, connected: false, targetProject: "offline worker" },
-      { ...dispatch, id: "unavailable", state: "running", workspaceTitle: null, targetProject: "missing workspace" },
+      { ...dispatch, id: "offline", targetAgentId: "offline-agent", state: null, connected: false, targetProject: "offline worker" },
+      { ...dispatch, id: "unavailable", targetAgentId: "unavailable-agent", state: "running", workspaceTitle: null, targetProject: "missing workspace" },
       { ...dispatch, id: "silent", botWorkspaceId: "other", notifyOnFinish: false, workspaceTitle: "Silent" },
       { ...dispatch, id: "detached", botWorkspaceId: "other", callbackStatus: "detached", workspaceTitle: "Detached" },
       { ...dispatch, id: "queue", targetAgentId: helper.id, botWorkspaceId: "other", state: "done", outcome: "queued" },
+      { ...dispatch, id: "queue-followup", targetAgentId: helper.id, botWorkspaceId: "other", state: "done", outcome: "queued", createdAt: Date.now() + 1000 },
       { ...dispatch, id: "old", workspaceTitle: "Earlier", botWorkspaceId: "other", outcome: "completed", settledAt: Date.now() },
     ] })));
   await botPage.route("**/api/bot/dispatch-origin?*", route => route.fulfill({ json: botThread }));

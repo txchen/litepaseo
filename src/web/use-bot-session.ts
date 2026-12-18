@@ -49,8 +49,22 @@ export function useBotSession(connected: () => boolean, onUnauthorized: () => vo
   const dispatches = collection<BotDispatch>(d => d.id);
   const schedules = collection<BotSchedule>(s => s.id);
   const thread = computed(() => threads.list.value.find(t => t.workspaceId === threadId.value));
-  const waitingDispatches = computed(() => dispatches.list.value.filter(d => d.notifyOnFinish !== false && d.callbackStatus !== "detached"
-    && !d.settledAt && (d.outcome === "queued" || d.outcome === "running")));
+  // Deduplicate active dispatches per target agent so follow-up sends to the same running agent don't double-count.
+  const waitingDispatches = computed(() => {
+    const byAgent = new Map<string, BotDispatch>();
+    for (const d of dispatches.list.value) {
+      if (d.notifyOnFinish === false || d.callbackStatus === "detached" || d.settledAt || (d.outcome !== "queued" && d.outcome !== "running")) continue;
+      const key = `${d.botWorkspaceId}\n${d.targetHostId}:${d.targetAgentId}`;
+      const existing = byAgent.get(key);
+      if (!existing
+        || (existing.state !== "needs_input" && d.state === "needs_input")
+        || (existing.state === d.state && existing.outcome !== "running" && d.outcome === "running")
+        || (existing.state === d.state && existing.outcome === d.outcome && d.createdAt > existing.createdAt)) {
+        byAgent.set(key, d);
+      }
+    }
+    return [...byAgent.values()];
+  });
 
   // A notification, create or restore can select the thread before the stream contains it.
   let threadsSynced = false, awaitingThread = false, expectingNew = false, leftUnread = false;

@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
-import { AGENT_STATE_PRIORITY, scheduleAlert, type AgentState, type AgentSummary, type BotThread, type WorkspaceLabelDef } from "../shared/wire.ts";
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import { AGENT_STATE_PRIORITY, scheduleAlert, type AgentState, type AgentSummary, type BotThread, type ForkContextResult, type WorkspaceLabelDef } from "../shared/wire.ts";
+import { AUTO_TITLE } from "./auto-title.ts";
+import ForkBotThread from "./ForkBotThread.vue";
 import BotBoundSchedules from "./BotBoundSchedules.vue";
 import BotThreadMenu, { type BotThreadAction } from "./BotThreadMenu.vue";
 import { confirmAction } from "./confirm.ts";
@@ -10,7 +12,7 @@ import RenameThread from "./RenameThread.vue";
 import ResultPreview from "./ResultPreview.vue";
 import { safeGetItem, safeSetItem } from "./safe-storage.ts";
 import { relativeAge } from "./timeline-display.ts";
-import type { Api } from "./use-api.ts";
+import { agentPath, type Api } from "./use-api.ts";
 import type { BotSession } from "./use-bot-session.ts";
 import { dialogOpen } from "./use-dialog.ts";
 
@@ -18,7 +20,7 @@ const props = defineProps<{
   api: Api; busy: boolean; action: (fn: () => Promise<void>) => Promise<void>; session: BotSession;
 }>();
 const emit = defineEmits<{
-  select: [id: string]; new: []; showList: []; settings: []; schedules: []; error: [message: string];
+  select: [id: string, expectNew?: boolean]; new: []; showList: []; settings: []; schedules: []; error: [message: string];
 }>();
 const { state, live, threads, agents, waitingDispatches, schedules, threadId, menu, openMenu } = props.session;
 const scheduleAlerts = computed(() => schedules.value.filter(scheduleAlert).length);
@@ -143,7 +145,37 @@ const menuRow = computed(() => menu.value && rows.value.get(menu.value.workspace
 watch(menuRow, row => { if (!row) menu.value = null; });
 const renaming = shallowRef<BotThread | null>(null), labeling = shallowRef<BotThread | null>(null);
 const path = (t: BotThread) => `/bot/threads/${encodeURIComponent(t.workspaceId)}`;
+const autoTitle = inject(AUTO_TITLE, computed(() => null));
+const forking = shallowRef<{ thread: BotThread; context: ForkContextResult } | null>(null);
+function threadAgent(t: BotThread) {
+  const selected = props.session.agentKey.value;
+  return (threadId.value === t.workspaceId && agents.value.find(a => a.workspaceId === t.workspaceId && a.key === selected))
+    || rows.value.get(t.workspaceId)?.latest;
+}
+function submitFork(title: string, prompt: string) {
+  const fork = forking.value;
+  if (!fork || props.busy) return;
+  void props.action(async () => {
+    const { workspaceId } = await props.api("/bot/threads", "POST", { title, prompt, attachments: [fork.context.attachment] }, 180_000);
+    if (forking.value !== fork) return;
+    forking.value = null;
+    emit("select", workspaceId, true);
+  });
+}
 function pick(op: BotThreadAction, t: BotThread) {
+  if (op === "auto-title" || op === "fork") {
+    const agent = threadAgent(t);
+    if (!agent || props.busy) return;
+    if (op === "auto-title") {
+      renaming.value = null;
+      return autoTitle.value?.(agent, t);
+    }
+    return props.action(async () => {
+      const context: ForkContextResult = await props.api(agentPath(agent) + "/fork-context", "POST", {}, 60_000);
+      if (!context.attachment) throw new Error("No conversation context to fork.");
+      if (hostId.value === t.hostId) forking.value = { thread: t, context };
+    });
+  }
   if (op === "rename") { renaming.value = t; return; }
   if (op === "labels") { labeling.value = t; return; }
   if (op === "select") {
@@ -197,6 +229,7 @@ watch(hostId, () => {
   archived.value = null;
   loading.value = false;
   renaming.value = labeling.value = null;
+  forking.value = null;
   removal.value = null;
   selectItems([]);
 });
@@ -372,8 +405,12 @@ onUnmounted(() => {
       <p class="thread-card-title">{{ preview.thread.title }}</p>
       <ResultPreview :agent="preview.latest" />
     </div>
-    <BotThreadMenu v-if="menu && menuRow" :key="`${menu.workspaceId}:${menu.x}:${menu.y}`" :at="menu" :thread="menuRow.thread" :unread="menuRow.unread" @close="menu = null" @pick="pick" />
-    <RenameThread v-if="renaming" :thread="renaming" :busy="busy" @close="renaming = null" @save="rename" />
+    <BotThreadMenu v-if="menu && menuRow" :key="`${menu.workspaceId}:${menu.x}:${menu.y}`" :at="menu" :thread="menuRow.thread" :unread="menuRow.unread"
+      :has-agent="!!threadAgent(menuRow.thread)" :auto-title-ready="!!autoTitle" @close="menu = null" @pick="pick" />
+    <RenameThread v-if="renaming" :thread="renaming" :busy="busy" :auto-title-ready="!!autoTitle && !!threadAgent(renaming)"
+      @auto-title="pick('auto-title', renaming)" @close="renaming = null" @save="rename" />
+    <ForkBotThread v-if="forking" :thread="forking.thread" :item-count="forking.context.itemCount" :busy="busy"
+      @close="forking = null" @submit="submitFork" />
     <LabelsDialog v-if="labeling" :thread="labeling" :api="api" @close="labeling = null" @changed="loadLabels" />
     <BotBoundSchedules v-if="removal" :title="removal.title" :operation="removal.operation" :bound="bound(removal.ids)" :busy="busy"
       :targets="threads.filter(t => !removal!.ids.has(t.workspaceId))" @close="removal = null" @confirm="performRemoval(removal!, $event)" />

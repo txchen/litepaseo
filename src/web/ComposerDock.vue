@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import type { AgentBackgroundWorkItem, AgentSummary, SlashCommandOption } from "../shared/wire.ts";
-import { expandGenUiSlashPrompt } from "../shared/genui-prompt.ts";
 import AgentControls from "./AgentControls.vue";
 import AttachmentPanel from "./AttachmentPanel.vue";
 import BackgroundWorkBar from "./BackgroundWorkBar.vue";
 import ComposerAutocomplete, { type AutocompleteTrigger } from "./ComposerAutocomplete.vue";
 import DictationButton from "./DictationButton.vue";
 import { prefs } from "./preferences.ts";
-import { extractClipboardFiles, insertDictatedText, insertTextAtSelection, shouldSubmitOnEnter } from "./composer-input.ts";
+import { expandComposerSlashPrompt, extractClipboardFiles, insertDictatedText, insertTextAtSelection, shouldSubmitOnEnter } from "./composer-input.ts";
 import Icon from "./Icon.vue";
 import PermissionForm from "./PermissionForm.vue";
 import { agentPath as path, type Api } from "./use-api.ts";
@@ -23,6 +22,7 @@ const props = defineProps<{
   busy: boolean;
   hostConnected: boolean;
   backgroundWork?: AgentBackgroundWorkItem[];
+  isBot?: boolean;
   hasGenUi?: () => boolean;
 }>();
 const emit = defineEmits<{
@@ -66,9 +66,16 @@ const LOCAL_UI_COMMAND: SlashCommandOption = {
   argumentHint: "<request>",
   kind: "command",
 };
-const allCommands = computed(() =>
-  acCommands.value.some((cmd) => cmd.name === "ui") ? acCommands.value : [LOCAL_UI_COMMAND, ...acCommands.value],
-);
+const LOCAL_LEARN_COMMAND: SlashCommandOption = {
+  name: "learn",
+  description: "Distill this task into a reusable skill in skills/",
+  argumentHint: "[name or focus]",
+  kind: "command",
+};
+const allCommands = computed(() => {
+  const commands = props.isBot ? [LOCAL_LEARN_COMMAND, ...acCommands.value.filter(cmd => cmd.name !== "learn")] : acCommands.value;
+  return commands.some(cmd => cmd.name === "ui") ? commands : [LOCAL_UI_COMMAND, ...commands];
+});
 const acFiles = ref<string[]>([]);
 const acLoading = ref(false);
 const acDismissedAt = ref<string | null>(null);
@@ -221,7 +228,7 @@ async function submitComposer() {
   } else {
     recordHistory(rawPrompt);
   }
-  const expanded = expandGenUiSlashPrompt(rawPrompt, props.hasGenUi?.() ?? false);
+  const expanded = expandComposerSlashPrompt(rawPrompt, props.isBot, props.hasGenUi?.() ?? false);
   if (expanded.expanded) {
     await send(expanded.text, rawPrompt);
   } else {

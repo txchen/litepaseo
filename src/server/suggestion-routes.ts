@@ -12,7 +12,7 @@ import {
   saveNextSuggestion,
 } from "./next-suggestion.ts";
 import { createPiRunner } from "./pi-cli.ts";
-import { errorMessage, type App, type RouteContext } from "./route-context.ts";
+import { errorMessage, type App, type Ctx, type RouteContext } from "./route-context.ts";
 
 const PredictRequest = z.object({
   lastSeqEnd: z.number().int().nonnegative(),
@@ -27,7 +27,41 @@ const PredictRequest = z.object({
     .max(20),
 });
 
-export function registerSuggestionRoutes(app: App, { store, fetch, hosts, pi }: RouteContext) {
+export async function timelineTitle(c: Ctx, { store, fetch, hosts, pi }: RouteContext, host: string, agent: string) {
+  const config = nextSuggestionConfig(store);
+  if (!config) return c.json({ error: "Configure an AI helper in Settings first." }, 409);
+  if (!config.autoTitle) return c.json({ error: "AI session renaming is turned off in Settings." }, 409);
+  const { driver } = hosts.get(host);
+  const { signal } = c.req.raw;
+  const { entries } = await driver.fetchAgentTimeline(agent, {
+    direction: "tail", limit: 200, projection: "projected", wholeTurns: false,
+  });
+  if (signal.aborted) return new Response(null, { status: 499 });
+  const messages: SuggestionMessage[] = [];
+  let remaining = 12_000;
+  for (let i = entries.length - 1; i >= 0 && remaining > 0 && messages.length < 20; i--) {
+    const { item } = entries[i];
+    if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+    if (typeof item.text !== "string") continue;
+    const text = item.text.trim().slice(0, Math.min(4000, remaining));
+    if (!text) continue;
+    messages.unshift({ role: item.type === "user_message" ? "user" : "assistant", text });
+    remaining -= text.length;
+  }
+  if (!messages.length) return c.json({ error: "No user or assistant text to title." }, 400);
+  try {
+    const title = await generateTitle(config, messages, fetch, signal, pi);
+    if (signal.aborted) return new Response(null, { status: 499 });
+    return title;
+  } catch (error) {
+    if (signal.aborted) return new Response(null, { status: 499 });
+    if (error instanceof NextSuggestionError) return c.json({ error: error.message }, error.status);
+    throw error;
+  }
+}
+
+export function registerSuggestionRoutes(app: App, ctx: RouteContext) {
+  const { store, fetch, hosts, pi } = ctx;
   const cache = new NextSuggestionCache();
   const piRunner = pi ?? createPiRunner();
   let settingsRevision = 0;
@@ -101,39 +135,12 @@ export function registerSuggestionRoutes(app: App, { store, fetch, hosts, pi }: 
   });
 
   app.post("/api/hosts/:host/agents/:agent/generate-title", async (c) => {
-    const config = nextSuggestionConfig(store);
-    if (!config) return c.json({ error: "Configure an AI helper in Settings first." }, 409);
-    if (!config.autoTitle) return c.json({ error: "AI session renaming is turned off in Settings." }, 409);
     const { host, agent } = c.req.param();
-    const { driver } = hosts.get(host);
-    const { signal } = c.req.raw;
-    const { entries } = await driver.fetchAgentTimeline(agent, {
-      direction: "tail", limit: 200, projection: "projected", wholeTurns: false,
-    });
-    if (signal.aborted) return new Response(null, { status: 499 });
-    const messages: SuggestionMessage[] = [];
-    let remaining = 12_000;
-    for (let i = entries.length - 1; i >= 0 && remaining > 0 && messages.length < 20; i--) {
-      const { item } = entries[i];
-      if (item.type !== "user_message" && item.type !== "assistant_message") continue;
-      if (typeof item.text !== "string") continue;
-      const text = item.text.trim().slice(0, Math.min(4000, remaining));
-      if (!text) continue;
-      messages.unshift({ role: item.type === "user_message" ? "user" : "assistant", text });
-      remaining -= text.length;
-    }
-    if (!messages.length) return c.json({ error: "No user or assistant text to title." }, 400);
-    try {
-      const title = await generateTitle(config, messages, fetch, signal, piRunner);
-      if (signal.aborted) return new Response(null, { status: 499 });
-      const previousTitle = hosts.findAgent(`${host}:${agent}`)?.title ?? "";
-      await driver.updateAgent(agent, { name: title });
-      return c.json({ title, previousTitle });
-    } catch (error) {
-      if (signal.aborted) return new Response(null, { status: 499 });
-      if (error instanceof NextSuggestionError) return c.json({ error: error.message }, error.status);
-      throw error;
-    }
+    const title = await timelineTitle(c, ctx, host, agent);
+    if (typeof title !== "string") return title;
+    const previousTitle = hosts.findAgent(`${host}:${agent}`)?.title ?? "";
+    await hosts.get(host).driver.updateAgent(agent, { name: title });
+    return c.json({ title, previousTitle });
   });
 
   app.post("/api/hosts/:host/agents/:agent/next-suggestion", async (c) => {

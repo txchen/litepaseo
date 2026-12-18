@@ -1644,7 +1644,22 @@ try {
       { type: "bot-summary", enabled: true, counts: { running: 2, needs_input: 123, review: 1 }, dispatchedNeedsInput: 1, alerts: [] },
       { type: "snapshot", generation: "ordinary", seq: 1, agents: [worker, helper, summary("alpha", [])] }));
   });
-  let botSchedule, archiveChoice, scheduleSeq = 0;
+  let botSchedule, archiveChoice, scheduleSeq = 0, stoppedSchedule = false;
+  await botPage.route("**/api/next-suggestion", route => route.fulfill({ json: { configured: true, autoTitle: true, autoSuggestions: false } }));
+  await botPage.route("**/api/hosts/coordinator/agents/*/commands", route => route.fulfill({ json: [{ name: "help", description: "Help" }] }));
+  const forkAttachment = { type: "text", mimeType: "text/plain", text: "Captured context" };
+  let forkRequest;
+  await botPage.route("**/api/hosts/coordinator/agents/release/fork-context", route => route.fulfill({ json: { attachment: forkAttachment, itemCount: 12 } }));
+  await botPage.route("**/api/bot/threads/release/auto-title", route => {
+    assert.equal(route.request().postDataJSON().agentId, "release");
+    const previousTitle = botThread.title;
+    botThread.title = "Release automation";
+    return route.fulfill({ json: { previousTitle, title: botThread.title } });
+  });
+  await botPage.route("**/api/bot/threads/release/title", route => {
+    botThread.title = route.request().postDataJSON().title;
+    return route.fulfill({ json: botThread });
+  });
   const botRuns = [];
   await botPage.route("**/api/bot/schedules**", route => {
     const req = route.request(), path = new URL(req.url()).pathname;
@@ -1656,6 +1671,8 @@ try {
       return route.fulfill({ json: run });
     }
     if (path.endsWith("/schedules")) botSchedule = { id: "daily", ...req.postDataJSON(), status: "active", runCount: 0 };
+    else if (req.method() === "PATCH") Object.assign(botSchedule, req.postDataJSON());
+    else if (path.endsWith("/stop")) { stoppedSchedule = true; botSchedule.running = false; }
     else botSchedule.status = path.endsWith("/pause") ? "paused" : "active";
     return route.fulfill({ json: botSchedule });
   });
@@ -1693,12 +1710,17 @@ try {
     archiveChoice = route.request().postDataJSON();
     return route.fulfill({ json: {} });
   });
+  await botPage.route("**/api/bot/threads", route => {
+    forkRequest = route.request().postDataJSON();
+    extraBotThreads.push({ ...botThread, workspaceId: "from-fork", title: forkRequest.title, labels: [] });
+    return route.fulfill({ json: { workspaceId: "from-fork" }, status: 201 });
+  }, { times: 1 });
   let startedThread;
   await botPage.route("**/api/bot/stream**", route => route.fulfill(sse(
     { type: "schedules", generation: "schedules", seq: scheduleSeq, snapshot: botSchedule ? [botSchedule] : [] },
     { type: "state", state: { config: { enabled: true, hostId: "coordinator" }, hosts: [] } },
     { type: "threads", generation: "threads", seq: 1, snapshot: [{ ...botThread, workspaceId: "other", title: "Other thread" }, botThread, ...ownThreads, ...extraBotThreads] },
-    { type: "agents", generation: "agents", seq: 0, snapshot: ["other", "release", ...Object.keys(ownStates), "extra-0", ...(startedThread ? ["from-card"] : [])].map(id => ({
+    { type: "agents", generation: "agents", seq: 0, snapshot: ["other", "release", ...Object.keys(ownStates), "extra-0", ...(forkRequest ? ["from-fork"] : []), ...(startedThread ? ["from-card"] : [])].map(id => ({
       ...summary("coordinator", []), key: `coordinator:${id}`, id, workspaceId: id, unread: id === "other", state: ownStates[id] ? id : "done",
     })).concat(latestReply) },
     { type: "dispatches", generation: "dispatches", seq: 1, snapshot: [dispatch,
@@ -1802,7 +1824,7 @@ try {
   await botThreads.getByLabel("Clear label filter").click();
   await review.click({ button: "right" });
   const botMenu = botPage.getByRole("menu", { name: "Actions for Review" });
-  await expect(botMenu.getByRole("menuitem")).toHaveText(["Pin", "Rename…", "Labels…", "Mark read", "Select multiple", "Archive", "Delete"]);
+  await expect(botMenu.getByRole("menuitem")).toHaveText(["Pin", "Rename…", "Auto-title", "Fork…", "Labels…", "Mark read", "Select multiple", "Archive", "Delete"]);
   await botMenu.getByRole("menuitem", { name: "Pin" }).click();
   await expect(review.locator(".pin-mark")).toBeVisible();
   await botAction("Review", "Labels…");
@@ -1836,6 +1858,9 @@ try {
   await review.getByRole("button", { name: "Archive Review complete" }).click();
   await botPage.getByRole("alertdialog").getByRole("button", { name: "Archive" }).click();
   await expect(review).toHaveCount(0);
+  await botThreads.getByRole("button", { name: "Actions for Discard" }).click();
+  await expect(botPage.getByRole("menuitem", { name: "Fork…" })).toBeDisabled();
+  await botPage.keyboard.press("Escape");
   await botAction("Discard", "Delete");
   await botPage.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect(botRows.filter({ hasText: "Discard" })).toHaveCount(0);
@@ -1895,8 +1920,37 @@ try {
   await expect(botPage.locator(".chat-title")).toHaveText(botThread.title);
   await projectsMode.click();
   await expect(botPage.locator(".agent-tab.chosen")).toContainText(helper.title);
+  const slashInput = botPage.locator(".composer textarea");
+  await slashInput.fill("/");
+  await expect(botPage.getByRole("option", { name: /\/ui/ })).toBeVisible();
+  await expect(botPage.getByRole("option", { name: /\/learn/ })).toHaveCount(0);
+  await slashInput.clear();
   await botMode.click();
   await expect(botPage.locator(".chat-title")).toHaveText(botThread.title);
+  await slashInput.fill("/");
+  const slashList = botPage.getByRole("listbox", { name: "Slash commands" });
+  await expect(slashList).toContainText("/help");
+  await expect(slashList).toContainText("/ui");
+  await slashList.getByRole("option", { name: /\/learn.*Distill this task into a reusable skill in skills\// }).click();
+  await expect(slashInput).toHaveValue("/learn ");
+  await slashInput.clear();
+  await botAction("Release checks", "Auto-title");
+  await expect(botPage.locator(".chat-title")).toHaveText("Release automation");
+  await botPage.locator(".undo-toast").getByRole("button", { name: "Undo" }).click();
+  await expect(botPage.locator(".chat-title")).toHaveText("Release checks");
+  const forkDialog = botPage.getByRole("dialog", { name: "Fork Bot thread" });
+  await botAction("Release checks", "Fork…");
+  await expect(forkDialog).toContainText("12 conversation items");
+  await expect(forkDialog.getByLabel("Title")).toHaveValue("Fork · Release checks");
+  await forkDialog.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(forkRequest, undefined);
+  await botAction("Release checks", "Fork…");
+  await forkDialog.getByLabel("Title").fill("Release follow-up");
+  await forkDialog.getByLabel("First message").fill("Check logs");
+  await forkDialog.getByLabel("First message").press("Control+Enter");
+  await expect(botPage.locator(".chat-title")).toHaveText("Release follow-up");
+  assert.deepEqual(forkRequest, { title: "Release follow-up", prompt: "Check logs", attachments: [forkAttachment] });
+  await botThreads.getByRole("button", { name: "Release checks", exact: true }).click();
   await expect(botPanel).toBeHidden();
   await botToggle.click();
   await expect(botToggle).toHaveAttribute("aria-pressed", "true");
@@ -1925,6 +1979,29 @@ try {
   await expect(schedulesPanel).toContainText("Manual · skipped_offline");
   await schedulesPanel.getByRole("button", { name: "Run Once" }).click();
   await expect(schedulesPanel.getByLabel("Run logs").locator("p")).toHaveText([/Manual · skipped_running/, /Manual · skipped_offline/]);
+  await schedulesPanel.getByRole("button", { name: "Edit" }).click();
+  await scheduleDialog.getByRole("button", { name: "Interval" }).click();
+  await scheduleDialog.getByRole("button", { name: "6h" }).click();
+  await expect(scheduleDialog.getByLabel(/Interval/)).toHaveValue("6h");
+  await scheduleDialog.getByRole("button", { name: "Save schedule" }).click();
+  await expect(schedulesPanel).toContainText("Every 6h");
+  assert.equal(botSchedule.cron, "@every 6h");
+  await schedulesPanel.getByRole("button", { name: "Edit" }).click();
+  await expect(scheduleDialog.getByLabel(/Interval/)).toHaveValue("6h");
+  await scheduleDialog.getByRole("button", { name: "Once" }).click();
+  await scheduleDialog.getByRole("button", { name: "Tomorrow 9 AM" }).click();
+  await expect(scheduleDialog.getByLabel(/Run at/)).toHaveValue(/T09:00/);
+  await scheduleDialog.getByRole("button", { name: "+2h" }).click();
+  await scheduleDialog.getByRole("button", { name: "Save schedule" }).click();
+  await expect(schedulesPanel).toContainText("Once ·");
+  assert.match(botSchedule.cron, /^@once .*T.*[+-]\d\d:\d\d$/);
+  assert.ok(Math.abs(Date.parse(botSchedule.cron.slice(6)) - Date.now() - 7_200_000) < 70_000);
+  botSchedule.running = true;
+  scheduleSeq++;
+  const stopSchedule = schedulesPanel.getByRole("button", { name: "Stop", exact: true });
+  await stopSchedule.click();
+  await expect(stopSchedule).toHaveCount(0);
+  assert.equal(stoppedSchedule, true);
   const boundDialog = botPage.getByRole("dialog", { name: "Bound schedules" });
   await botAction("Other thread", "Select multiple");
   await botRows.getByRole("checkbox", { name: "Release checks" }).click();

@@ -244,7 +244,7 @@ export class Store {
     return this.db.prepare(`${scheduleSelect} WHERE status='active' AND target_mode='thread' AND target_workspace_id=?`)
       .all(workspaceId) as unknown as BotSchedule[];
   }
-  saveBotSchedule(s: BotSchedule) {
+  saveBotSchedule({ running: _running, ...s }: BotSchedule) {
     this.db.prepare(`INSERT INTO bot_schedules(id,name,cron,timezone,prompt,target_mode,target_workspace_id,provider,model,
       thinking_option_id,mode_id,max_runs,run_count,expires_at,status,pause_reason,last_run_at,next_run_at,created_at,updated_at)
       VALUES($id,$name,$cron,$timezone,$prompt,$targetMode,$targetWorkspaceId,$provider,$model,$thinkingOptionId,$modeId,
@@ -252,7 +252,7 @@ export class Store {
       ON CONFLICT(id) DO UPDATE SET name=$name,cron=$cron,timezone=$timezone,prompt=$prompt,target_mode=$targetMode,
         target_workspace_id=$targetWorkspaceId,provider=$provider,model=$model,thinking_option_id=$thinkingOptionId,mode_id=$modeId,
         max_runs=$maxRuns,expires_at=$expiresAt,status=$status,pause_reason=$pauseReason,next_run_at=$nextRunAt,updated_at=$updatedAt`)
-      .run({ ...s });
+      .run(s);
   }
   deleteBotSchedule(id: string) {
     return this.transaction(() => {
@@ -291,7 +291,9 @@ export class Store {
       const runId = randomUUID(), messageId = randomUUID();
       const { changes } = this.db.prepare(`INSERT INTO bot_schedule_runs(id,schedule_id,scheduled_for,message_id,outcome,started_at)
         VALUES(?,?,?,?,'running',?) ON CONFLICT(schedule_id,scheduled_for) DO NOTHING`).run(runId, id, scheduledFor, messageId, now);
-      if (scheduledFor !== null) this.db.prepare("UPDATE bot_schedules SET next_run_at=?,updated_at=? WHERE id=?").run(next, now, id);
+      // An automatic slot with no successor is a one-time schedule. Consume it atomically with the claim.
+      if (scheduledFor !== null) this.db.prepare("UPDATE bot_schedules SET next_run_at=?,status=?,updated_at=? WHERE id=?")
+        .run(next, next === null ? "completed" : "active", now, id);
       if (!changes) return;
       this.db.prepare("UPDATE bot_schedules SET last_run_at=?,updated_at=? WHERE id=?").run(now, now, id);
       this.pruneBotScheduleRuns(id);

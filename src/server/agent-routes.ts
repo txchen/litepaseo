@@ -5,7 +5,7 @@ import { AgentPermissionResponseSchema, AgentProviderSwitchRequestSchema } from 
 import { UnknownHostError } from "./hosts.ts";
 import { withGenUiSystemPrompt } from "../shared/genui-prompt.ts";
 import { saveMessageImages } from "./message-images.ts";
-import { attachmentOwner, errorMessage, hostPath, isBotTarget, type App, type RouteContext } from "./route-context.ts";
+import { attachmentOwner, contextAttachments, errorMessage, hostPath, isBotTarget, type App, type RouteContext } from "./route-context.ts";
 import type {
   AgentConfigChange,
   AgentConfigOptions,
@@ -103,18 +103,7 @@ export function registerAgentRoutes(app: App, ctx: RouteContext) {
           ])
           .optional(),
         workspaceId: z.string().trim().min(1).max(200).optional(),
-        attachments: z
-          .array(
-            z.object({
-              type: z.literal("text"),
-              mimeType: z.literal("text/plain"),
-              contextKind: z.string().max(100).optional(),
-              title: z.string().max(300).nullable().optional(),
-              text: z.string().max(500_000),
-            }),
-          )
-          .max(5)
-          .optional(),
+        attachments: contextAttachments.optional(),
         attachmentIds: z
           .array(z.string().uuid())
           .max(4)

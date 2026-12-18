@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { BOARD_COLUMNS, type AgentSummary, type CardPatch, type MessageDeliveryMode } from "../shared/wire.ts";
 import { addBoardCard, commentBoardCard, updateCard } from "./board.ts";
+import { formatBotOnce } from "./bot-cron.ts";
 import { type BotDispatcher, excerpt, platformFromPath, type Origin } from "./bot-dispatcher.ts";
 import type { BotScheduler } from "./bot-scheduler.ts";
 import { supportsHostMessageQueue } from "./host-queue.ts";
@@ -11,6 +12,7 @@ import type { Driver, Hosts } from "./hosts.ts";
 import { messageDeliveryModes } from "./message-delivery.ts";
 import type { Store } from "./store.ts";
 
+const scheduleTime = "--cron <expr> | --every <30m|2h|1d> | --once <iso|+30m|+2h|+1d>";
 const scheduleOptions = "[--timezone <tz>] [--target dedicated|thread|current|new] [--thread <wsId>] [--provider <p>] [--model <m>] [--thinking <t>] [--mode <mode>]";
 const boardColumn = `[--column ${BOARD_COLUMNS.join("|")}]`;
 const boardFields = `${boardColumn} [--tag <t>]... [--tags <a,b>] [--description -|<text>]`;
@@ -21,9 +23,9 @@ export const catalog = [
   `board update <id> [--title <t>] ${boardFields} [--clear-tags] [--link-current | --link-host <h> --link-agent <id> | --unlink]`,
   "board comment <id> (--text -|<text> | --stdin)",
   "schedule list",
-  `schedule create --name <n> --cron <expr> ${scheduleOptions} [--max-runs <n>] [--expires-at <iso>] --prompt -`,
-  `schedule update <id> [--name <n>] [--cron <expr>] ${scheduleOptions} [--max-runs <n|none>] [--expires-at <iso|none>] [--prompt -]`,
-  "schedule pause <id>", "schedule resume <id>", "schedule delete <id>", "schedule run <id>",
+  `schedule create --name <n> (${scheduleTime}) ${scheduleOptions} [--max-runs <n>] [--expires-at <iso>] --prompt -`,
+  `schedule update <id> [--name <n>] [${scheduleTime}] ${scheduleOptions} [--max-runs <n|none>] [--expires-at <iso|none>] [--prompt -]`,
+  "schedule pause <id>", "schedule resume <id>", "schedule delete <id>", "schedule run <id>", "schedule stop <id>",
   "hosts", "projects [--host <id|label>]",
   "project add --host <h> --cwd <path>", "project create --host <h> --parent <path> --name <dir>",
   "project clone --host <h> --repo <owner/repo> --target <path> [--protocol https|ssh]",
@@ -176,13 +178,18 @@ export class BotCommands {
     });
     if (command.startsWith("schedule ")) {
       const id = input.id;
-      if (command === "schedule list") return this.store.botSchedules();
+      if (command === "schedule list") return this.scheduler.list();
       if (command !== "schedule create" && !id) throw new Error("Missing schedule ID");
       if (command === "schedule pause") return this.scheduler.pause(id!);
       if (command === "schedule resume") return this.scheduler.resume(id!);
       if (command === "schedule delete") return this.scheduler.delete(id!);
       if (command === "schedule run") return this.scheduler.run(id!, authorized);
+      if (command === "schedule stop") return this.scheduler.stop(id!);
       const patch: Record<string, unknown> = {};
+      const times = ["cron", "every", "once"].filter(key => flags.has(key));
+      if (times.length > 1 || (!id && !times.length)) throw new Error("Specify exactly one of --cron, --every or --once");
+      if (flags.has("every")) patch.cron = `@every ${get("every")}`;
+      if (flags.has("once")) patch.cron = formatBotOnce(get("once"));
       for (const key of ["name", "cron", "timezone", "provider", "model"]) if (flags.has(key)) patch[key] = get(key);
       if (flags.has("thinking")) patch.thinkingOptionId = get("thinking");
       if (flags.has("mode")) patch.modeId = get("mode");

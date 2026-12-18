@@ -36,6 +36,11 @@ export function isBotTarget({ hosts, store }: RouteContext, hostId: string, entr
   return hosts.isBotEntry(hostId, entry) || !!(id && (hosts.botWorkspaces.get(`${hostId}:${id}`) || store.botThread(id)?.hostId === hostId));
 }
 
+export const contextAttachments = z.array(z.object({
+  type: z.literal("text"), mimeType: z.literal("text/plain"), contextKind: z.string().max(100).optional(),
+  title: z.string().max(300).nullable().optional(), text: z.string().max(500_000),
+})).max(5);
+
 /** A path on a host (a cwd, a workspace file, a repository root): bounded, without NUL bytes. */
 export const hostPath = z.string().min(1).max(4096).refine((p) => !p.includes("\0"));
 

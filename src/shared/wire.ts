@@ -193,6 +193,7 @@ export interface BotThread {
   deletedAt: number | null;
 }
 export interface BotSchedule {
+  running?: boolean;
   id: string;
   name: string;
   cron: string;

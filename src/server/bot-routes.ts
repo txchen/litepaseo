@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { LABEL_COLORS, type BotMessage } from "../shared/wire.ts";
 import type { BotManager } from "./bot-manager.ts";
-import { hostPath, HttpError, type App, type RouteContext } from "./route-context.ts";
+import { contextAttachments, hostPath, HttpError, type App, type RouteContext } from "./route-context.ts";
+import { timelineTitle } from "./suggestion-routes.ts";
 import { eventStream } from "./sse.ts";
 import type { VersionedCollection } from "./versioned-collection.ts";
 
@@ -10,7 +11,8 @@ const launch = z.object({
   provider: name, model: z.string().trim().min(1).max(300), modeId: name.optional(), thinkingOptionId: name.optional(),
   providerOptions: z.record(z.string(), z.unknown()).optional(), enableGenUi: z.boolean().optional(),
 });
-const create = z.object({ title: name.default("New thread"), initialPrompt: z.string().max(100_000).optional() });
+const promptText = z.string().max(100_000).optional();
+const create = z.object({ title: name.optional(), initialPrompt: promptText, prompt: promptText, attachments: contextAttachments.optional() });
 
 function optionalJson(text: string): unknown {
   try { return JSON.parse(text || "{}"); }
@@ -30,7 +32,8 @@ function cursor<T>(collection: VersionedCollection<T>, generation?: string, sinc
   };
 }
 
-export function registerBotRoutes(app: App, { store, hosts, streamValidity, encodingOf }: RouteContext, bot: BotManager) {
+export function registerBotRoutes(app: App, ctx: RouteContext, bot: BotManager) {
+  const { store, hosts, streamValidity, encodingOf } = ctx;
   app.get("/api/bot", c => c.json(bot.state()));
   app.post("/api/bot/enable", async c => {
     const input = launch.extend({ hostId: name, botCwd: hostPath.default("~/.litepaseo-bot"), existing: z.boolean().default(false) }).strict().parse(await c.req.json());
@@ -56,8 +59,8 @@ export function registerBotRoutes(app: App, { store, hosts, streamValidity, enco
     return c.json({ ok: true });
   });
   app.post("/api/bot/threads", async c => {
-    const { title, initialPrompt } = create.parse(optionalJson(await c.req.text()));
-    return c.json(await bot.newThread(title, initialPrompt), 201);
+    const { title, initialPrompt, prompt, attachments } = create.parse(optionalJson(await c.req.text()));
+    return c.json(await bot.newThread(title, prompt ?? initialPrompt, { attachments }), 201);
   });
   app.get("/api/bot/threads/archived", c => {
     const { limit, offset } = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().nonnegative().default(0) }).parse(c.req.query());
@@ -100,17 +103,34 @@ export function registerBotRoutes(app: App, { store, hosts, streamValidity, enco
   const update = (ws: string, change: Parameters<BotManager["update"]>[1], options?: z.infer<typeof removal>) =>
     bot.exclusive(ws, () => bot.update(ws, change, options));
   app.post("/api/bot/threads/:ws/title", async c => c.json(await update(c.req.param("ws"), z.object({ title: name }).parse(await c.req.json()))));
+  app.post("/api/bot/threads/:ws/auto-title", async c => {
+    const ws = c.req.param("ws");
+    const { agentId } = z.object({ agentId: name.optional() }).parse(optionalJson(await c.req.text()));
+    const { hostId } = bot.enabled();
+    const thread = bot.threads.get(ws);
+    if (!thread || thread.hostId !== hostId) throw new HttpError(404, "Bot thread not found.");
+    const agent = hosts.botAgents.snapshot().filter(a => a.hostId === hostId && a.workspaceId === ws && (!agentId || a.id === agentId))
+      .sort((a, b) => b.activityAt - a.activityAt)[0];
+    if (!agent) throw new HttpError(409, "No active agent in this Bot thread.");
+    const title = await timelineTitle(c, ctx, hostId, agent.id);
+    if (typeof title !== "string") return title;
+    if (bot.threads.get(ws)?.title !== thread.title || bot.enabled().hostId !== hostId)
+      throw new HttpError(409, "Bot thread changed while generating a title.");
+    await update(ws, { title });
+    return c.json({ title, previousTitle: thread.title });
+  });
   app.post("/api/bot/threads/:ws/pin", async c => c.json(await update(c.req.param("ws"), z.object({ pinned: z.boolean() }).parse(await c.req.json()))));
   app.post("/api/bot/threads/:ws/archive", async c => c.json(await update(c.req.param("ws"), "archive", removal.parse(optionalJson(await c.req.text())))));
   app.post("/api/bot/threads/:ws/restore", async c => c.json(await update(c.req.param("ws"), "restore")));
   app.delete("/api/bot/threads/:ws", async c => c.json(await update(c.req.param("ws"), "delete", removal.parse(optionalJson(await c.req.text())))));
-  app.get("/api/bot/schedules", c => c.json(store.botSchedules()));
+  app.get("/api/bot/schedules", c => c.json(bot.scheduler.list()));
   app.post("/api/bot/schedules", async c => c.json(bot.scheduler.write(await c.req.json()), 201));
   app.patch("/api/bot/schedules/:id", async c => c.json(bot.scheduler.write(await c.req.json(), c.req.param("id"))));
   app.delete("/api/bot/schedules/:id", c => c.json(bot.scheduler.delete(c.req.param("id"))));
   app.post("/api/bot/schedules/:id/pause", c => c.json(bot.scheduler.pause(c.req.param("id"))));
   app.post("/api/bot/schedules/:id/resume", c => c.json(bot.scheduler.resume(c.req.param("id"))));
   app.post("/api/bot/schedules/:id/run", async c => c.json(await bot.scheduler.run(c.req.param("id"))));
+  app.post("/api/bot/schedules/:id/stop", async c => c.json(await bot.scheduler.stop(c.req.param("id"))));
   app.get("/api/bot/schedules/:id/logs", c => {
     const id = c.req.param("id");
     if (!store.botSchedule(id)) throw new HttpError(404, "Schedule not found.");

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { buildBotSystemPrompt } from "../shared/bot-prompt.ts";
-import { laneOf, type AgentSummary, type BotConfig, type BotLaunch, type BotSchedule, type BotState, type BotSummary, type BotThread } from "../shared/wire.ts";
+import { AGENT_STATE_PRIORITY, laneOf, type AgentState, type BotConfig, type BotLaunch, type BotSchedule, type BotState, type BotSummary, type BotThread, type ForkContextAttachment } from "../shared/wire.ts";
 import { BotBridge } from "./bot-bridge.ts";
 import { BotCommands, checkVersion } from "./bot-commands.ts";
 import { BotDispatcher } from "./bot-dispatcher.ts";
@@ -26,8 +26,7 @@ export class BotManager {
   private readonly hosts: Hosts;
   private readonly listeners = new Set<() => void>();
   private readonly stops: (() => void)[];
-  private readonly lanes = new Map<string, ReturnType<typeof laneOf>>();
-  private readonly counts = { needs_input: 0, running: 0, review: 0 };
+  private readonly botAgentKeys = new Set<string>();
   private readonly pending = new Set<string>();
   private disposed = false;
 
@@ -58,19 +57,12 @@ export class BotManager {
       if (this.threads.seq !== seq) this.changed();
     }), hosts.onTransition((prev, next) => {
       const key = (next ?? prev!).key;
-      const before = this.lanes.get(key);
-      if (before && before !== "done") this.counts[before]--;
-      this.lanes.delete(key);
-      if (next && hosts.botAgents.get(key)) this.count(next);
-      else if (!before) return;
+      const had = this.botAgentKeys.delete(key);
+      if (next && hosts.botAgents.get(key)) this.botAgentKeys.add(key);
+      else if (!had) return;
       this.changed();
     })];
     if (this.config) void this.activate(this.config);
-  }
-  private count(agent: AgentSummary) {
-    const lane = laneOf(agent.state);
-    this.lanes.set(agent.key, lane);
-    if (lane !== "done") this.counts[lane]++;
   }
   private changed() { notifyListeners(this.listeners); }
   onChange(fn: () => void) {
@@ -99,10 +91,32 @@ export class BotManager {
   summary(): BotSummary {
     const enabled = !!this.config?.enabled;
     const problem = this.config?.enabled && this.problem(this.config.hostId);
-    const dispatchedNeedsInput = this.dispatcher.needsInput;
-    const counts = { ...this.counts };
-    counts.needs_input += dispatchedNeedsInput;
-    counts.running += this.dispatcher.running;
+    const counts = { needs_input: 0, running: 0, review: 0 };
+    let dispatchedNeedsInput = 0;
+    if (enabled) {
+      // Count once per active Bot thread so a running/waiting thread and its workers do not double-count.
+      const own = new Map<string, AgentState>();
+      for (const t of this.threads.snapshot()) own.set(t.workspaceId, t.unread ? "unread" : "done");
+      for (const a of this.hosts.botAgents.snapshot()) {
+        if (!a.workspaceId || !own.has(a.workspaceId)) continue;
+        const state = a.state === "done" && a.unread ? "unread" : a.state;
+        if (AGENT_STATE_PRIORITY[state] < AGENT_STATE_PRIORITY[own.get(a.workspaceId)!]) own.set(a.workspaceId, state);
+      }
+      const dispatch = new Map<string, "needs_input" | "waiting">();
+      for (const d of this.dispatcher.views.snapshot()) {
+        if (d.notifyOnFinish === false || d.callbackStatus === "detached" || d.settledAt || (d.outcome !== "queued" && d.outcome !== "running")) continue;
+        if (!own.has(d.botWorkspaceId)) continue;
+        if (d.state === "needs_input") dispatch.set(d.botWorkspaceId, "needs_input");
+        else if (!dispatch.has(d.botWorkspaceId)) dispatch.set(d.botWorkspaceId, "waiting");
+      }
+      for (const [id, ownState] of own) {
+        const dState = dispatch.get(id);
+        const effective = dState && AGENT_STATE_PRIORITY[dState] < AGENT_STATE_PRIORITY[ownState] ? dState : ownState;
+        const lane = laneOf(effective);
+        if (lane !== "done") counts[lane]++;
+        if (effective === "needs_input" && ownState !== "needs_input") dispatchedNeedsInput++;
+      }
+    }
     return { type: "bot-summary", enabled, dispatchedNeedsInput, counts, alerts: [...(problem ? [problem] : []), ...this.scheduler.alerts.values()] };
   }
   private publishThread(t: BotThread) {
@@ -251,11 +265,14 @@ export class BotManager {
       systemPrompt: buildBotSystemPrompt(config), env: { LITEPASEO_BOT_COOKIE: cookie }, initialPrompt };
     return { agent, cookie };
   }
-  async newThread(title: string, initialPrompt?: string, scheduled?: { schedule: BotSchedule; runId: string; messageId: string }) {
+  async newThread(title = "New thread", prompt?: string, options: {
+    attachments?: ForkContextAttachment[]; scheduled?: { schedule: BotSchedule; runId: string; messageId: string };
+  } = {}) {
+    const { attachments, scheduled } = options;
     const config = this.enabled();
     const { hostId, botCwd } = config;
     const workspaceId = `wks_${randomBytes(8).toString("hex")}`;
-    const { agent, cookie } = this.launch(config, initialPrompt, scheduled?.schedule);
+    const { agent, cookie } = this.launch(config, prompt, scheduled?.schedule);
     const scheduleId = scheduled?.schedule.targetMode === "dedicated" ? scheduled.schedule.id : null;
     const driver = this.driver(hostId);
     // Persist the creation identity before the RPC. An uncertain outcome must never enroll a different agent.
@@ -265,7 +282,7 @@ export class BotManager {
     let thread: BotThread;
     try {
       const result = await driver.createWorkspace({ workspaceId, idempotencyKey: agent.agentId, background: true, title, metadata: agent.metadata,
-        source: { kind: "directory", path: botCwd }, agent: scheduled ? { ...agent, clientMessageId: scheduled.messageId } : agent });
+        source: { kind: "directory", path: botCwd }, agent: { ...agent, attachments, clientMessageId: scheduled?.messageId } });
       this.current(config);
       if (result.error || result.workspace?.id !== workspaceId || result.agent?.id !== agent.agentId)
         throw new HttpError(409, result.error || "Bot thread creation failed.");

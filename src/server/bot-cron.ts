@@ -1,7 +1,40 @@
 import { parseCronExpression, validateCronExpression } from "@getpaseo/protocol/schedule/cron-expression";
+import { z } from "zod";
 import { HttpError } from "./route-context.ts";
 
 const minute = 60_000, day = 1440 * minute;
+
+export const MISSED_RUN_GRACE_MS = 5 * minute;
+const timestamp = z.iso.datetime({ offset: true });
+
+function durationMs(value: string) {
+  const match = /^([1-9]\d*)([mhd])$/.exec(value);
+  if (!match) throw new HttpError(400, "Expected a positive duration such as 30m, 2h or 1d.");
+  return Number(match[1]) * (match[2] === "d" ? day : match[2] === "h" ? 60 * minute : minute);
+}
+
+export function formatBotOnce(value: string, now = Date.now()) {
+  if (!value.startsWith("+")) return `@once ${value}`;
+  const target = new Date(now + durationMs(value.slice(1)));
+  if (!Number.isFinite(target.getTime())) throw new HttpError(400, "Invalid relative run time.");
+  return `@once ${target.toISOString()}`;
+}
+
+export function parseBotSchedule(cron: string) {
+  if (cron.startsWith("@every ")) {
+    const intervalMs = durationMs(cron.slice(7));
+    if (intervalMs > 30 * day) throw new HttpError(400, "Interval must be between 1m and 30d.");
+    return { kind: "interval", intervalMs } as const;
+  }
+  if (cron.startsWith("@once ")) {
+    const iso = cron.slice(6).replace(/(T\d{2}:\d{2})(?=Z|[+-])/, "$1:00");
+    if (!timestamp.safeParse(iso).success) throw new HttpError(400, "Expected an ISO timestamp with Z or a timezone offset.");
+    return { kind: "once", targetMs: Date.parse(iso) } as const;
+  }
+  const error = validateCronExpression(cron);
+  if (error) throw new HttpError(400, error);
+  return { kind: "cron", fields: parseCronExpression(cron) } as const;
+}
 
 function wallClock(timeZone: string) {
   let formatter: Intl.DateTimeFormat;
@@ -18,11 +51,16 @@ function wallClock(timeZone: string) {
   };
 }
 
-/** First UTC minute strictly after `after`. A repeated local minute belongs to its earlier occurrence. */
-export function nextBotRun(cron: string, after: number, timezone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
-  const error = validateCronExpression(cron);
-  if (error) throw new HttpError(400, error);
-  const fields = parseCronExpression(cron), wall = wallClock(timezone);
+/** Strictly after `after`, except initial scheduling admits a recently missed one-time slot.
+ * A repeated local cron minute belongs to its earlier occurrence. */
+export function nextBotRun(cron: string, after: number, timezone = Intl.DateTimeFormat().resolvedOptions().timeZone, { initial = false } = {}) {
+  const parsed = parseBotSchedule(cron);
+  if (parsed.kind === "interval") return after + parsed.intervalMs;
+  if (parsed.kind === "once") {
+    const eligible = initial ? after - parsed.targetMs <= MISSED_RUN_GRACE_MS : after < parsed.targetMs;
+    return eligible ? parsed.targetMs : null;
+  }
+  const { fields } = parsed, wall = wallClock(timezone);
   const [, , domRaw, , dowRaw] = cron.trim().split(/\s+/);
   const domWild = domRaw === "*", dowWild = dowRaw === "*";
   const end = new Date(after);

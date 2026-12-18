@@ -4,8 +4,8 @@ import type { BotThread } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
 import { useMenu } from "./use-menu.ts";
 
-export type BotThreadAction = "pin" | "rename" | "labels" | "read" | "unread" | "select" | "archive" | "delete";
-const props = defineProps<{ thread: BotThread; unread: boolean; at: { x: number; y: number } }>();
+export type BotThreadAction = "pin" | "rename" | "auto-title" | "fork" | "labels" | "read" | "unread" | "select" | "archive" | "delete";
+const props = defineProps<{ thread: BotThread; autoTitleReady: boolean; hasAgent: boolean; unread: boolean; at: { x: number; y: number } }>();
 const emit = defineEmits<{ close: []; pick: [action: BotThreadAction, thread: BotThread] }>();
 const element = ref<HTMLElement | null>(null);
 const { position } = useMenu(element, props.at, () => emit("close"));
@@ -21,6 +21,8 @@ function pick(action: BotThreadAction) {
     <div class="menu-title">{{ thread.title }}</div>
     <button role="menuitem" @click="pick('pin')"><Icon name="pin" :size="14" />{{ thread.pinned ? 'Unpin' : 'Pin' }}</button>
     <button role="menuitem" @click="pick('rename')"><Icon name="edit" :size="14" />Rename…</button>
+    <button v-if="autoTitleReady" role="menuitem" :disabled="!hasAgent" @click="pick('auto-title')"><Icon name="sparkle" :size="14" />Auto-title</button>
+    <button role="menuitem" :disabled="!hasAgent" @click="pick('fork')"><Icon name="branch" :size="14" />Fork…</button>
     <button role="menuitem" @click="pick('labels')"><Icon name="layers" :size="14" />Labels…</button>
     <button v-if="unread" role="menuitem" @click="pick('read')"><Icon name="check" :size="14" />Mark read</button>
     <button v-else role="menuitem" @click="pick('unread')"><Icon name="dot" :size="14" />Mark unread</button>

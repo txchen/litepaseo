@@ -16,7 +16,7 @@ import { Store } from "../src/server/store.ts";
 import type { BotSchedule, BotScheduleRun } from "../src/shared/wire.ts";
 import { daemon } from "./bot-daemon.ts";
 
-const next = (cron: string, from: string, zone = "UTC") => new Date(nextBotRun(cron, Date.parse(from), zone)).toISOString();
+const next = (cron: string, from: string, zone = "UTC") => new Date(nextBotRun(cron, Date.parse(from), zone)!).toISOString();
 test("Bot cron: h23 midnight, numeric fields, Vixie DOM/DOW OR, strict validation and bounded search", () => {
   assert.equal(next("0 0 * * *", "2026-02-01T18:29:59Z", "Asia/Kolkata"), "2026-02-01T18:30:00.000Z");
   assert.equal(next("0 0 10 * 0", "2026-02-01"), "2026-02-08T00:00:00.000Z");
@@ -418,6 +418,8 @@ test("Bot schedules REST: runtime target removal appears on both streams", async
 
 test("lpbot.mjs schedule list/create --target current/update/pause/resume/run/delete via the authenticated mailbox", async t => {
   const { bot, cwd, store } = await httpFixture(t);
+  const canceled: string[] = [];
+  Object.assign(bot.driver, { cancelAgent: async (id: string) => canceled.push(id) });
   async function command(argv: string[], stdin = "", expectedError?: RegExp) {
     const child = spawn(process.execPath, [".local/bin/lpbot.mjs", "schedule", ...argv], { cwd,
       env: { ...process.env, PASEO_AGENT_ID: agentId, LITEPASEO_BOT_COOKIE: cookie } });
@@ -452,5 +454,97 @@ test("lpbot.mjs schedule list/create --target current/update/pause/resume/run/de
   const manual = await command(["run", s.id]);
   assert.equal(manual.outcome, "running"); assert.equal(manual.scheduledFor, null);
   assert.equal(bot.state.launches[0].agent.model, "report"); assert.equal(bot.state.launches[0].agent.initialPrompt, "New");
+  assert.deepEqual(await command(["stop", s.id]), { stopped: 1 });
+  assert.deepEqual(canceled, [manual.botAgentId]);
+  assert.equal(store.botScheduleRun(manual.id)?.error, "Stopped by user");
+  await command(["stop", s.id], "", /No active run/);
+  await command(["update", s.id, "--every", "15m", "--cron", job.cron], "", /exactly one/);
+  await command(["create", "--name", "bad", "--every", "15m", "--once", "+2h", "--prompt", job.prompt], "", /exactly one/);
+  assert.equal((await command(["update", s.id, "--every", "15m"])).cron, "@every 15m");
+  const before = Date.now();
+  const reminder = await command(["create", "--name", "once", "--once", "+2h", "--prompt", job.prompt]);
+  assert.ok(reminder.nextRunAt >= before + 7_200_000 && reminder.nextRunAt <= Date.now() + 7_200_000);
+  assert.equal(reminder.cron, `@once ${new Date(reminder.nextRunAt).toISOString()}`);
+  assert.equal((await command(["update", s.id, "--once", "2099-01-01T00:00:00Z"])).cron, "@once 2099-01-01T00:00:00Z");
   await command(["delete", s.id]); assert.equal(store.botSchedule(s.id), undefined);
+});
+
+test("Bot schedule expressions validate bounded intervals and absolute one-time timestamps", () => {
+  for (const [duration, minutes] of [["1m", 1], ["30m", 30], ["2h", 120], ["30d", 43_200]] as const)
+    assert.equal(nextBotRun(`@every ${duration}`, 123), 123 + minutes * 60_000);
+  for (const invalid of ["0m", "-2h", "1.5d", "1s", "1m 2h", "31d", "721h", "43201m", "01m", " 1d"])
+    assert.throws(() => nextBotRun(`@every ${invalid}`, 0));
+  for (const invalid of ["2026-02-29T09:00:00Z", "2026-02-01T09:00:00", "2026-01-01", "2026-02-01T09:00:00+25:00", "+2h"])
+    assert.throws(() => nextBotRun(`@once ${invalid}`, 0));
+  const cron = "@once 2026-12-18T11:00:00-08:00", target = Date.parse("2026-12-18T19:00:00Z");
+  assert.equal(nextBotRun(cron, target - 1), target);
+  assert.equal(nextBotRun(cron, target), null);
+  assert.equal(nextBotRun(cron, target + 300_000, "UTC", { initial: true }), target);
+  assert.equal(nextBotRun(cron, target + 300_001, "UTC", { initial: true }), null);
+});
+
+test("BotScheduler consumes a one-time slot exactly once, including grace, without counting a manual run", async t => {
+  const { scheduler, store, logs, finish } = await fixture(t);
+  const target = Date.now() + 60_000;
+  const once = (at: number) => scheduler.write({ ...job, targetMode: "new", cron: `@once ${new Date(at).toISOString()}` });
+  const s = once(target), missed = once(target - 1);
+  const manual = (await scheduler.run(s.id))!;
+  await finish(manual);
+  assert.equal(store.botSchedule(s.id)?.nextRunAt, target);
+  await scheduler.tick(target + 300_000);
+  const run = logs(s)[0];
+  assert.equal(run.scheduledFor, target);
+  assert.equal(scheduler.views.get(s.id)?.running, true);
+  for (const { id } of [s, missed]) {
+    assert.equal(store.botSchedule(id)?.status, "completed");
+    assert.equal(store.botSchedule(id)?.nextRunAt, null);
+  }
+  await finish(run);
+  assert.equal(scheduler.views.get(s.id)?.running, false);
+  assert.equal(store.botSchedule(s.id)?.runCount, 1);
+  await scheduler.tick(target + 360_000);
+  assert.equal(logs(s).length, 2);
+  assert.equal(logs(missed).length, 0);
+  const expired = once(Date.now() - 600_000);
+  assert.equal(expired.status, "completed");
+  assert.throws(() => scheduler.resume(expired.id), /new run time/);
+});
+
+test("Bot schedules REST + SSE: stop cancels every active run, settles failures and rejects a repeat", async t => {
+  const { http, stream, store, bot } = await httpFixture(t);
+  const canceled: string[] = [];
+  Object.assign(bot.driver, { cancelAgent: async (id: string) => { canceled.push(id); throw new Error("gone"); } });
+  const s = await http("schedules", "POST", { ...job, targetMode: "new", cron: "@every 2h" }, 201), path = `schedules/${s.id}`;
+  const runs = [await http(path + "/run", "POST"), await http(path + "/run", "POST")];
+  assert.equal((await http("schedules"))[0].running, true);
+  assert.match(await stream("/api/bot/stream", "schedules"), /"running":true/);
+  assert.deepEqual(await http(path + "/stop", "POST"), { stopped: 2 });
+  assert.deepEqual(canceled, runs.map(r => r.botAgentId));
+  for (const r of store.botScheduleLogs(s.id)) {
+    assert.equal(r.outcome, "failed"); assert.equal(r.error, "Stopped by user"); assert.ok(r.endedAt);
+  }
+  assert.equal(store.botSchedule(s.id)?.nextRunAt, s.nextRunAt);
+  assert.match(await stream("/api/bot/stream", "schedules"), /"running":false/);
+  await http(path + "/stop", "POST", undefined, 409);
+});
+
+test("BotScheduler recovery releases stale maxRuns reservations after 12h but keeps a live turn", async t => {
+  const { scheduler, store, bot } = await fixture(t);
+  const s = scheduler.write({ ...job, maxRuns: 1, targetMode: "new" });
+  const old = Date.now() - 12 * 3_600_000 - 1;
+  store.saveBotSchedule({ ...s, nextRunAt: old });
+  const claim = store.claimBotSchedule(s.id, old, Date.now() + 60_000, old)!;
+  store.bindBotScheduleRun(claim.id, workspaceId, agentId);
+  scheduler.configure(store.botConfig()!);
+  await until(() => bot.state.confirmations);
+  assert.equal(store.botScheduleRun(claim.id)?.outcome, "running");
+  assert.equal(scheduler.views.get(s.id)?.running, true);
+  bot.state.fetch = { agent: { status: "idle", waitingOn: 1 } };
+  scheduler.configure(store.botConfig()!);
+  await until(() => store.botScheduleRun(claim.id)?.endedAt);
+  assert.equal(store.botScheduleRun(claim.id)?.outcome, "uncertain");
+  assert.equal(store.botScheduleRun(claim.id)?.error, "Timed out after 12h without confirmed completion");
+  assert.equal(scheduler.views.get(s.id)?.running, false);
+  await scheduler.tick(store.botSchedule(s.id)!.nextRunAt!);
+  assert.equal(store.botScheduleLogs(s.id)[0].outcome, "running");
 });

@@ -4,6 +4,9 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
+import { expandBotLearnSlashPrompt } from "../src/shared/bot-prompt.ts";
+import { expandComposerSlashPrompt } from "../src/web/composer-input.ts";
+import { splitUserSystemEnvelopes } from "../src/web/structured-content.ts";
 import { createApp } from "../src/server/app.ts";
 import { BotManager } from "../src/server/bot-manager.ts";
 import { BotRepo, mergeProjects, resolveBotHome } from "../src/server/bot-repo.ts";
@@ -30,7 +33,7 @@ test("projects.md preserves prose, distinct hosts, escaping and offline rows, wi
   assert.throws(() => mergeProjects("<!-- litepaseo:projects:start -->\nnotes", sources), /markers/);
 });
 
-function fixture(t: TestContext, setup?: (store: Store) => void) {
+function fixture(t: TestContext, setup?: (store: Store) => void, options?: Parameters<typeof createApp>[4]) {
   const home = mkdtempSync(join(tmpdir(), "lp-bot-"));
   const store = new Store(home), hosts = new Hosts();
   setup?.(store);
@@ -146,6 +149,7 @@ function fixture(t: TestContext, setup?: (store: Store) => void) {
   attach();
   const pushes: { title: string; url: string }[] = [];
   const app = createApp(store, hosts, "test", home, {
+    ...options,
     pushSender: { send: async (_sub, data) => { pushes.push(JSON.parse(data)); } },
   });
   t.after(async () => { app.dispose(); await hosts.close(); store.close(); rmSync(home, { recursive: true, force: true }); });
@@ -174,6 +178,66 @@ function fixture(t: TestContext, setup?: (store: Store) => void) {
   return { request, enable, stream, hostId, hosts, store, app, driver, api, files, dirs, calls, subscriptions, info, observers, pushes, agent,
     cancel: (v: boolean) => { canceled = v; }, conflict: () => { conflict = true; }, transient: (p: string) => { transient = p; } };
 }
+
+test("Bot composer expands /learn only in Bot threads, with a foldable notice and optional focus", () => {
+  for (const raw of ["/learned", "please /learn", "/Learn"]) assert.deepEqual(expandBotLearnSlashPrompt(raw), { expanded: false, text: raw });
+  assert.match(expandBotLearnSlashPrompt("/learn").text, /^Save this task.*\n\n<system-notice kind="bot-learn"/);
+  const raw = "/learn Release checks\nfor macOS";
+  assert.deepEqual(expandComposerSlashPrompt(raw, false, false), { expanded: false, text: raw });
+  const result = expandComposerSlashPrompt(raw, true, true);
+  assert.ok(result.expanded);
+  const segments = splitUserSystemEnvelopes(result.text);
+  assert.deepEqual(segments?.[0], { type: "text", text: "Release checks\nfor macOS" });
+  assert.equal(segments?.[1].type, "system");
+  assert.match(result.text, /skills\/<kebab-name>\.md/);
+  assert.match(result.text, /Never write secrets or credentials/);
+  assert.match(result.text, /git add -- <files> && git commit -m "\.\.\." -- <files>/);
+  for (const bot of [false, true]) assert.match(expandComposerSlashPrompt("/ui demo", bot, true).text, /kind="ui-hint"/);
+});
+
+test("Bot thread auto-title uses shared AI helper, validates membership and publishes Paseo and SQLite changes", async t => {
+  const f = fixture(t, undefined, {
+    pi: { detect: async () => ({ available: true, models: [] }), complete: async ({ input }) => {
+      assert.deepEqual(JSON.parse(input).conversation, [{ role: "assistant", text: "answer" }]);
+      return '{"title":"Pi title"}';
+    } },
+    fetch: async () => Response.json({ choices: [{ message: { content: '{"title":"API title"}' } }] }),
+  });
+  const { thread } = await f.enable(), ws = thread.workspaceId;
+  const route = `/bot/threads/${ws}/auto-title`;
+  const timeline = t.mock.method(f.driver, "fetchAgentTimeline");
+  const agentId = f.calls[0].agent.agentId;
+  await f.request(route, "POST", {}, 409);
+  await f.request("/next-suggestion", "PUT", { provider: "pi", autoTitle: true });
+  await f.request(route, "POST", { agentId: "plain" }, 409);
+  assert.equal(timeline.mock.callCount(), 0);
+  assert.deepEqual(await f.request(route, "POST"), { title: "Pi title", previousTitle: thread.title });
+  assert.deepEqual(timeline.mock.calls[0].arguments, [agentId, { direction: "tail", limit: 200, projection: "projected", wholeTurns: false }]);
+  assert.deepEqual(f.calls.at(-1), { id: ws, title: "Pi title" });
+  assert.equal(f.store.botThread(ws)?.title, "Pi title");
+  assert.match(await f.stream("/bot/stream", "threads"), /"title":"Pi title"/);
+  await f.request("/next-suggestion", "PUT", { provider: "openai", apiKey: "fake", autoTitle: true });
+  assert.deepEqual(await f.request(route, "POST", { agentId }), { title: "API title", previousTitle: "Pi title" });
+  await f.request(`/bot/threads/${ws}/title`, "POST", { title: "Pi title" });
+  assert.equal(f.store.botThread(ws)?.title, "Pi title");
+});
+
+test("Fork Bot thread launches with bounded text context, title and initial prompt", async t => {
+  const f = fixture(t);
+  await f.enable();
+  const context = { type: "text", mimeType: "text/plain", title: "Conversation", contextKind: "fork", text: "captured" };
+  for (const attachments of [Array(6).fill(context), [{ ...context, text: "x".repeat(500_001) }], [{ ...context, type: "file" }]])
+    await f.request("/bot/threads", "POST", { attachments }, 400);
+  assert.equal(f.calls.length, 1);
+  const title = "Fork · Report", prompt = "Check the results";
+  const attachments = [context, ...Array(4).fill({ ...context, text: "x".repeat(500_000) })];
+  const thread = await f.request("/bot/threads", "POST", { title, prompt, attachments }, 201);
+  assert.equal(thread.title, title);
+  const launch = f.calls.at(-1);
+  assert.equal(launch.title, title);
+  assert.equal(launch.agent.initialPrompt, prompt);
+  assert.deepEqual(launch.agent.attachments, attachments);
+});
 
 test("capabilities, non-destructive seeding, protected lazy files, optimistic sync and Git", async t => {
   const f = fixture(t);

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getAgentWaitingOn } from "@getpaseo/protocol/agent-state-bucket";
 import { z } from "zod";
 import { scheduleAlert, type AgentSummary, type BotConfig, type BotSchedule, type BotScheduleRun, type TimelineCursor } from "../shared/wire.ts";
-import { nextBotRun } from "./bot-cron.ts";
+import { MISSED_RUN_GRACE_MS, nextBotRun } from "./bot-cron.ts";
 import type { BotManager } from "./bot-manager.ts";
 import { supportsHostMessageQueue } from "./host-queue.ts";
 import type { Hosts } from "./hosts.ts";
@@ -12,6 +12,7 @@ import type { ServerSendQueue } from "./send-queue.ts";
 import type { Store } from "./store.ts";
 import { VersionedCollection } from "./versioned-collection.ts";
 
+const STALE_RUN_MS = 12 * 3_600_000;
 const name = z.string().trim().min(1).max(200);
 const scheduleInput = z.object({
   name, cron: name, timezone: name.optional(), prompt: z.string().max(262144).refine(s => !!s.trim(), "Missing prompt"),
@@ -61,10 +62,10 @@ export class BotScheduler {
     this.config = config?.enabled ? config : undefined;
     this.generation = undefined;
     this.active.clear();
+    if (this.config) for (const run of this.store.runningBotSchedules()) this.active.set(run.id, { ...run, baseline: run.startedAt });
     for (const s of this.store.botSchedules()) this.publish(s);
     this.changed();
     if (!this.config) return;
-    for (const run of this.store.runningBotSchedules()) this.active.set(run.id, { ...run, baseline: run.startedAt });
     this.timer = setInterval(() => void this.tick().catch(failed), 15_000);
     this.timer.unref();
     this.connection();
@@ -77,8 +78,14 @@ export class BotScheduler {
     this.generation = generation;
     if (generation) void this.tick(Date.now(), true).catch(failed);
   }
+  list() {
+    return this.store.botSchedules().map(s => ({ ...s, running: this.views.get(s.id)?.running ?? false }));
+  }
+  private view(s: BotSchedule) {
+    return { ...s, running: [...this.active.values()].some(run => run.scheduleId === s.id) };
+  }
   private publish(s: BotSchedule) {
-    this.views.set(s.id, s);
+    this.views.set(s.id, this.view(s));
     const alert = scheduleAlert(s);
     if (alert) this.alerts.set(s.id, alert);
     else this.alerts.delete(s.id);
@@ -106,12 +113,14 @@ export class BotScheduler {
     if (!id || !this.available(id) || this.bot.pendingThread(id)) throw new HttpError(409, "Choose an active Bot thread.");
   }
   private save(s: BotSchedule) {
-    if (exhausted(s, s.updatedAt)) { s.status = "completed"; s.pauseReason = null; }
+    if (exhausted(s, s.updatedAt) || (s.status === "active" && s.nextRunAt === null && s.cron.startsWith("@once "))) {
+      s.status = "completed"; s.pauseReason = null;
+    }
     if (s.status !== "active") s.nextRunAt = null;
     this.store.saveBotSchedule(s);
     this.publish(s);
     this.changed();
-    return s;
+    return this.views.get(s.id)!;
   }
   write(input: unknown, id?: string) {
     this.bot.enabled();
@@ -132,21 +141,23 @@ export class BotScheduler {
       if (s.targetWorkspaceId) throw new HttpError(400, "Only thread targets accept a workspace ID.");
       s.targetWorkspaceId = s.targetMode === "dedicated" && prev?.targetMode === "dedicated" ? prev.targetWorkspaceId : null;
     }
-    const next = nextBotRun(s.cron, now, s.timezone);
+    const next = nextBotRun(s.cron, now, s.timezone, { initial: true });
     if (!prev || prev.cron !== s.cron || prev.timezone !== s.timezone) s.nextRunAt = next;
     if (s.pauseReason === "target_thread_removed" && (!keepThread || s.targetWorkspaceId !== prev?.targetWorkspaceId)) s.pauseReason = null;
     return this.save(s);
   }
   pause(id: string) {
     const s = this.get(id);
-    return s.status !== "active" ? s : this.save({ ...s, status: "paused", pauseReason: null, updatedAt: Date.now() });
+    return s.status !== "active" ? this.view(s) : this.save({ ...s, status: "paused", pauseReason: null, updatedAt: Date.now() });
   }
   resume(id: string) {
     const s = this.get(id), now = Date.now();
-    if (s.status === "active") return s;
+    if (s.status === "active") return this.view(s);
     if (exhausted(s, now)) throw new HttpError(409, "Review the run limit or expiry before resuming.");
     if (s.targetMode === "thread") this.checkTarget(s.targetWorkspaceId);
-    return this.save({ ...s, status: "active", pauseReason: null, nextRunAt: nextBotRun(s.cron, now, s.timezone), updatedAt: now });
+    const nextRunAt = nextBotRun(s.cron, now, s.timezone, { initial: s.status !== "completed" });
+    if (nextRunAt === null) throw new HttpError(409, "Choose a new run time before resuming.");
+    return this.save({ ...s, status: "active", pauseReason: null, nextRunAt, updatedAt: now });
   }
   delete(id: string) {
     this.get(id);
@@ -158,15 +169,29 @@ export class BotScheduler {
     return { ok: true };
   }
   run(id: string, authorized?: () => void) { return this.trigger(this.get(id), Date.now(), true, authorized); }
+  async stop(id: string) {
+    this.get(id);
+    const runs = [...this.active.values()].filter(run => run.scheduleId === id);
+    if (!runs.length) throw new HttpError(409, "No active run for this schedule.");
+    const { hostId } = this.bot.enabled();
+    // Settle before cancellation can publish an idle transition or race a pending inspection.
+    for (const run of runs) this.finish(run.id, "failed", "Stopped by user");
+    if (this.hosts.state(hostId) === "connected") {
+      await Promise.allSettled(runs.map(async run => {
+        if (run.botAgentId) await this.hosts.get(hostId).driver.cancelAgent(run.botAgentId);
+      }));
+    }
+    return { stopped: runs.length };
+  }
   async tick(now = Date.now(), recovery = false) {
     const config = this.config;
     if (!config) return;
-    if (this.hosts.syncedGeneration(config.hostId) && this.active.size) {
+    if (this.active.size) {
       const runs = [...this.active.values()].values();
       await Promise.all(Array.from({ length: 4 }, async () => {
         for (const run of runs) {
           if (this.config !== config) return;
-          await this.inspect(run, recovery).catch(failed);
+          await this.inspect(run, recovery, now).catch(failed);
         }
       }));
     }
@@ -176,14 +201,18 @@ export class BotScheduler {
       try {
         if (s.status === "completed" || this.triggering.has(s.id)) continue;
         if (exhausted(s, now)) { this.save({ ...s, updatedAt: now }); continue; }
+        if (s.cron.startsWith("@once ") && nextBotRun(s.cron, now, s.timezone, { initial: true }) === null) {
+          this.save({ ...s, status: "completed", pauseReason: null, updatedAt: now });
+          continue;
+        }
         if (s.status !== "active") continue;
         if (s.targetMode === "thread" && s.targetWorkspaceId && this.bot.pendingThread(s.targetWorkspaceId)) continue;
         if (s.targetMode === "thread" && this.hosts.syncedGeneration(config.hostId) && !this.available(s.targetWorkspaceId)) {
           this.save({ ...s, status: "paused", pauseReason: "target_thread_removed", updatedAt: now });
           continue;
         }
-        if (s.nextRunAt === null || now - s.nextRunAt > 5 * 60_000)
-          this.save({ ...s, nextRunAt: nextBotRun(s.cron, now, s.timezone), updatedAt: now });
+        if (s.nextRunAt === null || now - s.nextRunAt > MISSED_RUN_GRACE_MS)
+          this.save({ ...s, nextRunAt: nextBotRun(s.cron, now, s.timezone, { initial: true }), updatedAt: now });
         else if (s.nextRunAt <= now) work.push(this.trigger(s, now, false).catch(failed));
       } catch (e) { failed(e); }
     }
@@ -222,7 +251,7 @@ export class BotScheduler {
         if (latest?.status === "active") this.save({ ...latest, status: "paused", pauseReason: "target_thread_removed", updatedAt: now });
       } else {
         authorized?.();
-        await this.bot.newThread(s.name, s.prompt, { schedule: s, runId: id, messageId });
+        await this.bot.newThread(s.name, s.prompt, { scheduled: { schedule: s, runId: id, messageId } });
       }
     } catch (e) {
       if (this.config === config) this.finish(id, "failed", String(e).slice(0, 500));
@@ -280,27 +309,35 @@ export class BotScheduler {
     await driver.sendAgentMessage(agent.id, s.prompt, options);
     return baseline;
   }
-  private async inspect(run: ActiveRun, recovery = false) {
+  private async inspect(run: ActiveRun, recovery = false, now = Date.now()) {
     const config = this.config;
     if (!config || this.inspecting.has(run.id) || this.triggering.has(run.scheduleId) || !this.active.has(run.id)) return;
     const generation = this.hosts.syncedGeneration(config.hostId);
-    if (!generation) return;
+    const stale = now - run.startedAt > STALE_RUN_MS;
+    const timeout = () => this.finish(run.id, "uncertain", "Timed out after 12h without confirmed completion", now);
+    if (!generation && !stale) return;
     const key = `${config.hostId}:${run.botAgentId}`, a = this.hosts.botAgents.get(key);
     const current = () => config === this.config && generation === this.hosts.syncedGeneration(config.hostId) &&
       this.active.get(run.id) === run && this.hosts.botAgents.get(key) === a;
     const orphan = () => {
-      if (recovery || Date.now() - run.startedAt >= 60_000) this.finish(run.id, "uncertain", "Could not confirm the scheduled turn.");
+      if (stale) return timeout();
+      if (recovery || now - run.startedAt >= 60_000) this.finish(run.id, "uncertain", "Could not confirm the scheduled turn.", now);
     };
-    if (!a || !run.messageId || a.workspaceId !== run.botWorkspaceId) return orphan();
-    if (busy(a)) return;
+    if (!run.botAgentId || this.hosts.state(config.hostId) !== "connected") return orphan();
+    if (!stale) {
+      if (!a || !run.messageId || a.workspaceId !== run.botWorkspaceId) return orphan();
+      if (busy(a)) return;
+    }
     this.inspecting.add(run.id);
     try {
       const driver = this.hosts.get(config.hostId).driver;
       // The timeline can show the prompt before the directory reports the new running turn.
-      const live = (await driver.fetchAgent(a.id))?.agent;
+      const live = (await driver.fetchAgent(run.botAgentId))?.agent;
       if (!current()) return;
-      if (!live) return orphan();
-      if (live.status === "running" || live.status === "initializing" || live.activeTurn || live.pendingPermissions?.length || getAgentWaitingOn(live)) return;
+      if (live?.status === "running" || live?.activeTurn) return;
+      if (stale) return timeout();
+      if (!live || !a) return orphan();
+      if (live.status === "initializing" || live.pendingPermissions?.length || getAgentWaitingOn(live)) return;
       const entries: Awaited<ReturnType<typeof driver.fetchAgentTimeline>>["entries"] = [];
       let cursor: TimelineCursor | null = null, index = -1;
       for (let i = 0; i < 3; i++) {

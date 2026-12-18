@@ -124,6 +124,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   app.use("/api/*", (c, next) => bodyLimit({
     maxSize: c.req.method !== "POST" ? 1024 * 1024
       : c.req.path.endsWith("/attachments") ? MAX_FILE_BYTES
+      : c.req.path === "/api/bot/threads" ? 16 * 1024 * 1024 // Five 500k-character contexts plus prompt, including JSON escapes.
       : c.req.path === "/api/dictation/transcribe" ? MAX_DICTATION_BYTES
       : 1024 * 1024,
     onError: (ctx) => ctx.json({ error: "Request body too large" }, 413),

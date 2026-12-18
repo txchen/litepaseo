@@ -1,4 +1,11 @@
 import { nextTick } from "vue";
+import { expandBotLearnSlashPrompt } from "../shared/bot-prompt.ts";
+import { expandGenUiSlashPrompt } from "../shared/genui-prompt.ts";
+
+export function expandComposerSlashPrompt(input: string, isBot: boolean, hasGenUi: boolean) {
+  const ui = expandGenUiSlashPrompt(input, hasGenUi);
+  return isBot && !ui.expanded ? expandBotLearnSlashPrompt(input) : ui;
+}
 
 export function autosizeTextarea(el: HTMLTextAreaElement | null) {
   if (!el) return;

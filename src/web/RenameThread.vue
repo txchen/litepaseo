@@ -4,9 +4,9 @@ import type { BotThread, WorkspaceSummary } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
 import { useDialog } from "./use-dialog.ts";
 
-const props = defineProps<{ thread: WorkspaceSummary | BotThread; busy: boolean }>();
+const props = defineProps<{ thread: WorkspaceSummary | BotThread; busy: boolean; autoTitleReady?: boolean }>();
 /** null resets to the name Paseo derives from the branch or directory. */
-const emit = defineEmits<{ close: []; save: [title: string | null] }>();
+const emit = defineEmits<{ close: []; autoTitle: []; save: [title: string | null] }>();
 const workspace = "workspaceId" in props.thread ? null : props.thread;
 const value = ref(props.thread.title ?? workspace?.name ?? "");
 const input = ref<HTMLInputElement | null>(null);
@@ -39,6 +39,9 @@ function save() {
         <p v-if="workspace" class="row-sub">{{ workspace.project }}{{ workspace.branch ? " · " + workspace.branch : "" }}</p>
       </div>
       <footer class="sheet-foot">
+        <button v-if="autoTitleReady" type="button" class="btn btn-ghost sheet-reset" :disabled="busy" @click="emit('autoTitle')">
+          <Icon name="sparkle" :size="14" />Auto-title
+        </button>
         <button v-if="workspace?.title" type="button" class="btn btn-ghost sheet-reset" :disabled="busy" @click="emit('save', null)">
           Reset to default
         </button>

@@ -3,7 +3,7 @@ import { AUTO_TITLE } from "./auto-title.ts";
 import { trackViewingPresence } from "./viewing-presence.ts";
 import { safeGetItem, safeRemoveItem, safeSetItem } from "./safe-storage.ts";
 import { computed, defineAsyncComponent, nextTick, onUnmounted, provide, ref, shallowRef, watch } from "vue";
-import type { AgentBackgroundWorkItem, AgentSummary, BoardCard, ForkContextResult, HostState, ProviderSubagent, RewindMode, WorkspaceSummary } from "../shared/wire.ts";
+import type { AgentBackgroundWorkItem, AgentSummary, BoardCard, BotThread, ForkContextResult, HostState, ProviderSubagent, RewindMode, WorkspaceSummary } from "../shared/wire.ts";
 import { comparePinnedFirst, type ProjectGroup } from "./directory-store.ts";
 import { useBotSession } from "./use-bot-session.ts";
 import { useAppSession } from "./use-app-session.ts";
@@ -841,15 +841,16 @@ function clearTitle() {
   titleNotice.value = undefined;
 }
 provide(AUTO_TITLE, computed(() => autoTitleReady.value ? autoTitle : null));
-function autoTitle(agent: AgentSummary) {
+function autoTitle(agent: AgentSummary, thread?: BotThread) {
   if (busy.value || titleNotice.value?.pending) return;
   clearTitle();
   const pending = { text: "Generating title…", pending: true };
   titleNotice.value = pending;
   void action(async () => {
     try {
-      const base = path(agent);
-      const { title, previousTitle } = await api(base + "/generate-title", "POST", undefined, 30_000);
+      const base = thread ? `/bot/threads/${encodeURIComponent(thread.workspaceId)}` : path(agent);
+      const { title, previousTitle } = await api(base + (thread ? "/auto-title" : "/generate-title"), "POST",
+        thread ? { agentId: agent.id } : undefined, 30_000);
       if (titleNotice.value !== pending) return;
       const prev = previousTitle?.trim() ?? "";
       const undo = () => {

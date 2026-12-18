@@ -168,7 +168,7 @@ onUnmounted(() => {
           :on-add-to-chat="onAddToChat" :on-send-to-chat="onSendToChat" @ready="readyKey = $event" @timeline-click="timelineClick"
           @background-work="(key, list) => key === active?.key && (backgroundWork = list)" @suggestion="composer.offerSuggestion"
           @error="emit('error', $event)" @unauthorized="emit('unauthorized')" />
-        <ComposerDock v-if="showing" ref="dock" :composer="composer" :agent="active" :api="api" :busy="busy" :host-connected="host?.state === 'connected'"
+        <ComposerDock v-if="showing" is-bot ref="dock" :composer="composer" :agent="active" :api="api" :busy="busy" :host-connected="host?.state === 'connected'"
           :background-work="backgroundWork" :has-gen-ui="() => conversation?.hasGenUiHistory() ?? false"
           @model="({ agentKey: key, modelId, label }) => footerModel = { key, modelId, label }" />
       </template>

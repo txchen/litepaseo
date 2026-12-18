@@ -271,6 +271,7 @@ test("Bot discovery skips old hosts unless explicitly selected", async t => {
 test("BotDispatcher parallel Linux and macOS: permission badge, exact queued follow-up, sibling-aware callback, REST/SSE and offline breadcrumb", async t => {
   const f = await fixture(t), { linux, mac, bot, run } = f;
   const a = await f.dispatch(), b = await f.dispatch("mac", " --worktree --branch verify --base main");
+  assert.match(await f.stream("/stream", "bot-summary"), /"running":1/);
   const initial = linux.state.launches[0], target = `--host linux --agent ${a.agentId}`;
   assert.equal(initial.background, false); assert.equal(initial.agent.cwd, "/home/demo"); assert.equal(initial.agent.initialPrompt, "do work");
   assert.deepEqual(mac.state.launches[0].source, { kind: "worktree", action: "branch-off", cwd: "/Users/demo", branchName: "verify", refName: "main" });

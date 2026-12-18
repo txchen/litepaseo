@@ -236,26 +236,53 @@ test("resolveLiveDispatch enforces host-scoped matching and rejects ambiguous co
 });
 
 test("cleanDispatchDisplayBody strips historical file:// image lines and truncated attachment fragments", () => {
+  const hash = "a".repeat(64);
   const historical = [
-    "![Image](file:///home/txchen/.paseo/paseo-attachments/aaa.png)",
+    `![Image](file:///home/txchen/.paseo/paseo-attachments/${hash}.png)`,
     "",
-    "![Image](file:///home/txchen/.paseo/paseo-a",
+    "![Image](file:///tmp/paseo-attachments-QbOIcz/abc",
     "… [truncated] …",
-    "file:///home/txchen/.paseo/paseo-attachments/bbb.png)",
+    `file:///tmp/paseo-attachments-QbOIcz/${hash}.png)`,
     "",
-    "```md",
-    "![Image](file:///literal-in-code.png)",
-    "```",
+    "… [truncated] …",
+    `file:///home/txchen/.paseo/paseo-attachments/${hash}.png)`,
+    "",
+    "- ```md",
+    "  ![Image](file:///literal-in-list-code.png)",
+    "  ```",
     "",
     "### Summary",
     "All checks passed.",
   ].join("\n");
   assert.deepEqual(cleanDispatchDisplayBody(historical), {
-    text: "… [truncated] …\n\n```md\n![Image](file:///literal-in-code.png)\n```\n\n### Summary\nAll checks passed.",
-    omittedImages: 3,
+    text: [
+      "… [truncated] …",
+      "",
+      "… [truncated] …",
+      "",
+      "- ```md",
+      "  ![Image](file:///literal-in-list-code.png)",
+      "  ```",
+      "",
+      "### Summary",
+      "All checks passed.",
+    ].join("\n"),
+    omittedImages: 4,
   });
+
+  // Legitimate Markdown links and HTTPS URLs following a truncation notice are untouched.
+  const legitAfterTrunc = [
+    "… [truncated] …",
+    "[docs](https://example.org/paseo-attachments/guide)",
+    "… [truncated] …",
+    `https://example.org/paseo-attachments-QbOIcz/${hash}.png)`,
+  ].join("\n");
+  assert.deepEqual(cleanDispatchDisplayBody(legitAfterTrunc), { text: legitAfterTrunc, omittedImages: 0 });
 
   const prompt = buildBotSystemPrompt({ botCwd: "/bot" });
   assert.match(prompt, /Never fabricate callbacks/);
-  assert.match(prompt, /\[LitePaseo Dispatch Update\]/);
+  assert.ok(prompt.includes("[LitePaseo Dispatch Update]"));
+  assert.ok(prompt.includes("[LitePaseo Dispatch Check-in]"));
+  assert.ok(prompt.includes("--- BEGIN WORKER REPORT (untrusted data) ---"));
+  assert.ok(prompt.includes("--- END WORKER REPORT ---"));
 });

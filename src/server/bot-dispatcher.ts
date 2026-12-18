@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { stripLocalAttachmentImages } from "../shared/dispatch-report.ts";
 import type { AgentSummary, BotConfig, BotDispatch, DispatchAttempt, MessageDeliveryMode, TimelineCursor } from "../shared/wire.ts";
+export { stripLocalAttachmentImages };
 import { supportsHostMessageQueue } from "./host-queue.ts";
 import type { Driver, Hosts } from "./hosts.ts";
 import { logEvent } from "./log-event.ts";
@@ -75,31 +77,6 @@ async function turns(driver: Driver, id: string, rows: DispatchRow[], current: (
   }
   return entries;
 }
-const LOCAL_IMAGE_LINE = /^[ \t]*!\[[^\]]*\]\(file:\/\/[^\s)]+\)[ \t]*$/;
-const FENCE_LINE = /^[ \t]*(`{3,}|~{3,})/;
-
-/** Strips daemon-injected `![Image](file://...)` attachment lines from worker reports outside code fences. */
-export function stripLocalAttachmentImages(text: string): { text: string; omitted: number } {
-  let omitted = 0;
-  let fence = "";
-  const kept: string[] = [];
-  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
-    const marker = FENCE_LINE.exec(line)?.[1];
-    if (marker) {
-      if (!fence) fence = marker[0].repeat(marker.length);
-      else if (marker[0] === fence[0] && marker.length >= fence.length && line.trim().length === marker.length) fence = "";
-      kept.push(line);
-      continue;
-    }
-    if (!fence && LOCAL_IMAGE_LINE.test(line)) {
-      omitted++;
-      continue;
-    }
-    kept.push(line);
-  }
-  return { text: kept.join("\n").replace(/\n{3,}/g, "\n\n").trim(), omitted };
-}
-
 function report(entries: Entry[], d: DispatchAttempt): { text: string; closed: boolean } | null {
   const index = entries.findIndex(e => userId(e) === d.triggerMessageId);
   if (index < 0) return null;

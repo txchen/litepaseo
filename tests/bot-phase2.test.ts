@@ -682,17 +682,59 @@ test("Bot store prunes receipts older than 24 hours and only settled attempts be
 });
 
 test("BotDispatcher strips daemon file:// image attachment lines from worker reports before excerpting", async t => {
+  // No-attachment reports stay byte-for-byte identical, including indentation and fenced blank lines.
+  const untouched = "    indented code\n\n```txt\na\n\n\nb\n```\n";
+  assert.deepEqual(stripLocalAttachmentImages(untouched), { text: untouched, omitted: 0 });
+
+  // Removing attachments preserves fenced triple newlines, leading indentation, list-contained fences,
+  // tilde fences, and differing fence lengths.
   const sample = [
     "\n\n![Image](file:///home/user/.paseo/paseo-attachments/aaa.png)\n\n",
-    "```md",
-    "![Image](file:///home/user/inside-fence.png)",
+    "    indented block",
+    "",
+    "- ```md",
+    "  ![Image](file:///tmp/in-list-fence.png)",
+    "  ```",
+    "",
+    "````md",
     "```",
+    "![Image](file:///tmp/in-4-backtick-fence.png)",
+    "```",
+    "a",
+    "",
+    "",
+    "b",
+    "````",
+    "~~~md",
+    "![Image](file:///tmp/in-tilde-fence.png)",
+    "~~~",
     "![Diagram](https://example.com/chart.png)",
     "![Image](file:///C:/Users/me/.paseo/paseo-attachments/bbb.png)",
     "Final summary.",
   ].join("\n");
   assert.deepEqual(stripLocalAttachmentImages(sample), {
-    text: "```md\n![Image](file:///home/user/inside-fence.png)\n```\n![Diagram](https://example.com/chart.png)\nFinal summary.",
+    text: [
+      "    indented block",
+      "",
+      "- ```md",
+      "  ![Image](file:///tmp/in-list-fence.png)",
+      "  ```",
+      "",
+      "````md",
+      "```",
+      "![Image](file:///tmp/in-4-backtick-fence.png)",
+      "```",
+      "a",
+      "",
+      "",
+      "b",
+      "````",
+      "~~~md",
+      "![Image](file:///tmp/in-tilde-fence.png)",
+      "~~~",
+      "![Diagram](https://example.com/chart.png)",
+      "Final summary.",
+    ].join("\n"),
     omitted: 2,
   });
   assert.deepEqual(
@@ -700,15 +742,104 @@ test("BotDispatcher strips daemon file:// image attachment lines from worker rep
     { text: "", omitted: 2 },
   );
 
+  // Indented inner fence markers inside a list-contained fence do not close the fence prematurely.
+  const listIndentedCloser = [
+    "- ~~~md",
+    "      ~~~",
+    "  ![Image](file:///literal.png)",
+    "  ~~~",
+    "![Image](file:///tmp/outside.png)",
+  ].join("\n");
+  assert.deepEqual(stripLocalAttachmentImages(listIndentedCloser), {
+    text: [
+      "- ~~~md",
+      "      ~~~",
+      "  ![Image](file:///literal.png)",
+      "  ~~~",
+    ].join("\n"),
+    omitted: 1,
+  });
+
+  // Indented top-level openers still enforce CommonMark's absolute 0..3 space closing-fence limit.
+  const indentedTopLevelOpener = [
+    "  ~~~md",
+    "    ~~~",
+    "![Image](file:///literal.png)",
+    "  ~~~",
+    "![Image](file:///tmp/outside.png)",
+  ].join("\n");
+  assert.deepEqual(stripLocalAttachmentImages(indentedTopLevelOpener), {
+    text: [
+      "  ~~~md",
+      "    ~~~",
+      "![Image](file:///literal.png)",
+      "  ~~~",
+    ].join("\n"),
+    omitted: 1,
+  });
+
+  // List-continuation fences retain the active list item's content indent for closing markers.
+  const listContinuationFence = [
+    "- item",
+    "",
+    "  ~~~md",
+    "  ![Image](file:///literal.png)",
+    "    ~~~",
+    "",
+    "![Image](file:///tmp/outside.png)",
+  ].join("\n");
+  assert.deepEqual(stripLocalAttachmentImages(listContinuationFence), {
+    text: [
+      "- item",
+      "",
+      "  ~~~md",
+      "  ![Image](file:///literal.png)",
+      "    ~~~",
+    ].join("\n"),
+    omitted: 1,
+  });
+
+  // Four-space indented list markers are indented code, not list fences.
+  assert.deepEqual(
+    stripLocalAttachmentImages("    - ~~~md\n\n![Image](file:///outside.png)"),
+    { text: "    - ~~~md", omitted: 1 },
+  );
+
+  // De-indenting out of a list terminates an unclosed list-contained fence.
+  assert.deepEqual(
+    stripLocalAttachmentImages("- item\n\n  ~~~md\n  sample\n\n![Image](file:///outside.png)"),
+    { text: "- item\n\n  ~~~md\n  sample\n", omitted: 1 },
+  );
+
+  // Tab-indented continuations inside a list-contained fence advance to 4-column tab stops.
+  const tabInsideListFence = "- ~~~md\n\tcode\n  ![Image](file:///literal.png)\n  ~~~";
+  assert.deepEqual(stripLocalAttachmentImages(tabInsideListFence), { text: tabInsideListFence, omitted: 0 });
+
+  // Trailing newlines and CRLF line endings on retained lines stay intact.
+  assert.deepEqual(
+    stripLocalAttachmentImages("![Image](file:///tmp/a.png)\nSummary\n"),
+    { text: "Summary\n", omitted: 1 },
+  );
+  assert.deepEqual(
+    stripLocalAttachmentImages("Lead\r\n\r\n![Image](file:///tmp/a.png)\r\n\r\nSummary\r\n"),
+    { text: "Lead\r\n\r\nSummary\r\n", omitted: 1 },
+  );
+
+  // Exceed the 6,000-byte excerpt limit with attachment noise on both sides of a middle summary.
   const f = await fixture(t), { bot, linux, store } = f;
   const d = await f.dispatch();
-  const noisy = Array.from({ length: 40 }, (_, i) => `\n\n![Image](file:///home/txchen/.paseo/paseo-attachments/${String(i).padStart(64, "a")}.png)\n\n`).join("\n");
-  linux.turn(d.agentId, linux.state.launches[0].agent.clientMessageId, `${noisy}\nReal worker summary.`);
+  const halfNoise = Array.from({ length: 35 }, (_, i) =>
+    `\n\n![Image](file:///tmp/paseo-attachments-QbOIcz/${String(i).padStart(64, "a")}.png)\n\n`,
+  ).join("\n");
+  const fullPayload = `${halfNoise}\nMIDDLE_SUMMARY_SURVIVES\n${halfNoise}`;
+  assert.ok(Buffer.byteLength(fullPayload) > 8000);
+  linux.turn(d.agentId, linux.state.launches[0].agent.clientMessageId, fullPayload);
   linux.agent(d.agentId, d.workspaceId, { status: "idle" });
   await until(() => store.dispatch(d.dispatchId)?.callbackStatus === "delivered");
   const cb = bot.state.sends.at(-1).text;
-  assert.match(cb, /Real worker summary\./);
-  assert.doesNotMatch(cb, /file:\/\/\/home\/txchen\/\.paseo\/paseo-attachments/);
+  assert.match(cb, /MIDDLE_SUMMARY_SURVIVES/);
+  assert.doesNotMatch(cb, /… \[truncated\] …/);
+  assert.doesNotMatch(cb, /paseo-attachments-QbOIcz/);
 
   const imgOnly = await f.dispatch();
   linux.turn(imgOnly.agentId, linux.state.launches[1].agent.clientMessageId, "\n![Image](file:///tmp/a.png)\n![Image](file:///tmp/b.png)\n");

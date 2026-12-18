@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23.1
+
+- Added `node .local/bin/lpbot.mjs board delete <id>` to permanently remove a Kanban Plan card and its comments without deleting linked conversations or Bot threads. Open boards update immediately. Bot guidance keeps **Done** as the default for finished work and reserves deletion for explicit user requests.
+
 ## 0.23.0
 
 - **Bot `/learn`, AI Auto-title, and Fork**:

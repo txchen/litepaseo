@@ -37,8 +37,8 @@ const {
   checkingDelivery, deliveryNotice, checkDelivery, acknowledgeMessage,
   queued, editingQueued, queuedText, controlQueue, removeQueued, beginEditQueued, editQueued, interruptWith,
   dictationReady, notice, showNotice,
-  behavior, running, deliveryModes, deliveryMode, composerSuggestion,
-  send, stop, respond,
+  behavior, running, deliveryModes, deliveryMode, composerSuggestion, fillSuggestion,
+  send, sendText, stop, respond,
 } = props.composer;
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
@@ -184,6 +184,7 @@ watch([() => props.agent.key, () => props.agent.model, () => agentControls.value
   ([agentKey, modelId, label]) => emit("model", { agentKey, modelId, label: label ?? "" }),
   { immediate: true, flush: "post" });
 
+const dictation = ref<InstanceType<typeof DictationButton> | null>(null);
 const dictationPreview = ref("");
 const dictationPreviewElement = ref<HTMLDivElement | null>(null);
 watch(dictationPreview, () => {
@@ -269,8 +270,12 @@ onUnmounted(() => {
   clearTimeout(fileSearchTimer);
 });
 
+const suggestion = computed(() => {
+  if (hasSubmittable.value || (dictation.value && dictation.value.state !== "idle")) return null;
+  return composerSuggestion.value;
+});
 const placeholder = computed(() => {
-  if (composerSuggestion.value && !coarsePointer) return composerSuggestion.value;
+  if (suggestion.value && !coarsePointer) return suggestion.value.text;
   if (!running.value) return "Message this agent…";
   return deliveryMode.value === "queue" ? "Queue a message for when this turn ends"
     : deliveryMode.value === "steer" ? "Guide the current turn with a new instruction"
@@ -306,10 +311,9 @@ function onKey(event: KeyboardEvent) {
     void nextTick(autosize);
     return;
   }
-  if (event.key === "Tab" && !event.shiftKey && composerSuggestion.value) {
+  if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && suggestion.value) {
     event.preventDefault();
-    prompt.value = composerSuggestion.value;
-    void nextTick(autosize);
+    fillSuggestion(suggestion.value.text);
     return;
   }
   if (shouldSubmitOnEnter(event, coarsePointer, prefs.sendShortcut)) {
@@ -415,17 +419,28 @@ defineExpose({
           Next message switches to {{ pendingProviderSwitch.provider.label }} · {{ pendingProviderSwitch.provider.models.find(m => m.id === pendingProviderSwitch?.model)?.label ?? pendingProviderSwitch.model }}
           <button type="button" @click="setProviderSwitch(null)">Cancel</button>
         </div>
-        <textarea
-          ref="element"
-          v-model="prompt"
-          rows="1"
-          :placeholder="placeholder"
-          :required="!selectedAttachments.length && !pastedBlocks.length"
-          @input="autosize(); refreshAutocomplete()"
-          @click="refreshAutocomplete"
-          @keyup="refreshAutocomplete"
-          @keydown="onKey"
-        ></textarea>
+        <div class="composer-input" :class="{ 'is-touch': coarsePointer, 'has-suggestion': !!suggestion && !coarsePointer }">
+          <div v-if="suggestion?.source === 'native'" class="composer-suggestion">
+            <button type="button" class="suggestion-fill" :aria-label="coarsePointer ? `Edit suggestion: ${suggestion.text}` : 'Edit suggestion'" :title="suggestion.text" @click="fillSuggestion(suggestion.text)">
+              <template v-if="coarsePointer">{{ suggestion.text }}</template>
+              <kbd v-else>Tab</kbd>
+            </button>
+            <button v-if="!suggestion.risky" type="button" class="icon-btn" title="Send suggestion" aria-label="Send suggestion" @click="sendText(suggestion.text)">
+              <Icon name="send" :size="15" />
+            </button>
+          </div>
+          <textarea
+            ref="element"
+            v-model="prompt"
+            rows="1"
+            :placeholder="placeholder"
+            :required="!selectedAttachments.length && !pastedBlocks.length"
+            @input="autosize(); refreshAutocomplete()"
+            @click="refreshAutocomplete"
+            @keyup="refreshAutocomplete"
+            @keydown="onKey"
+          ></textarea>
+        </div>
         <div class="composer-bar">
           <button
             type="button"
@@ -461,6 +476,7 @@ defineExpose({
             </label>
             <DictationButton
               v-if="dictationReady"
+              ref="dictation"
               :key="agent.key"
               :disabled="busy"
               @text="insertDictation"

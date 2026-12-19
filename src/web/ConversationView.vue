@@ -55,7 +55,6 @@ const emit = defineEmits<{
   ready: [key: string];
   timelineClick: [event: MouseEvent];
   unauthorized: [];
-  suggestion: [key: string, seqStart: number, text: string, source?: "native" | "plugin"];
 }>();
 
 const base = () => `/hosts/${encodeURIComponent(props.agent.hostId)}/agents/${encodeURIComponent(props.agent.id)}`;
@@ -73,14 +72,12 @@ provide(TIMELINE_CONTEXT, context);
 provide("litepaseo-pane-active", () => props.paneActive !== false);
 // Suggestion rows predict and offer for this conversation, even if another one opened while a
 // prediction was on its way; using one acts on the open composer, as only a visible row can.
-const suggestions = inject(SUGGESTIONS, null);
-if (suggestions)
-  provide(SUGGESTIONS, {
-    predict: (token) => props.api(base() + "/suggestion", "POST", { token }, 65_000),
-    use: (text) => suggestions.use(text),
-    send: (text) => suggestions.send(text),
-    offer: (seqStart, text) => emit("suggestion", props.agent.key, seqStart, text, "plugin"),
-  });
+const suggestions = inject(SUGGESTIONS)!;
+provide(SUGGESTIONS, {
+  ...suggestions,
+  predict: (token) => props.api(base() + "/suggestion", "POST", { token }, 65_000),
+  offer: (seqStart, text) => suggestions.offer(seqStart, text, props.agent.key),
+});
 /** False while the conversation is cached out of view. */
 let inView = true;
 const isActivePane = () => inView && (props.paneActive ?? true);
@@ -263,17 +260,19 @@ const pinnedTodo = computed(() => {
 
 const openMetrics = ref<number | null>(null);
 
-const { nativeSuggestion, nativeSuggestionRisky, scheduleSuggestion, pauseSuggestion } = useNextSuggestion({
+const { suggestionSeqEnd, scheduleSuggestion, pauseSuggestion } = useNextSuggestion({
+  agentKey: props.agent.key,
+  cache: suggestions.cache,
   getRows: () => {
     const s = store.value;
     // Subscribe before checking plain `s.ready` so settled chats trigger on first load.
     s.membership.value;
-    if (!props.suggestionsReady || !props.settled || historyRows.value || !s.ready) return null;
+    if (!props.suggestionsReady || !props.settled || historyRows.value || !s.ready || pendingMessages.value.length
+      || props.agent.state === "running" || props.agent.status === "running" || props.agent.turnActive) return null;
     return visibleRows.value.map((r) => r.row.value);
   },
   isActivePane,
   request: (lastSeqEnd, messages) => props.api(base() + "/next-suggestion", "POST", { lastSeqEnd, messages }, 30_000),
-  offer: (seqStart, text) => emit("suggestion", props.agent.key, seqStart, text, "native"),
 });
 
 const rememberModel = turnModels();
@@ -469,7 +468,7 @@ function receive(data: unknown) {
   }
 }
 
-// Async Markdown nodes and tail rows (turn footers, next-message suggestions) can acquire height
+// Async Markdown nodes and tail rows (turn footers) can acquire height
 // after an update's nextTick. Follow that layout only while the reader remains at the live tail:
 // any upward scroll—even a small wheel tick near the bottom—detaches immediately, and only
 // scrolling back down to the bottom edge re-attaches.
@@ -1043,8 +1042,10 @@ onUnmounted(() => {
 });
 
 defineExpose({
+  agentKey: () => props.agent.key,
   jumpToPrompt,
   showLatest,
+  suggestionSeqEnd,
   /** The conversation's epoch; a search result from another one cannot be jumped to. */
   epoch: () => store.value.epoch,
   /** Highest known seqEnd in the live timeline, for optimistic fallback deduplication. */
@@ -1117,22 +1118,6 @@ defineExpose({
         <div v-if="historyRows" class="older">
           <span v-if="paging === 'after'" class="older-loading" role="status"><span class="spinner"></span>Loading newer messages…</span>
           <button v-else class="btn btn-ghost" @click="showLatest">Back to latest</button>
-        </div>
-        <div v-if="nativeSuggestion && !working && !pendingMessages.length" class="row row-suggestion" :class="'is-' + nativeSuggestion.status">
-          <template v-if="nativeSuggestion.status === 'loading'">
-            <span class="spinner spinner-sm"></span><span class="suggestion-wait">Thinking of a next message…</span>
-          </template>
-          <template v-else>
-            <button class="suggestion-text" title="Put in the message box to edit (or press Tab)" @click="suggestions?.use(nativeSuggestion.text)">{{ nativeSuggestion.text }}</button>
-            <span class="suggestion-actions">
-              <button class="icon-btn" title="Edit in the message box" aria-label="Edit suggestion" @click="suggestions?.use(nativeSuggestion.text)">
-                <Icon name="edit" :size="14" />
-              </button>
-              <button v-if="!nativeSuggestionRisky" class="icon-btn" title="Send this message" aria-label="Send suggestion" @click="suggestions?.send(nativeSuggestion.text)">
-                <Icon name="send" :size="14" />
-              </button>
-            </span>
-          </template>
         </div>
         <div v-if="working || waitingForReply" class="timeline-working" role="status" aria-label="Agent is working">
           <span

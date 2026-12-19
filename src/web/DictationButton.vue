@@ -171,7 +171,7 @@ function cancel() {
 }
 const toggle = () => state.value === "recording" ? stop() : state.value === "idle" ? void start() : undefined;
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-defineExpose({ cancel });
+defineExpose({ cancel, state });
 onUnmounted(cancel);
 </script>
 

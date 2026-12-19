@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
-import { SUGGESTIONS, type SuggestionContext } from "./suggestions.ts";
+import { RISKY_SUGGESTION, SUGGESTIONS, type SuggestionContext } from "./suggestions.ts";
 
 // Renders timeline rows that daemon-side plugins append (type "plugin").
 const props = defineProps<{ item: Record<string, any>; seqStart: number }>();
@@ -20,15 +20,7 @@ const speed = computed(() => {
 const isSuggestion = computed(() => plugin.value === "next-input/next-input" && typeof data.value.token === "string");
 const status = ref<"idle" | "loading" | "ready" | "hidden" | "error">("idle");
 const text = ref("");
-/**
- * Mirrors the plugin's own caution: a suggestion that mentions commands, paths, links,
- * credentials or destructive/publishing actions can be used (edited) but not sent in one tap.
- */
-const risky = computed(() =>
-  /[`$|<>]|(^|\s)[.~]?\/[\w.-]|https?:|www\.|\b(rm|sudo|delete|drop|remove|reset|force|push|deploy|publish|release|merge|token|password|passwd|secret|credential|api[ _-]?key|ssh)\b|删除|推送|部署|发布|密码|密钥|令牌/i.test(
-    text.value,
-  ),
-);
+const risky = computed(() => RISKY_SUGGESTION.test(text.value));
 async function predict() {
   if (!context || !isSuggestion.value) return;
   if (data.value.status === "ready" && data.value.text) {

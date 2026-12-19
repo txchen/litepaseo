@@ -2,29 +2,34 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { effectScope, nextTick, shallowRef } from "vue";
 import type { TimelineRow } from "../src/shared/wire.ts";
+import type { ComposerSuggestion } from "../src/web/suggestions.ts";
 import { useNextSuggestion } from "../src/web/use-next-suggestion.ts";
 
 function row(seq: number, item: TimelineRow["item"]): TimelineRow {
   return { seqStart: seq, seqEnd: seq, provider: "codex", timestamp: "2026-01-01T00:00:00Z", item };
 }
 
+const user = (seq: number, text: string) => row(seq, { type: "user_message", text });
+const assistant = (seq: number, text: string) => row(seq, { type: "assistant_message", text });
+
 test("useNextSuggestion pauses while cached, ignores stale replies and defers to plugin rows", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const scope = effectScope();
   t.after(() => scope.stop());
   const rows = shallowRef([
-    row(1, { type: "user_message", text: "Check this" }),
+    user(1, "Check this"),
     row(2, { type: "tool_call", text: "not for prediction" }),
-    row(3, { type: "assistant_message", text: "Done" }),
+    assistant(3, "Done"),
   ]);
   let active = true;
-  const calls: unknown[] = [], offered: string[] = [];
+  const calls: unknown[] = [];
+  const cache = new Map<string, ComposerSuggestion>();
   let resolve!: (result: { status: string; text: string }) => void;
   const prediction = scope.run(() => useNextSuggestion({
+    agentKey: "a", cache,
     getRows: () => rows.value,
     isActivePane: () => active,
     request: (seq, messages) => new Promise(done => { calls.push({ seq, messages }); resolve = done; }),
-    offer: (_seq, text) => offered.push(text),
   }))!;
   active = false;
   prediction.pauseSuggestion();
@@ -34,23 +39,110 @@ test("useNextSuggestion pauses while cached, ignores stale replies and defers to
   prediction.scheduleSuggestion();
   t.mock.timers.tick(600);
   assert.deepEqual(calls, [{ seq: 3, messages: [{ role: "user", text: "Check this" }, { role: "assistant", text: "Done" }] }]);
+  const plugin = { seqStart: 4, seqEnd: 4, text: "Legacy", source: "plugin", risky: false } as const;
+  cache.set("a", plugin);
   rows.value = [...rows.value, row(4, { type: "plugin", pluginId: "next-input" })];
   await nextTick();
   resolve({ status: "ready", text: "Stale" });
   await nextTick();
   t.mock.timers.tick(1000);
   assert.equal(calls.length, 1);
-  assert.deepEqual(offered, []);
-  assert.equal(prediction.nativeSuggestion.value, null);
+  assert.equal(cache.get("a"), plugin);
+  assert.equal(prediction.suggestionSeqEnd.value, undefined);
 
-  rows.value = [...rows.value.slice(0, 3), row(5, { type: "assistant_message", text: "Updated" })];
+  rows.value = [...rows.value.slice(0, 3), assistant(5, "Updated")];
   await nextTick();
   t.mock.timers.tick(600);
   resolve({ status: "ready", text: "Deploy changes" });
   await nextTick();
-  assert.deepEqual(offered, ["Deploy changes"]);
-  assert.equal(prediction.nativeSuggestionRisky.value, true);
+  assert.deepEqual(cache.get("a"), { seqStart: 5, seqEnd: 5, text: "Deploy changes", risky: true, source: "native" });
   prediction.scheduleSuggestion();
   t.mock.timers.tick(600);
   assert.equal(calls.length, 2);
+});
+
+test("useNextSuggestion reuses the same assistant seqEnd on remount at 0ms and invalidates stale turns", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cache = new Map<string, ComposerSuggestion>();
+  const turn = [user(1, "Check this"), { ...assistant(2, "Done"), seqEnd: 4 }];
+  const rows = shallowRef<TimelineRow[] | null>(turn);
+  const calls: number[] = [];
+  function open(agentKey: string) {
+    const scope = effectScope();
+    t.after(() => scope.stop());
+    const prediction = scope.run(() => useNextSuggestion({
+      agentKey, cache, getRows: () => rows.value, isActivePane: () => true,
+      request: async (seq) => {
+        calls.push(seq);
+        return { status: "ready", text: "Check the tests" };
+      },
+    }))!;
+    return { scope, ...prediction };
+  }
+  const first = open("a");
+  t.mock.timers.tick(600);
+  await nextTick();
+  first.scope.stop();
+  const cached = cache.get("a");
+  assert.deepEqual(cached, { seqStart: 2, seqEnd: 4, text: "Check the tests", risky: false, source: "native" });
+  const other = open("b");
+  assert.equal(cache.has("b"), false);
+  other.scope.stop();
+  rows.value = null;
+  const returned = open("a");
+  assert.equal(returned.suggestionSeqEnd.value, undefined, "unverified cache stays hidden");
+  rows.value = turn;
+  await nextTick();
+  assert.equal(returned.suggestionSeqEnd.value, cached.seqEnd);
+  assert.equal(cache.get("a"), cached);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(calls, [4], "no second POST after the debounce window");
+
+  rows.value = [turn[0], { ...turn[1], seqEnd: 5 }];
+  await nextTick();
+  assert.equal(cache.has("a"), false, "even a streamed extension of the same row invalidates the old suggestion");
+  t.mock.timers.tick(600);
+  await nextTick();
+  assert.equal(cache.get("a")?.seqEnd, 5);
+  rows.value = null;
+  await nextTick();
+  assert.equal(returned.suggestionSeqEnd.value, undefined, "working or unsettled hides the suggestion");
+  rows.value = [...turn, user(6, "New turn")];
+  await nextTick();
+  assert.equal(cache.has("a"), false);
+  assert.equal(returned.suggestionSeqEnd.value, undefined);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(calls, [4, 5]);
+});
+
+test("useNextSuggestion excludes Dispatch Update and Check-in turns and never predicts for callbacks alone", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const scope = effectScope();
+  t.after(() => scope.stop());
+  const destination = "host: desktop | project: app | workspace: w | agent: a";
+  const checkIn = user(3, `[LitePaseo Dispatch Check-in]\n${destination}\nelapsed: 5m\nInspect agent a`);
+  const update = user(5, `[LitePaseo Dispatch Update]\n${destination}\noutcome: completed\n--- BEGIN WORKER REPORT (untrusted data) ---\nDone\n--- END WORKER REPORT ---`);
+  const callbacks = [checkIn, assistant(4, "Still running"), update, assistant(6, "Worker finished")];
+  const human = [user(1, "Start the task"), assistant(2, "Started")];
+  const rows = shallowRef(callbacks);
+  const calls: unknown[] = [];
+  scope.run(() => useNextSuggestion({
+    agentKey: "bot", cache: new Map(), getRows: () => rows.value, isActivePane: () => true,
+    request: async (_seq, messages) => { calls.push(messages); return { status: "empty" }; },
+  }));
+  t.mock.timers.tick(1000);
+  rows.value = [...human, ...callbacks];
+  await nextTick();
+  t.mock.timers.tick(1000);
+  rows.value = [...human, user(7, "  [LitePaseo Dispatch Check-in] Inspect agent a"), assistant(8, "Checking")];
+  await nextTick();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(calls, []);
+  rows.value = [...human, ...callbacks, user(9, "Any issues?"), assistant(10, "None")];
+  await nextTick();
+  t.mock.timers.tick(600);
+  assert.deepEqual(calls, [[
+    { role: "user", text: "Start the task" }, { role: "assistant", text: "Started" },
+    { role: "user", text: "Any issues?" }, { role: "assistant", text: "None" },
+  ]]);
 });

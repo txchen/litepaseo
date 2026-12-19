@@ -112,9 +112,14 @@ function parseTrailingSiblings(tail: string[]): DispatchSibling[] | null {
   return items.map(parseSibling);
 }
 
+/** Also recognizes truncated callbacks that cannot be rendered as a complete dispatch card. */
+export function hasDispatchHeader(source: string): boolean {
+  return source.startsWith(UPDATE_HEADER) || source.startsWith(CHECKIN_HEADER);
+}
+
 /** Recognizes standalone `[LitePaseo Dispatch Update]` and `[LitePaseo Dispatch Check-in]` callback messages. */
 export function parseDispatchMessage(source: string): DispatchMessage | null {
-  if (!source.startsWith("[LitePaseo Dispatch ")) return null;
+  if (!hasDispatchHeader(source)) return null;
   const lines = source.replace(/\r\n?/g, "\n").trimEnd().split("\n");
   if (lines.length < 3) return null;
   const header = lines[0].trim();

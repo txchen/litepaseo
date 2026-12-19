@@ -9,7 +9,7 @@ import { prefs } from "./preferences.ts";
 import { newId } from "./id.ts";
 import { localStorageOrNull, safeSetItem } from "./safe-storage.ts";
 import { autosizeTextarea } from "./composer-input.ts";
-import { SUGGESTIONS } from "./suggestions.ts";
+import { RISKY_SUGGESTION, SUGGESTIONS, type ComposerSuggestion } from "./suggestions.ts";
 import { agentPath as path, type Api } from "./use-api.ts";
 
 export interface PastedBlock {
@@ -30,7 +30,7 @@ function turnIdle(a: AgentSummary) {
  * queue, next-input suggestions and short composer notices. It lives as long as the app, so
  * drafts, uploads and queues survive switching pages; ComposerDock renders it.
  */
-export function useComposer({ active, selectedKey, authenticated, api, action, busy, showLatest, baselineSeqEnd }: {
+export function useComposer({ active, selectedKey, authenticated, api, action, busy, showLatest, baselineSeqEnd, suggestionSeqEnd }: {
   active: Readonly<Ref<AgentSummary | null>>;
   selectedKey: Readonly<Ref<string | null>>;
   authenticated: Readonly<Ref<boolean>>;
@@ -41,6 +41,8 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
   showLatest: () => void;
   /** Highest known timeline seqEnd of the open conversation, used for fallback deduplication. */
   baselineSeqEnd?: () => number;
+  /** Only the open view for this agent can verify that the cached assistant turn is still current. */
+  suggestionSeqEnd: (key: string) => number | undefined;
 }) {
   const providerSwitches = reactive(new Map<string, PendingProviderSwitch>());
   const configRevision = ref(0);
@@ -322,39 +324,44 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     else behavior.value = canSteer ? "steer" : "queue";
   }, { immediate: true });
 
-  // Rows ask through these; each conversation's newest ready one is its Tab completion, kept
-  // while the conversation is cached out of view.
-  const suggestions = reactive(new Map<string, { seqStart: number; text: string; source: "native" | "plugin" }>());
-  function offerSuggestion(key: string, seqStart: number, text: string, source: "native" | "plugin" = "native") {
-    const current = suggestions.get(key);
-    if (!current || seqStart >= current.seqStart) suggestions.set(key, { seqStart, text, source });
-  }
+  // Shared by all conversation views, including those remounted after a thread switch.
+  const suggestions = reactive(new Map<string, ComposerSuggestion>());
   function clearNativeSuggestions() {
     for (const [key, value] of suggestions) {
       if (value.source === "native") suggestions.delete(key);
     }
   }
+  function fillSuggestion(text: string) {
+    prompt.value = text;
+    void nextTick(() => {
+      autosize();
+      element.value?.focus();
+    });
+  }
   provide(SUGGESTIONS, {
+    cache: suggestions,
     predict: (token) => {
       const a = active.value;
       if (!a) return Promise.resolve({ status: "expired", text: "" });
       return api(path(a) + "/suggestion", "POST", { token }, 65_000);
     },
-    use: (text) => {
-      prompt.value = text;
-      void nextTick(() => {
-        autosize();
-        element.value?.focus();
-      });
-    },
+    use: fillSuggestion,
     send: (text) => void sendText(text),
-    offer: (seqStart, text) => {
-      if (active.value) offerSuggestion(active.value.key, seqStart, text, "plugin");
+    offer: (seqStart, text, key = active.value?.key) => {
+      if (!key) return;
+      const current = suggestions.get(key);
+      if (!current || seqStart >= current.seqStart) {
+        suggestions.set(key, { seqStart, seqEnd: seqStart, text, risky: RISKY_SUGGESTION.test(text), source: "plugin" });
+      }
     },
   });
   const composerSuggestion = computed(() => {
-    const offered = active.value && suggestions.get(active.value.key);
-    return offered && !prompt.value ? offered.text : "";
+    const a = active.value;
+    if (!a || a.key !== selectedKey.value || prompt.value || busy.value || uncertain.value || running.value || !turnIdle(a)
+      || a.state === "running" || optimistic.list(a.key).length || queued.value.length || hasQueuedFor(queueSummary.value, a)) return null;
+    const offered = suggestions.get(a.key);
+    if (!offered || (offered.source === "native" && offered.seqEnd !== suggestionSeqEnd(a.key))) return null;
+    return offered;
   });
 
   async function send(overrideText?: string, restoreText?: string) {
@@ -536,7 +543,7 @@ export function useComposer({ active, selectedKey, authenticated, api, action, b
     queued, queueSummary, applyQueueSummary, resetQueueSync, editingQueued, queuedText, controlQueue, removeQueued, beginEditQueued, editQueued, interruptWith,
     dictationReady, loadDictation, notice, showNotice,
     behavior, running, deliveryModes, deliveryMode,
-    offerSuggestion, clearNativeSuggestions, composerSuggestion,
+    clearNativeSuggestions, composerSuggestion, fillSuggestion,
     send, sendText, stop, respond,
     signedOut,
   };

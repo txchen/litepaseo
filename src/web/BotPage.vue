@@ -287,7 +287,7 @@ onUnmounted(() => {
           :api="api" :context="context" :host-label="host?.label ?? ''" :settled="live && host?.state === 'connected' && !active.turnActive"
           :footer-model="footerModel" :suggestions-ready="suggestionsReady" :optimistic="composer.optimistic"
           :on-add-to-chat="onAddToChat" :on-send-to-chat="onSendToChat" @ready="readyKey = $event" @timeline-click="timelineClick"
-          @background-work="(key, list) => key === active?.key && (backgroundWork = list)" @suggestion="composer.offerSuggestion"
+          @background-work="(key, list) => key === active?.key && (backgroundWork = list)"
           @error="emit('error', $event)" @unauthorized="emit('unauthorized')" />
         <ComposerDock v-if="showing" is-bot ref="dock" :composer="composer" :agent="active" :api="api" :busy="busy" :host-connected="host?.state === 'connected'"
           :background-work="backgroundWork" :has-gen-ui="() => conversation?.hasGenUiHistory() ?? false"

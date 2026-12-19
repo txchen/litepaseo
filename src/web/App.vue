@@ -173,8 +173,12 @@ const composer = useComposer({
   busy,
   showLatest: () => currentView()?.showLatest(),
   baselineSeqEnd: () => currentView()?.latestSeqEnd() ?? -1,
+  suggestionSeqEnd: (key) => {
+    const view = currentView();
+    return view?.agentKey() === key ? view.suggestionSeqEnd : undefined;
+  },
 });
-const { prompt, autosize, queueSummary, offerSuggestion, clearNativeSuggestions, dictationReady, showNotice } = composer;
+const { prompt, autosize, queueSummary, clearNativeSuggestions, dictationReady, showNotice } = composer;
 function applySuggestionsState(state: { suggestions: boolean; autoTitle: boolean; reset?: boolean }) {
   suggestionsReady.value = state.suggestions;
   autoTitleReady.value = state.autoTitle;
@@ -1360,7 +1364,6 @@ onUnmounted(() => {
             @ready="ready"
             @timeline-click="onTimelineClick"
             @unauthorized="signOut('ended')"
-            @suggestion="offerSuggestion"
           />
         </KeepAlive>
 

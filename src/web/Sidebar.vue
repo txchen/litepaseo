@@ -44,7 +44,6 @@ const emit = defineEmits<{
   menu: [thread: WorkspaceSummary, x: number, y: number];
   projectMenu: [group: ProjectGroup<WorkspaceSummary>, x: number, y: number];
   switchMode: [mode: Mode];
-  openProjectsStatus: [];
   openTab: [tab: Tab];
   refreshUsage: [reportId?: string, hostIds?: string[]];
   openUsage: [];
@@ -138,10 +137,8 @@ defineExpose({
         <Icon name="folder" :size="15" />Projects
         <span
           v-if="selectedMode !== 'projects' && (counts.needs_input || counts.running)"
-          class="mode-badge is-clickable"
+          class="mode-badge"
           :class="counts.needs_input ? 'needs_input' : 'running'"
-          title="Show active workspaces by status"
-          @click.stop="emit('openProjectsStatus')"
         >{{ compactCount(counts.needs_input || counts.running) }}</span>
       </button>
       <button role="tab" aria-label="Bot" :aria-selected="selectedMode === 'bot'" :class="{ chosen: selectedMode === 'bot' }"
@@ -345,8 +342,6 @@ defineExpose({
 }
 .mode-badge.needs_input { color: var(--warn); }
 .mode-badge.running { color: var(--running); }
-.mode-badge.is-clickable { cursor: pointer; transition: background 0.12s; }
-.mode-badge.is-clickable:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
 @container (max-width: 280px) {
   .mode-switch button > .icon { display: none; }
 }

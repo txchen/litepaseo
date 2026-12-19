@@ -1074,14 +1074,10 @@ try {
   await resync();
   const projectsBadge = page.getByRole("tab", { name: "Projects" }).locator(".mode-badge");
   await expect(projectsBadge).toHaveText("1");
-  // Clicking the Projects status badge jumps directly to Projects in "By status" view.
+  // Clicking the Projects status badge simply switches to Projects without changing the grouping mode.
   await projectsBadge.click();
   await expect(page.getByRole("tab", { name: "Projects" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator(".side-section .side-label")).toHaveText("By status");
-  // Reset back to By project and return to Tasks.
-  await page.getByRole("button", { name: "View options" }).click();
-  await page.getByRole("radio", { name: "By project" }).click();
-  await page.getByRole("button", { name: "View options" }).click();
+  await expect(page.locator(".side-section .side-label")).toHaveText("Workspaces");
   await tasksTab.click();
 
   // Inline quick-add in Backlog with tags.

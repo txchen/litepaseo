@@ -1174,7 +1174,6 @@ onUnmounted(() => {
       :directory-state="directoryState"
       :mode="mode"
       @switch-mode="switchMode"
-      @open-projects-status="openProjectsStatus"
       :tab="tab"
       :bot-summary="botSummary"
       @select="selectThread"

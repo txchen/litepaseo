@@ -280,6 +280,7 @@ test("cleanDispatchDisplayBody strips historical file:// image lines and truncat
   assert.deepEqual(cleanDispatchDisplayBody(legitAfterTrunc), { text: legitAfterTrunc, omittedImages: 0 });
 
   const prompt = buildBotSystemPrompt({ botCwd: "/bot" });
+  assert.match(prompt, /Keep coordinator context lean/);
   assert.match(prompt, /Never fabricate callbacks/);
   assert.ok(prompt.includes("[LitePaseo Dispatch Update]"));
   assert.ok(prompt.includes("[LitePaseo Dispatch Check-in]"));

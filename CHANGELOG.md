@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.25.0
+
+- **Server-authoritative Bot dispatch events & short wake-ups** (SQLite schema v3, automatic pre-migration snapshot):
+  - Replaced large inline worker-report callback prompts with concise `[LitePaseo Dispatch Event]` wake-up notices that direct Bot coordinators to inspect authoritative settlement/check-in snapshots via `node .local/bin/lpbot.mjs event <id>` (strictly scoped to the calling `(botHostId, botWorkspaceId, botAgentId)` and repeatable/idempotent).
+  - Persisted structured `bot_dispatch_events` records atomically inside settlement and check-in transactions (preserving all attempts in coalesced multi-attempt settlements) with bounded retention and backup/restore validation.
+  - Updated `DispatchCard` / `DispatchEventCard` to verify `user_message` dispatch cards against server events via `(eventId, messageId)` + origin and lazy-load untrusted worker report excerpts on demand (`GET /api/bot/events/:id`); legacy or unverified text-only callback messages render explicitly as **Historical / Unverified**.
+- **Assistant protocol quarantine & full-pipeline next-suggestion hygiene**:
+  - Added a shared dispatch protocol recognizer (`src/shared/dispatch-protocol.ts`) that quarantines standalone embedded `[LitePaseo Dispatch ...]` blocks inside Bot `assistant_message` replies behind a collapsed warning disclosure (leaving fenced code, blockquotes, and casual mentions untouched, and excluding quarantined blocks from TurnFooter copy).
+  - Hardened both client and server `next-suggestion` (plus legacy `PluginRow` suggestions) to strip embedded assistant protocol blocks before context trimming, return empty for pure-protocol tails without falling back to stale replies, and reject any generated suggestion containing dispatch protocol headers or report delimiters.
+
 ## 0.24.4
 
 - Fixed next-message suggestions being disabled on Bot threads whose latest turn was a `[LitePaseo Dispatch Update]` or `[LitePaseo Dispatch Check-in]` callback: `useNextSuggestion` now omits only the raw system callback `user_message` while keeping and collapsing consecutive Bot assistant summaries so suggestions stay active after worker updates without leaking callback headers.

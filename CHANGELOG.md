@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.2
+
+- Fixed accidental switching of the **Projects** sidebar to **By status** when clicking the active-count badge inside the **Projects** tab; clicking anywhere on the **Projects** tab now preserves your current grouping mode (use View options or Command Center's **Show workspaces by status** to switch grouping explicitly).
+
 ## 0.24.1
 
 - Instructed LitePaseo Bot coordinators (`BOT_COORDINATOR_GUIDE`, injected into Bot thread system prompts and new Bot repo templates) to keep coordinator context lean by delegating screenshot/visual inspection to worker sessions instead of reading raw PNGs or bulk images into coordinator threads, preventing long Bot threads from hitting proxy payload limits (e.g. HTTP 413).

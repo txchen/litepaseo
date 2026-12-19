@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.24.3
+
+- Redesigned native next-message suggestions ("auto reply") into a single composer-only surface with instant cache reuse:
+  - Removed the duplicate `.row-suggestion` block from the bottom of the message timeline (preserving legacy daemon `next-input` plugin rows in `PluginRow.vue`).
+  - On desktop, suggestions now appear exclusively as italic, subtly accent-tinted placeholder text inside the composer with a `Tab` keycap button and one-click **Send** icon (hidden for risky suggestions); on touch devices, a compact rounded suggestion pill above the input lets you tap the text to edit or tap **Send**.
+  - Unified per-agent suggestion caching in `useComposer` and verified against the open view's agent key and `seqEnd`, so switching threads renders cached suggestions at 0ms without the 600ms debounce pop-in and automatically clears stale suggestions when turns advance or the agent is running/dictating.
+  - Filtered `[LitePaseo Dispatch Update]` and `[LitePaseo Dispatch Check-in]` system callbacks out of `/next-suggestion` context so Bot threads no longer suggest system callback headers as human replies.
+
 ## 0.24.2
 
 - Fixed accidental switching of the **Projects** sidebar to **By status** when clicking the active-count badge inside the **Projects** tab; clicking anywhere on the **Projects** tab now preserves your current grouping mode (use View options or Command Center's **Show workspaces by status** to switch grouping explicitly).

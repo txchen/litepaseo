@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.4
+
+- Fixed next-message suggestions being disabled on Bot threads whose latest turn was a `[LitePaseo Dispatch Update]` or `[LitePaseo Dispatch Check-in]` callback: `useNextSuggestion` now omits only the raw system callback `user_message` while keeping and collapsing consecutive Bot assistant summaries so suggestions stay active after worker updates without leaking callback headers.
+
 ## 0.24.3
 
 - Redesigned native next-message suggestions ("auto reply") into a single composer-only surface with instant cache reuse:

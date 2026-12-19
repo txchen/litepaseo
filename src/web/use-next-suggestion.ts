@@ -24,16 +24,19 @@ export function useNextSuggestion({ agentKey, cache, getRows, isActivePane, requ
     if (!lastMsg || lastMsg.item.type !== "assistant_message" || !String(lastMsg.item.text ?? "").trim()) return null;
     if (rows.some((r) => r.seqStart > lastMsg.seqStart && r.item.type === "plugin" && r.item.pluginId === "next-input")) return null;
     const messages: SuggestionMessage[] = [];
-    let dispatchTurn = false;
     for (const { item } of rows) {
       if (item.type !== "user_message" && item.type !== "assistant_message") continue;
       const text = String(item.text ?? "");
-      // A system callback and its replies are not examples of a human exchange.
-      if (item.type === "user_message") dispatchTurn = hasDispatchHeader(text.trimStart());
-      if (!dispatchTurn && text.trim()) messages.push({ role: item.type === "user_message" ? "user" : "assistant", text });
+      if (!text.trim()) continue;
+      // Omit system-delivered dispatch callbacks so the model never mimics their headers as user replies,
+      // while keeping the Bot's assistant summaries so suggestions still work after worker updates.
+      if (item.type === "user_message" && hasDispatchHeader(text.trimStart())) continue;
+      const role = item.type === "user_message" ? "user" : "assistant";
+      if (role === "assistant" && messages.at(-1)?.role === "assistant") messages.pop();
+      messages.push({ role, text });
     }
     const context = messages.slice(-12);
-    if (dispatchTurn || !context.some((m) => m.role === "user")) return null;
+    if (!context.some((m) => m.role === "user")) return null;
     return { seqEnd: lastMsg.seqEnd, seqStart: lastMsg.seqStart, messages: context };
   });
   const suggestionSeqEnd = computed(() => suggestionTarget.value?.seqEnd);

@@ -115,12 +115,12 @@ test("useNextSuggestion reuses the same assistant seqEnd on remount at 0ms and i
   assert.deepEqual(calls, [4, 5]);
 });
 
-test("useNextSuggestion excludes Dispatch Update and Check-in turns and never predicts for callbacks alone", async (t) => {
+test("useNextSuggestion strips Dispatch Update and Check-in headers while keeping Bot summaries", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const scope = effectScope();
   t.after(() => scope.stop());
   const destination = "host: desktop | project: app | workspace: w | agent: a";
-  const checkIn = user(3, `[LitePaseo Dispatch Check-in]\n${destination}\nelapsed: 5m\nInspect agent a`);
+  const checkIn = user(3, `  [LitePaseo Dispatch Check-in]\n${destination}\nelapsed: 5m\nInspect agent a`);
   const update = user(5, `[LitePaseo Dispatch Update]\n${destination}\noutcome: completed\n--- BEGIN WORKER REPORT (untrusted data) ---\nDone\n--- END WORKER REPORT ---`);
   const callbacks = [checkIn, assistant(4, "Still running"), update, assistant(6, "Worker finished")];
   const human = [user(1, "Start the task"), assistant(2, "Started")];
@@ -130,19 +130,30 @@ test("useNextSuggestion excludes Dispatch Update and Check-in turns and never pr
     agentKey: "bot", cache: new Map(), getRows: () => rows.value, isActivePane: () => true,
     request: async (_seq, messages) => { calls.push(messages); return { status: "empty" }; },
   }));
-  t.mock.timers.tick(1000);
-  rows.value = [...human, ...callbacks];
-  await nextTick();
-  t.mock.timers.tick(1000);
-  rows.value = [...human, user(7, "  [LitePaseo Dispatch Check-in] Inspect agent a"), assistant(8, "Checking")];
-  await nextTick();
+  // Never predicts when the thread has only system callbacks and no human messages.
   t.mock.timers.tick(1000);
   assert.deepEqual(calls, []);
-  rows.value = [...human, ...callbacks, user(9, "Any issues?"), assistant(10, "None")];
+  // Even after 12+ consecutive dispatch callbacks, collapsing consecutive assistant summaries preserves the human turn.
+  const manyCallbacks = [...callbacks];
+  for (let i = 0; i < 12; i++) {
+    const seq = 7 + i * 2;
+    manyCallbacks.push(user(seq, `[LitePaseo Dispatch Check-in] Inspect agent a (${i})`), assistant(seq + 1, `Check-in ${i}`));
+  }
+  rows.value = [...human, ...manyCallbacks];
   await nextTick();
   t.mock.timers.tick(600);
   assert.deepEqual(calls, [[
-    { role: "user", text: "Start the task" }, { role: "assistant", text: "Started" },
-    { role: "user", text: "Any issues?" }, { role: "assistant", text: "None" },
+    { role: "user", text: "Start the task" },
+    { role: "assistant", text: "Check-in 11" },
   ]]);
+  // Subsequent human turn keeps earlier human context and latest reply without leaking callback headers.
+  rows.value = [...human, ...manyCallbacks, user(40, "Any issues?"), assistant(41, "None")];
+  await nextTick();
+  t.mock.timers.tick(600);
+  assert.deepEqual(calls[1], [
+    { role: "user", text: "Start the task" },
+    { role: "assistant", text: "Check-in 11" },
+    { role: "user", text: "Any issues?" },
+    { role: "assistant", text: "None" },
+  ]);
 });

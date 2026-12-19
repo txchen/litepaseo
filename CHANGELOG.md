@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.1
+
+- Instructed LitePaseo Bot coordinators (`BOT_COORDINATOR_GUIDE`, injected into Bot thread system prompts and new Bot repo templates) to keep coordinator context lean by delegating screenshot/visual inspection to worker sessions instead of reading raw PNGs or bulk images into coordinator threads, preventing long Bot threads from hitting proxy payload limits (e.g. HTTP 413).
+
 ## 0.24.0
 
 - **Replaced the Board / Agent lanes view with a dedicated `Tasks` board**:

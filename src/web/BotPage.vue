@@ -174,7 +174,12 @@ const context = computed<TimelineContext>(() => {
   const a = active.value;
   return { base: a ? "/api" + agentPath(a) : "", cwd: a?.cwd ?? "", workspace: config.value?.botCwd,
     session: a?.key, localHost: !!host.value?.local, rewindModes: a?.rewind, rewinding, rewind,
-    dispatches, openDispatch };
+    dispatches, openDispatch,
+    loadDispatchEvent: a?.workspaceId ? (id, messageId, reports) => {
+      const query = new URLSearchParams({ botHostId: a.hostId, botWorkspaceId: a.workspaceId!, botAgentId: a.id, messageId });
+      if (reports) query.set("reports", "1");
+      return props.api(`/bot/events/${encodeURIComponent(id)}?${query}`);
+    } : undefined };
 });
 provide(TIMELINE_CONTEXT, context);
 

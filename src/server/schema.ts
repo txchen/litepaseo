@@ -3,7 +3,7 @@ import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 export function schemaVersion(db: DatabaseSync) {
   return Number(db.prepare("PRAGMA user_version").get()!.user_version);
 }
@@ -139,6 +139,21 @@ export function migrate(db: DatabaseSync, directory: string) {
       );
       CREATE INDEX IF NOT EXISTS bot_schedule_runs_by_sched ON bot_schedule_runs(schedule_id, started_at DESC);
       PRAGMA user_version=2;
+    `);
+    if (version < 3) db.exec(`
+      CREATE TABLE IF NOT EXISTS bot_dispatch_events (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL DEFAULT 'default',
+        bot_host_id TEXT NOT NULL,
+        bot_workspace_id TEXT NOT NULL,
+        bot_agent_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('update', 'check_in')),
+        message_id TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS bot_dispatch_events_created ON bot_dispatch_events(created_at);
+      PRAGMA user_version=3;
     `);
     db.exec("COMMIT");
   } catch (error) {

@@ -15,6 +15,7 @@ import { TIMELINE_CONTEXT, fileReferenceHref, formatFullTimestamp, formatMessage
 import MarkdownDisclosure from "./MarkdownDisclosure.vue";
 import { turnWork } from "./turn-work.ts";
 import { longPrompt, plainUserMessageText, splitAssistantContent, splitUserSystemEnvelopes } from "./structured-content.ts";
+import { dispatchEventId, hasDispatchHeader, splitAssistantDispatch } from "../shared/dispatch-protocol.ts";
 import { parseDispatchMessage } from "./dispatch-updates.ts";
 import { rewriteCodexCitations } from "./codex-blocks.ts";
 import { clipDetail, todoContent, toolContent } from "./block-content.ts";
@@ -30,6 +31,7 @@ import TodoChecklist from "./TodoChecklist.vue";
 import ReasoningSectionBody from "./ReasoningSectionBody.vue";
 import SystemNoticeCard from "./SystemNoticeCard.vue";
 import DispatchCard from "./DispatchCard.vue";
+import DispatchEventCard from "./DispatchEventCard.vue";
 import { prefs } from "./preferences.ts";
 import type { RewindMode } from "../shared/wire.ts";
 
@@ -98,9 +100,16 @@ function rewriteAssistant(source: string) {
   if (!links) return rewriteIssueLinks(rewriteImageSources(text, ctx.base));
   return rewriteIssueLinks(rewriteFileLinks(rewriteMessageImages(text, ctx.base, links), links));
 }
-const dispatchCard = computed(() =>
-  item.value.type === "user_message" ? parseDispatchMessage(String(item.value.text ?? "")) : null,
-);
+const dispatchCard = computed(() => {
+  if (item.value.type !== "user_message") return null;
+  const source = String(item.value.text ?? "").trimStart();
+  if (!hasDispatchHeader(source)) return null;
+  const legacy = parseDispatchMessage(source);
+  if (legacy) return legacy;
+  const eventId = dispatchEventId(source);
+  // A truncated legacy callback has no event ID but still needs an unverified label.
+  return eventId || splitAssistantDispatch(source).embeddedProtocol === source ? { kind: "event" as const, eventId } : null;
+});
 const userSegments = computed(() =>
   item.value.type === "user_message" && !dispatchCard.value ? splitUserSystemEnvelopes(String(item.value.text ?? "")) : null,
 );
@@ -123,9 +132,12 @@ function expand(value: boolean) {
 function inspectWork(event: Event, file?: string) {
   props.onOpenDetails?.(row.value.seqStart, 0, event.currentTarget as HTMLElement, file);
 }
+const assistantReply = computed(() => {
+  const source = item.value.type === "assistant_message" ? String(item.value.text ?? "") : "";
+  return context?.value.loadDispatchEvent ? splitAssistantDispatch(source) : { prose: source, embeddedProtocol: "" };
+});
 const assistantContent = computed(() => {
-  if (item.value.type !== "assistant_message") return "";
-  const source = String(item.value.text ?? "");
+  const source = assistantReply.value.prose;
   const segments = splitAssistantContent(source);
   return segments ? segments.map((segment) =>
     segment.type === "markdown" ? { ...segment, text: rewriteAssistant(segment.text) } : segment,
@@ -251,7 +263,7 @@ let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 onBeforeUnmount(() => clearTimeout(copiedTimer));
 async function copyMessage() {
   try {
-    await navigator.clipboard.writeText(plainUserMessageText(String(item.value.text ?? "")));
+    await navigator.clipboard.writeText(assistantReply.value.embeddedProtocol || plainUserMessageText(String(item.value.text ?? "")));
     copied.value = true;
     clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => (copied.value = false), 1500);
@@ -286,7 +298,9 @@ async function copyMessage() {
     </template>
   </div>
   <div v-else-if="item.type === 'user_message'" class="row row-user" :class="{ 'is-dispatch': !!dispatchCard }" @reveal-prompt="(foldable || !!dispatchCard) && expand(true)">
-    <DispatchCard v-if="dispatchCard" :card="dispatchCard" :images="userImages" :expanded="expanded" :render-body="renderDispatchBody" @toggle="expand" />
+    <DispatchEventCard v-if="dispatchCard?.kind === 'event'" :event-id="dispatchCard.eventId" :message-id="item.clientMessageId ?? item.messageId"
+      :source="item.text" :expanded="expanded" :render-body="renderDispatchBody" @toggle="expand" />
+    <DispatchCard v-else-if="dispatchCard" :card="dispatchCard" :images="userImages" :expanded="expanded" :render-body="renderDispatchBody" @toggle="expand" />
     <template v-else-if="userSegments">
       <div class="assistant-segments">
         <div v-if="userImages.length" class="bubble" tabindex="-1"><div class="user-images">
@@ -317,8 +331,10 @@ async function copyMessage() {
 
   <div v-else-if="item.type === 'assistant_message'" ref="assistantEl" class="row row-assistant" :data-seq-end="row.seqEnd">
     <template v-if="typeof assistantContent === 'string'">
-      <component :is="markstream" v-if="markstream" :content="assistantContent" :final="final" />
-      <div v-else class="prose" v-html="fallbackHtml"></div>
+      <template v-if="assistantContent || !assistantReply.embeddedProtocol">
+        <component :is="markstream" v-if="markstream" :content="assistantContent" :final="final" />
+        <div v-else class="prose" v-html="fallbackHtml"></div>
+      </template>
     </template>
     <div v-else class="assistant-segments">
       <template v-for="(segment, index) in assistantContent" :key="index">
@@ -337,6 +353,11 @@ async function copyMessage() {
           :on-add-to-chat="onAddToChat" @decorate="decorateMarkdown" />
       </template>
     </div>
+    <details v-if="assistantReply.embeddedProtocol" class="dispatch-quarantine">
+      <summary>This text came from the Bot reply, not a verified dispatch event.</summary>
+      <button type="button" class="btn btn-sm" @click="copyMessage">{{ copied ? 'Copied' : 'Copy raw text' }}</button>
+      <pre class="tool-pre">{{ assistantReply.embeddedProtocol }}</pre>
+    </details>
   </div>
 
   <details v-else-if="item.type === 'reasoning'" class="row row-line row-reasoning" :class="{ 'is-static': !expandable }" :open="open">

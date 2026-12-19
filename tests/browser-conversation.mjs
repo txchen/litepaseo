@@ -1823,7 +1823,8 @@ try {
   const dispatchRow = page.locator(".row-user.is-dispatch");
   const dispatchCard = dispatchRow.locator(".dispatch-card");
   await dispatchCard.getByText("retaiko5dx", { exact: true }).first().waitFor();
-  await dispatchCard.getByText("Completed", { exact: true }).waitFor();
+  await dispatchCard.getByText("Historical / Unverified", { exact: true }).waitFor();
+  await expect(dispatchCard.locator(".dispatch-status, .dispatch-open-btn")).toHaveCount(0);
   await dispatchCard.getByText("+42", { exact: true }).waitFor();
   await dispatchCard.getByText("main", { exact: true }).waitFor();
   await dispatchCard.locator(".dispatch-prose strong", { hasText: "Dispatch summary" }).waitFor();

@@ -280,7 +280,9 @@ export class BotBridge {
       stale = req.scriptHash !== scriptHash;
       const input = parseCommand(req.argv);
       const key = input.key ? createHash("sha256").update(JSON.stringify([req.agentId, input.command, input.key])).digest("hex") : null;
-      const previous = this.store.claimBridgeRequest(id, key, origin.botWorkspaceId, req.agentId, input.command || "--help");
+      // A cached event receipt must be scoped as tightly as a fresh lookup, including after a Bot host switch.
+      const command = input.command === "event" ? JSON.stringify(["event", origin.botHostId, input.id]) : input.command;
+      const previous = this.store.claimBridgeRequest(id, key, origin.botWorkspaceId, req.agentId, command || "--help");
       if (previous) {
         // Another UUID claimed the same idempotency key. Re-scan after a receipt is committed, not in a busy loop.
         if (previous.status === "in_flight") { this.awaitingReplay.add(id); return; }

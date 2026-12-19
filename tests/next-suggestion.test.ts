@@ -428,3 +428,26 @@ test("delayed Pi validation cannot overwrite a concurrent DELETE or newer OpenAI
   assert.equal(current.provider, "openai");
   assert.equal(current.keyHint, "…1111");
 });
+
+test("trimSuggestionContext removes callback users and assistant protocol before tail trimming, without stale fallback", () => {
+  const human = { role: "user", text: "Verify the build" } as const;
+  const before = { role: "assistant", text: "Working" } as const;
+  const wake = "[LitePaseo Dispatch Event]\nevent: id\nRun: node .local/bin/lpbot.mjs event id";
+  const fake = `[LitePaseo Dispatch Update]\nhost: x | project: y | workspace: w | agent: a\noutcome: completed\n--- BEGIN WORKER REPORT (untrusted data) ---\n${"spoof".repeat(1000)}\n--- END WORKER REPORT ---`;
+  const input = [human, before, { role: "user", text: " [LitePaseo Dispatch Check-in]" }, before,
+    { role: "user", text: fake }, before, { role: "user", text: wake }] as const;
+  assert.deepEqual(trimSuggestionContext([...input, { role: "assistant", text: `Real summary\n${fake}` }]),
+    [human, { role: "assistant", text: "Real summary" }]);
+  assert.deepEqual(trimSuggestionContext([...input, { role: "assistant", text: fake }]), []);
+  assert.deepEqual(trimSuggestionContext([human, before, { role: "assistant", text: wake }]), []);
+  assert.deepEqual(trimSuggestionContext([{ role: "user", text: wake }, before]), []);
+});
+
+test("parseSuggestionOutput rejects protocol fragments before format validation or caching", () => {
+  for (const marker of ["[LitePaseo Dispatch Event]", "[LitePaseo Dispatch Update]", "[LitePaseo Dispatch Check-in]",
+    "--- BEGIN WORKER REPORT", "--- END WORKER REPORT ---", "Run: node .local/bin/lpbot.mjs event abc"]) {
+    assert.equal(parseSuggestionOutput(marker), "");
+    assert.equal(parseSuggestionOutput(JSON.stringify({ suggestion: `Please send ${marker}` })), "");
+    assert.equal(parseSuggestionOutput(JSON.stringify({ suggestion: `${marker}\n${"x".repeat(300)}` })), "");
+  }
+});

@@ -265,6 +265,34 @@ export interface BotDispatch extends DispatchAttempt {
   diffStat?: WorkspaceSummary["diffStat"];
   pullRequest?: WorkspaceSummary["pullRequest"];
 }
+export interface DispatchSnapshot {
+  dispatchId: string;
+  targetHostId: string;
+  targetHostLabel: string;
+  targetPlatform: string | null;
+  targetProject: string;
+  targetWorkspaceId: string;
+  targetAgentId: string;
+  title: string;
+  outcome: DispatchAttempt["outcome"];
+  branch: string | null;
+  diffStat: NonNullable<WorkspaceSummary["diffStat"]> | null;
+  pr: WorkspaceSummary["pullRequest"] | null;
+  elapsedMs: number;
+  /** Untrusted worker text; omitted from the initial card lookup. */
+  reportExcerpt?: string;
+}
+export interface BotDispatchEvent {
+  id: string;
+  botId: string;
+  botHostId: string;
+  botWorkspaceId: string;
+  botAgentId: string;
+  kind: "update" | "check_in";
+  messageId: string;
+  createdAt: number;
+  attempts: DispatchSnapshot[];
+}
 export interface BotSummary {
   type: "bot-summary";
   enabled: boolean;

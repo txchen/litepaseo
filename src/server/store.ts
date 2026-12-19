@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { Board, BoardCard as Card, CardComment, BotConfig, BotThread, BotSchedule, BotScheduleRun, DispatchAttempt } from "../shared/wire.ts";
+import type { Board, BoardCard as Card, CardComment, BotConfig, BotThread, BotSchedule, BotScheduleRun, BotDispatchEvent, DispatchAttempt } from "../shared/wire.ts";
 export type { Card, CardComment };
 export interface Host {
   id: string;
@@ -376,8 +376,26 @@ export class Store {
     this.db.prepare("UPDATE bot_bridge_requests SET status=?,response_json=?,updated_at=? WHERE id=? AND status='in_flight'")
       .run(status, response, Date.now(), id);
   }
+  insertDispatchEvent(event: BotDispatchEvent) {
+    this.db.prepare(`INSERT INTO bot_dispatch_events(id,bot_id,bot_host_id,bot_workspace_id,bot_agent_id,kind,message_id,created_at,payload_json)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(event.id, event.botId, event.botHostId, event.botWorkspaceId, event.botAgentId,
+        event.kind, event.messageId, event.createdAt, JSON.stringify(event.attempts));
+  }
+  dispatchEvent(id: string, origin: Pick<DispatchAttempt, "botHostId" | "botWorkspaceId" | "botAgentId">): BotDispatchEvent | undefined {
+    const row = this.db.prepare(`SELECT id,bot_id AS botId,bot_host_id AS botHostId,bot_workspace_id AS botWorkspaceId,
+      bot_agent_id AS botAgentId,kind,message_id AS messageId,created_at AS createdAt,payload_json AS payloadJson
+      FROM bot_dispatch_events WHERE id=? AND bot_host_id=? AND bot_workspace_id=? AND bot_agent_id=?`)
+      .get(id, origin.botHostId, origin.botWorkspaceId, origin.botAgentId);
+    if (!row) return;
+    const { payloadJson, ...event } = row;
+    return { ...event, attempts: JSON.parse(String(payloadJson)) } as BotDispatchEvent;
+  }
   pruneBotHistory(now: number) {
     this.db.prepare("DELETE FROM bot_bridge_requests WHERE status!='in_flight' AND updated_at<?").run(now - 86_400_000);
+    // Pending notices must still resolve after a long offline period.
+    this.db.prepare(`DELETE FROM bot_dispatch_events WHERE id IN (SELECT id FROM bot_dispatch_events
+      WHERE message_id NOT IN (SELECT callback_message_id FROM bot_dispatches WHERE callback_status='pending' AND callback_message_id IS NOT NULL)
+      ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET 500)`).run();
     return this.db.prepare(`DELETE FROM bot_dispatches WHERE id IN (SELECT id FROM bot_dispatches WHERE NOT (${activeDispatch})
       AND settled_at IS NOT NULL AND callback_status!='pending' ORDER BY settled_at DESC,rowid DESC LIMIT -1 OFFSET 500) RETURNING id`)
       .all().map(r => String(r.id));
@@ -440,10 +458,12 @@ export class Store {
     this.db.prepare("UPDATE bot_dispatches SET outcome='queued',updated_at=? WHERE id=? AND outcome='running'").run(Date.now(), id);
   }
   settleDispatch(id: string, outcome: DispatchAttempt["outcome"], error: string | null, payload: string | null, now = Date.now()) {
-    this.db.prepare(`UPDATE bot_dispatches SET outcome=?,last_error=?,settled_at=?,updated_at=?,
+    const row = this.db.prepare(`UPDATE bot_dispatches SET outcome=?,last_error=?,settled_at=?,updated_at=?,
       callback_status=CASE WHEN callback_status='detached' THEN 'detached' ELSE ? END,
       callback_message_id=CASE WHEN callback_status!='detached' THEN ? END,callback_payload=CASE WHEN callback_status!='detached' THEN ? END
-      WHERE id=? AND ${activeDispatch}`).run(outcome, error, now, now, payload ? "pending" : "none", payload ? randomUUID() : null, payload, id);
+      WHERE id=? AND ${activeDispatch} RETURNING callback_message_id`)
+      .get(outcome, error, now, now, payload ? "pending" : "none", payload ? randomUUID() : null, payload, id);
+    return row?.callback_message_id as string | null | undefined;
   }
   finishCallback(id: string, status: "delivered" | "uncertain" | "detached", error: string | null = null) {
     this.db.prepare(`UPDATE bot_dispatches SET callback_status=?,updated_at=?,

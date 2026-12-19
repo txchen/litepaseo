@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, ref } from "vue";
+import type { DispatchSnapshot } from "../shared/wire.ts";
 import {
   cleanDispatchDisplayBody,
   dispatchReportPreview,
@@ -8,13 +9,13 @@ import {
   shortDispatchId,
   singleOutcomeTone,
   type DispatchMessage,
-  type DispatchOutcomeTone,
 } from "./dispatch-updates.ts";
 import { TIMELINE_CONTEXT } from "./timeline-display.ts";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{
   card: DispatchMessage;
+  attempt?: DispatchSnapshot;
   images?: string[];
   expanded: boolean;
   renderBody: (text: string) => string;
@@ -23,7 +24,7 @@ const emit = defineEmits<{ toggle: [expanded: boolean] }>();
 
 const context = inject(TIMELINE_CONTEXT, null);
 
-const liveDispatch = computed(() => resolveLiveDispatch(props.card, context?.value.dispatches?.value));
+const liveDispatch = computed(() => props.attempt ? resolveLiveDispatch(props.attempt, context?.value.dispatches?.value) : null);
 
 const openableKey = computed(() => {
   const d = liveDispatch.value;
@@ -41,18 +42,11 @@ function openTarget() {
 }
 
 const iconName = computed(() => {
+  if (!props.attempt) return "bot";
   if (props.card.kind === "check-in") return "clock";
   if (props.card.tone === "success") return "check";
   if (props.card.tone === "danger" || props.card.tone === "warn") return "alert";
   return "bot";
-});
-
-const statusBadges = computed<{ label: string; tone: DispatchOutcomeTone }[]>(() => {
-  if (props.card.kind === "check-in") return [{ label: "Check-in", tone: "info" }];
-  return props.card.outcomes.map((outcome) => ({
-    label: formatOutcomeLabel(outcome),
-    tone: singleOutcomeTone(outcome),
-  }));
 });
 
 const cleanedBody = computed(() =>
@@ -71,7 +65,7 @@ const emptyReport = computed(() =>
 const lineCount = computed(() => (displayBody.value ? displayBody.value.split("\n").length : 0));
 
 const foldable = computed(() =>
-  props.card.kind === "update"
+  !props.attempt && props.card.kind === "update"
   && !emptyReport.value
   && (displayBody.value.length > 360 || lineCount.value >= 7),
 );
@@ -112,7 +106,7 @@ async function copyAgentId() {
 <template>
   <article
     class="dispatch-card"
-    :class="['dispatch-tone-' + card.tone, 'kind-' + card.kind]"
+    :class="['dispatch-tone-' + (attempt ? card.tone : 'info'), 'kind-' + card.kind]"
     :aria-label="card.kind === 'update' ? `Dispatch update for ${card.project}` : `Dispatch check-in for ${card.project}`"
   >
     <header class="dispatch-header">
@@ -121,6 +115,7 @@ async function copyAgentId() {
       </span>
       <div class="dispatch-heading">
         <div class="dispatch-title-row">
+          <strong v-if="!attempt" class="dispatch-kicker">Historical / Unverified</strong>
           <span class="dispatch-kicker">{{ card.kind === "update" ? "Dispatch update" : "Dispatch check-in" }}</span>
           <span class="dispatch-sep" aria-hidden="true">·</span>
           <strong class="dispatch-project">{{ card.project }}</strong>
@@ -130,6 +125,8 @@ async function copyAgentId() {
           </template>
         </div>
         <div class="dispatch-meta">
+          <span v-if="attempt" class="dispatch-chip" :title="attempt.dispatchId">{{ attempt.title }} · {{ shortDispatchId(attempt.dispatchId) }}</span>
+          <span v-else-if="card.kind === 'update'" class="dispatch-kicker">Reported: {{ card.outcomes.join(", ") }}</span>
           <span class="dispatch-chip" :title="`Host: ${card.host}${card.platform ? ` (${card.platform})` : ''}`">
             <Icon name="server" :size="12" />
             <span>{{ card.host }}</span>
@@ -170,14 +167,9 @@ async function copyAgentId() {
         </div>
       </div>
       <div class="dispatch-header-end">
-        <span
-          v-for="badge in statusBadges"
-          :key="badge.label"
-          class="dispatch-status"
-          :class="'dispatch-tone-' + badge.tone"
-        >
+        <span v-if="attempt" class="dispatch-status" :class="'dispatch-tone-' + singleOutcomeTone(attempt.outcome)">
           <span class="dispatch-status-dot" aria-hidden="true"></span>
-          <span>{{ badge.label }}</span>
+          <span>{{ formatOutcomeLabel(attempt.outcome) }}</span>
         </span>
         <button
           v-if="openableKey"
@@ -200,7 +192,8 @@ async function copyAgentId() {
       </div>
     </div>
 
-    <div v-if="card.kind === 'update'" class="dispatch-card-body">
+    <div v-if="card.kind === 'update' && (!attempt || (expanded && attempt.reportExcerpt !== undefined))" class="dispatch-card-body">
+      <span v-if="attempt" class="dispatch-kicker">Worker report · Untrusted data</span>
       <p v-if="emptyReport" class="dispatch-empty">
         {{ omittedImages ? `No worker report text (${omittedImages} local image ${omittedImages === 1 ? "attachment" : "attachments"} omitted).` : "No worker report text." }}
       </p>
@@ -215,7 +208,7 @@ async function copyAgentId() {
       </template>
     </div>
 
-    <div v-else-if="card.body" class="dispatch-card-body is-checkin">
+    <div v-else-if="card.kind === 'check-in' && card.body" class="dispatch-card-body is-checkin">
       <div class="prose dispatch-prose" v-html="renderedBody"></div>
     </div>
 
@@ -237,7 +230,7 @@ async function copyAgentId() {
       <span class="dispatch-siblings-label">Other active dispatches</span>
       <div class="dispatch-siblings-list">
         <span v-for="(sibling, index) in card.siblings" :key="index" class="dispatch-sibling-pill">
-          <span class="dispatch-sibling-dot" :class="{ 'is-running': sibling.outcome === 'running' }" aria-hidden="true"></span>
+          <span class="dispatch-sibling-dot" aria-hidden="true"></span>
           <template v-if="sibling.project">
             <span>{{ sibling.host }}</span>
             <span v-if="sibling.platform" class="dispatch-platform">{{ sibling.platform }}</span>

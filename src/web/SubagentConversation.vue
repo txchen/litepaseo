@@ -21,7 +21,7 @@ const context = shallowRef<TimelineContext>({ base: "", cwd: "" });
 watch(
   () => parent?.value,
   (value) => {
-    context.value = { ...(value ?? { base: "", cwd: "" }), rewindModes: [], rewind: undefined, subagents: undefined, openSubagent: undefined };
+    context.value = { ...(value ?? { base: "", cwd: "" }), loadDispatchEvent: undefined, rewindModes: [], rewind: undefined, subagents: undefined, openSubagent: undefined };
   },
   { immediate: true },
 );

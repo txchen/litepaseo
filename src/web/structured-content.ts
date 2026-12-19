@@ -1,5 +1,5 @@
 import { codexBlockAt, type CodexBlock } from "./codex-blocks.ts";
-import { parseDispatchMessage } from "./dispatch-updates.ts";
+import { hasDispatchHeader } from "../shared/dispatch-protocol.ts";
 import { genUiBlockAt, type GenUiBlock } from "./genui-blocks.ts";
 import { markdownLines } from "./markdown-structure.ts";
 import { systemEnvelopeAt, type SystemEnvelope } from "./system-envelopes.ts";
@@ -16,7 +16,7 @@ const BLOCK = /(?:^|\n) {0,3}(?:<details(?:[ \t]+open)?[ \t]*>|<(?:system-notice
 
 /** Recognizes complete system envelopes delivered as user messages (e.g. Paseo subagent notifications). */
 export function splitUserSystemEnvelopes(source: string): UserSegment[] | null {
-  if (!SYSTEM_TAG.test(source) || parseDispatchMessage(source)) return null;
+  if (!SYSTEM_TAG.test(source) || hasDispatchHeader(source.trimStart())) return null;
   const lines = markdownLines(source);
   let result: UserSegment[] | null = null;
   let start = 0;

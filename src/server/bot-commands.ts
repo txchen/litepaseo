@@ -37,6 +37,7 @@ export const catalog = [
   "read --host <h> --cwd <registered-root> --path <relative-path> [--max-bytes N]",
   "dispatch --host <h> (--project <name|id> | --cwd <registered-root>) [--workspace <id>] [--title <t>] [--worktree --branch <name> [--base <ref>]] --provider <p> [--model <m>] [--thinking <t>] [--mode <mode>] [--check-in <5m..6h>] [--no-notify] [--idempotency-key <k>] --prompt -",
   "send --host <h> --agent <id> [--behavior queue|steer|interrupt] [--no-notify] [--idempotency-key <k>] --prompt -",
+  "event <id>",
   "status --host <h> --agent <id> [--reply]", "activity --host <h> --agent <id> [--limit 20]", "sync-projects",
 ];
 const switches = new Set(["help", "worktree", "no-notify", "stdin", "reply", "clear-tags", "link-current", "unlink"]);
@@ -50,7 +51,7 @@ export function parseCommand(argv: string[]) {
   for (const flag of [...usages.join(" ").matchAll(/--([\w-]+)/g)].map(m => m[1]).concat("timeout", "help", "stdin"))
     options[flag] = { type: switches.has(flag) ? "boolean" : "string", multiple: flag === "tag" };
   const { values, positionals } = parseArgs({ args: argv, options, allowPositionals: true });
-  const id = usages[0].startsWith(command + " <id>") && positionals.length === 3 ? positionals.pop() : undefined;
+  const id = usages[0].startsWith(command + " <id>") && positionals.length === (group ? 3 : 2) ? positionals.pop() : undefined;
   if (positionals.join(" ") !== (command === "--help" ? "" : command ?? "")) throw new Error("Unexpected arguments");
   const flags = new Map<string, string>();
   for (const [name, value] of Object.entries(values)) {
@@ -137,6 +138,24 @@ export class BotCommands {
       if (!value) throw new Error(`Missing --${name}`);
       return value;
     };
+    if (command === "event") {
+      if (!input.id) throw new Error("Missing event ID");
+      const event = this.store.dispatchEvent(input.id, origin);
+      if (!event) throw new Error("Dispatch event not found for this Bot agent");
+      const attempts = event.attempts.map(({ reportExcerpt: _report, ...snapshot }) => snapshot);
+      const current = attempts.map(({ dispatchId, targetHostId, targetAgentId, targetWorkspaceId }) => {
+        const connected = !!this.hosts.syncedGeneration(targetHostId);
+        const agent = connected && this.hosts.agents.get(`${targetHostId}:${targetAgentId}`);
+        if (!agent || agent.workspaceId !== targetWorkspaceId) return { dispatchId, connected, state: null };
+        const { state, status, branch, diffStat, pullRequest } = joined(this.hosts, agent);
+        return { dispatchId, connected, state, status, branch, diffStat, pr: pullRequest };
+      });
+      const otherActiveDispatches = this.store.dispatches({ botHostId: origin.botHostId, botWorkspaceId: origin.botWorkspaceId, activeOnly: true })
+        .filter(d => d.botAgentId === origin.botAgentId && !attempts.some(a => a.dispatchId === d.id))
+        .map(d => ({ dispatchId: d.id, targetHostId: d.targetHostId, targetProject: d.targetProject, outcome: d.outcome }));
+      const untrustedWorkerReports = event.attempts.filter(a => a.reportExcerpt).map(({ dispatchId, reportExcerpt }) => ({ dispatchId, reportExcerpt }));
+      return { ...event, attempts, current, otherActiveDispatches, untrustedWorkerReports };
+    }
     if (command.startsWith("board ")) return withValidationErrors(() => {
       const { id, tags } = input;
       const { column } = z.object({ column: z.enum(BOARD_COLUMNS).optional() }).parse({ column: flags.get("column") });

@@ -1339,7 +1339,30 @@ p.todo-stage { margin: 0 0 6px; font-size: 12px; }
 .link-notice:not(:empty) { pointer-events: none; position: fixed; inset: auto auto 20% 50%; translate: -50%; z-index: var(--z-overlay); padding: 6px 12px; border-radius: 8px; background: var(--fg); color: var(--surface-0); }
 @media (any-pointer: coarse) { .row-assistant a[href^="http"] { -webkit-touch-callout: none; } }
 
+/* Protocol-looking assistant text is inert, even when expanded. */
+.dispatch-quarantine {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--fg-muted);
+  background: var(--surface-1);
+  font-size: 13px;
+}
+.dispatch-quarantine:first-child { margin-top: 0; }
+.dispatch-quarantine summary { cursor: pointer; }
+.dispatch-quarantine button { margin-top: 8px; }
+
 /* Bot dispatch update / check-in callback cards */
+.dispatch-card + .dispatch-card {
+  margin-top: 8px;
+}
+.row-user.is-dispatch > .dispatch-toggle {
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-1);
+}
 .dispatch-card {
   --dispatch-accent: var(--running);
   --dispatch-fg: var(--dispatch-accent);

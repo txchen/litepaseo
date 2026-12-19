@@ -143,6 +143,17 @@ export function registerBotRoutes(app: App, ctx: RouteContext, bot: BotManager) 
     const rows = store.dispatches({ botHostId: bot.enabled().hostId, botWorkspaceId, activeOnly: activeOnly === "1" || activeOnly === "true", limit: limit + 1, offset });
     return c.json({ items: rows.slice(0, limit).map(d => bot.dispatcher.view(d)), nextOffset: rows.length > limit ? offset + limit : null });
   });
+  app.get("/api/bot/events/:id", c => {
+    const identifier = z.string().min(1).max(200);
+    const { botHostId, botWorkspaceId, botAgentId, messageId, reports } = z.object({
+      botHostId: identifier, botWorkspaceId: identifier, botAgentId: identifier, messageId: identifier, reports: z.enum(["0", "1"]).optional(),
+    }).parse(c.req.query());
+    const event = bot.enabled().hostId === botHostId && store.dispatchEvent(c.req.param("id"), { botHostId, botWorkspaceId, botAgentId });
+    if (!event || event.messageId !== messageId) throw new HttpError(404, "Dispatch event not found.");
+    c.header("Cache-Control", "no-store");
+    if (reports !== "1") for (const attempt of event.attempts) delete attempt.reportExcerpt;
+    return c.json(event);
+  });
   app.get("/api/bot/dispatch-origin", c => {
     const { host, workspace } = z.object({ host: name, workspace: name }).parse(c.req.query());
     const config = store.botConfig();

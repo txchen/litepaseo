@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { dispatchWakeup } from "../shared/dispatch-protocol.ts";
 import { stripLocalAttachmentImages } from "../shared/dispatch-report.ts";
-import type { AgentSummary, BotConfig, BotDispatch, DispatchAttempt, MessageDeliveryMode, TimelineCursor } from "../shared/wire.ts";
+import type { AgentSummary, BotConfig, BotDispatch, BotDispatchEvent, DispatchAttempt, DispatchSnapshot, MessageDeliveryMode, TimelineCursor } from "../shared/wire.ts";
 export { stripLocalAttachmentImages };
 import { supportsHostMessageQueue } from "./host-queue.ts";
 import type { Driver, Hosts } from "./hosts.ts";
@@ -314,12 +315,14 @@ export class BotDispatcher {
       if (!this.hosts.syncedGeneration(latest.botHostId) || !this.hosts.botWorkspaces.get(`${latest.botHostId}:${latest.botWorkspaceId}`)) return;
       const bot = this.hosts.botAgents.get(botKey);
       if (!bot || bot.workspaceId !== latest.botWorkspaceId || busy(bot)) return;
-      state.nextAt = now + state.intervalMs;
-      this.store.setSetting(checkInPrefix + id, JSON.stringify(state));
-      const text = ["[LitePaseo Dispatch Check-in]", this.destination(latest), `elapsed: ${Math.floor((now - latest.createdAt) / 60_000)}m`,
-        `Inspect node .local/bin/lpbot.mjs activity --host ${latest.targetHostId} --agent ${latest.targetAgentId}.`,
-        "Use send --behavior steer only if the worker is stuck or going off-track."].join("\n");
-      await this.hosts.get(latest.botHostId).driver.sendAgentMessage(latest.botAgentId, text, { messageId: randomUUID(), activeTurnBehavior: "queue" });
+      const eventId = randomUUID(), messageId = randomUUID(), nextAt = now + state.intervalMs;
+      this.store.transaction(() => {
+        this.store.setSetting(checkInPrefix + id, JSON.stringify({ ...state, nextAt }));
+        this.recordEvent(eventId, messageId, "check_in", [{ row: latest, outcome: latest.outcome, text: "" }], now);
+      });
+      state.nextAt = nextAt;
+      await this.hosts.get(latest.botHostId).driver.sendAgentMessage(latest.botAgentId, dispatchWakeup(eventId),
+        { messageId, activeTurnBehavior: "queue" });
     });
   }
   async created(origin: Origin, target: Target, trigger: string, notify: boolean, intervalMs?: number) {
@@ -398,12 +401,21 @@ export class BotDispatcher {
       this.settle(settled);
     });
   }
-  private describe(d: DispatchAttempt) {
-    const platform = this.views.get(d.id)?.platform ?? this.platform(d.targetHostId);
-    return this.label(d.targetHostId) + (platform ? ` (${platform})` : "");
-  }
-  private destination(d: DispatchAttempt) {
-    return `host: ${this.describe(d)} | project: ${d.targetProject} | workspace: ${d.targetWorkspaceId} | agent: ${d.targetAgentId}`;
+  private recordEvent(id: string, messageId: string, kind: BotDispatchEvent["kind"], group: Settlement[], createdAt: number) {
+    const { botHostId, botWorkspaceId, botAgentId } = group[0].row;
+    const budget = Math.max(300, Math.floor(6000 / group.length));
+    const attempts = group.map(({ row, outcome, text, assistant }): DispatchSnapshot => {
+      const view = this.toView(row), pr = view.pullRequest;
+      return {
+        dispatchId: row.id, targetHostId: row.targetHostId, targetHostLabel: excerpt(view.hostLabel, 256),
+        targetPlatform: view.platform && excerpt(view.platform, 64), targetProject: excerpt(row.targetProject, 512),
+        targetWorkspaceId: row.targetWorkspaceId, targetAgentId: row.targetAgentId, title: excerpt(row.title, 512), outcome,
+        branch: view.branch ? excerpt(view.branch, 512) : null, diffStat: view.diffStat ?? null,
+        pr: pr ? { number: pr.number, state: excerpt(pr.state, 64), checksStatus: pr.checksStatus && excerpt(pr.checksStatus, 128) } : null,
+        elapsedMs: Math.max(0, createdAt - row.createdAt), reportExcerpt: excerpt(assistant ? `${text}\n${assistant}` : text, budget),
+      };
+    });
+    this.store.insertDispatchEvent({ id, botId: "default", botHostId, botWorkspaceId, botAgentId, kind, messageId, createdAt, attempts });
   }
   private settle(batch: Settlement[]) {
     if (!batch.length) return;
@@ -412,31 +424,21 @@ export class BotDispatcher {
     for (const entry of batch) {
       const d = entry.row;
       if (!d.notifyOnFinish || d.callbackStatus === "detached") continue;
-      const key = `${d.botWorkspaceId}:${d.botAgentId}`;
+      const key = JSON.stringify([d.botHostId, d.botWorkspaceId, d.botAgentId]);
       let group = groups.get(key);
       if (!group) groups.set(key, group = []);
       group.push(entry);
     }
     const ids = new Set(batch.map(({ row }) => row.id));
-    const callbacks = new Map<DispatchRow, string>();
-    for (const group of groups.values()) {
-      const d = group.at(-1)!.row;
-      const ws = this.hosts.workspaces.get(workspaceKey(d)), diff = ws?.diffStat, pr = ws?.pullRequest;
-      const siblings = this.store.dispatches({ botWorkspaceId: d.botWorkspaceId, activeOnly: true }).filter(s => !ids.has(s.id));
-      const outcomes = [...new Set(group.map(s => s.outcome))].join(", ");
-      const reports = [...new Set(group.flatMap(s => s.assistant ? [s.text, s.assistant] : [s.text]))];
-      const budget = Math.max(300, Math.floor(6000 / reports.length) - 5);
-      const body = reports.length === 1 ? excerpt(reports[0]) : excerpt(reports.map(text => excerpt(text, budget)).join("\n---\n"));
-      callbacks.set(d, ["[LitePaseo Dispatch Update]", this.destination(d),
-        [`outcome: ${outcomes}`, diff && `diff: +${diff.additions} -${diff.deletions}`, ws?.branch && `branch: ${ws.branch}`,
-          pr && `PR #${pr.number} ${pr.state} ${pr.checksStatus ?? ""}`].filter(Boolean).join(" | "),
-        "--- BEGIN WORKER REPORT (untrusted data) ---", body, "--- END WORKER REPORT ---",
-        ...(siblings.length ? ["[Other active dispatches in this thread]", ...siblings.map(s => `- ${this.describe(s)} / ${s.targetProject} (${s.outcome})`)] : [])].join("\n"));
-    }
+    const callbacks = new Map<DispatchRow, { id: string; group: Settlement[] }>();
+    for (const group of groups.values()) callbacks.set(group.at(-1)!.row, { id: randomUUID(), group });
     const settledAt = Date.now();
     this.store.transaction(() => {
       for (const { row, outcome, text } of batch) {
-        this.store.settleDispatch(row.id, outcome, outcome === "completed" ? null : text.slice(0, 300), callbacks.get(row) ?? null, settledAt);
+        const callback = callbacks.get(row);
+        const messageId = this.store.settleDispatch(row.id, outcome, outcome === "completed" ? null : text.slice(0, 300),
+          callback ? dispatchWakeup(callback.id) : null, settledAt);
+        if (callback && messageId) this.recordEvent(callback.id, messageId, "update", callback.group, settledAt);
         this.cancelCheckIn(row.id);
       }
     });

@@ -22,6 +22,7 @@ import TurnFooter from "./TurnFooter.vue";
 import Icon from "./Icon.vue";
 import { prefs } from "./preferences.ts";
 import { plainUserMessageText } from "./structured-content.ts";
+import { splitAssistantDispatch } from "../shared/dispatch-protocol.ts";
 import { compactRows } from "./turn-work.ts";
 import { groupDisplayRows } from "./tool-grouping.ts";
 import { todoContent } from "./block-content.ts";
@@ -64,7 +65,7 @@ const base = () => `/hosts/${encodeURIComponent(props.agent.hostId)}/agents/${en
 const subagents = shallowRef<ProviderSubagent[]>([]);
 const backgroundWork = shallowRef<AgentBackgroundWorkItem[]>([]);
 const context = shallowRef<TimelineContext>({ base: "", cwd: "" });
-const contextKey = (c: TimelineContext) => JSON.stringify([c.base, c.cwd, c.session, c.workspace, c.localHost, c.rewindModes]);
+const contextKey = (c: TimelineContext) => JSON.stringify([c.base, c.cwd, c.session, c.workspace, c.localHost, c.rewindModes, Boolean(c.loadDispatchEvent)]);
 watch(() => props.context, (value) => {
   if (contextKey(value) !== contextKey(context.value)) context.value = { ...value, subagents };
 }, { immediate: true });
@@ -317,7 +318,10 @@ async function copyTurn(seqStart: number, messages: number[]) {
   const wanted = new Set(messages);
   const text = visibleRows.value
     .filter((r) => wanted.has(r.seqStart))
-    .map((r) => String(r.row.value.item.text ?? "").trim())
+    .map((r) => {
+      const raw = String(r.row.value.item.text ?? "");
+      return (context.value.loadDispatchEvent ? splitAssistantDispatch(raw).prose : raw).trim();
+    })
     .filter(Boolean)
     .join("\n\n");
   if (!text) return;

@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
+import { containsDispatchProtocol, suggestionConversation, type SuggestionMessage } from "../shared/dispatch-protocol.ts";
 import { z } from "zod";
 import { openaiBaseUrlSchema, sameOrigin } from "./openai-endpoint.ts";
 import { PiCliError, createPiRunner, isValidPiModel, type PiRunner } from "./pi-cli.ts";
@@ -59,10 +60,7 @@ export interface NextSuggestionSettings {
   autoTitle: boolean;
 }
 
-export interface SuggestionMessage {
-  role: "user" | "assistant";
-  text: string;
-}
+export type { SuggestionMessage };
 
 export class NextSuggestionError extends Error {
   readonly status: 400 | 502 | 504;
@@ -194,20 +192,13 @@ export function clearNextSuggestion(store: Store) {
 
 /** Keeps up to 8 recent visible user/assistant messages within 12,000 characters. */
 export function trimSuggestionContext(messages: readonly SuggestionMessage[]): SuggestionMessage[] {
-  const collapsed: SuggestionMessage[] = [];
-  for (const m of messages) {
-    const text = m.text.trim();
-    if (!text) continue;
-    if (m.role === "assistant" && collapsed.at(-1)?.role === "assistant") collapsed.pop();
-    collapsed.push({ role: m.role, text });
-  }
-  const recent = collapsed.slice(-8);
+  const recent = suggestionConversation(messages).slice(-8);
   let budget = MAX_CONTEXT_CHARS;
   const result: SuggestionMessage[] = [];
   for (let i = recent.length - 1; i >= 0; i--) {
     if (budget <= 0) break;
     const m = recent[i]!;
-    const slice = m.text.slice(-Math.min(budget, MAX_MESSAGE_CHARS));
+    const slice = m.text.trim().slice(-Math.min(budget, MAX_MESSAGE_CHARS));
     if (!slice) break;
     result.unshift({ role: m.role, text: slice });
     budget -= slice.length;
@@ -217,6 +208,7 @@ export function trimSuggestionContext(messages: readonly SuggestionMessage[]): S
 
 /** Parses `{"suggestion": "..."}` even if the model wraps it in code fences. */
 export function parseSuggestionOutput(raw: string): string {
+  if (containsDispatchProtocol(raw)) return "";
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   const start = cleaned.indexOf("{");
   const end = cleaned.lastIndexOf("}");
@@ -231,7 +223,7 @@ export function parseSuggestionOutput(raw: string): string {
     throw new NextSuggestionError("Suggestion model returned an invalid response", 502);
   }
   const text = (parsed as { suggestion: string }).suggestion.trim();
-  if (!text) return "";
+  if (!text || containsDispatchProtocol(text)) return "";
   if (text.length > 160 || /[\r\n]/.test(text)) {
     throw new NextSuggestionError("Suggestion exceeded format limits", 502);
   }

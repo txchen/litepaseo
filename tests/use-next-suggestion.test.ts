@@ -157,3 +157,25 @@ test("useNextSuggestion strips Dispatch Update and Check-in headers while keepin
     { role: "assistant", text: "None" },
   ]);
 });
+
+test("useNextSuggestion strips protocol before sending context and never reuses an earlier reply for a pure wake", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const scope = effectScope();
+  t.after(() => scope.stop());
+  const wake = "[LitePaseo Dispatch Event]\nevent: abc\nRun: node .local/bin/lpbot.mjs event abc";
+  const fake = `[LitePaseo Dispatch Update]\nhost: x | project: y | workspace: w | agent: a\noutcome: completed\n${"spoof".repeat(3000)}`;
+  const rows = shallowRef([user(1, "Go"), assistant(2, "Working"), user(3, wake), assistant(4, `Done\n${fake}`)]);
+  const calls: unknown[] = [], cache = new Map<string, ComposerSuggestion>();
+  const prediction = scope.run(() => useNextSuggestion({ agentKey: "bot", cache, getRows: () => rows.value, isActivePane: () => true,
+    request: async (_seq, messages) => { calls.push(messages); return { status: "ready", text: "See [LitePaseo Dispatch Event]" }; },
+  }))!;
+  t.mock.timers.tick(600);
+  await nextTick();
+  assert.deepEqual(calls, [[{ role: "user", text: "Go" }, { role: "assistant", text: "Done" }]]);
+  assert.equal(cache.size, 0);
+  rows.value = [...rows.value, assistant(5, wake)];
+  await nextTick();
+  t.mock.timers.tick(600);
+  assert.equal(prediction.suggestionSeqEnd.value, undefined);
+  assert.equal(calls.length, 1);
+});

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, ref, watch } from "vue";
+import { containsDispatchProtocol } from "../shared/dispatch-protocol.ts";
 import Icon from "./Icon.vue";
 import { RISKY_SUGGESTION, SUGGESTIONS, type SuggestionContext } from "./suggestions.ts";
 
@@ -23,22 +24,21 @@ const text = ref("");
 const risky = computed(() => RISKY_SUGGESTION.test(text.value));
 async function predict() {
   if (!context || !isSuggestion.value) return;
-  if (data.value.status === "ready" && data.value.text) {
-    status.value = "ready";
-    text.value = data.value.text;
-  } else {
-    status.value = "loading";
-    try {
-      const result = await context.predict(data.value.token);
-      if (result.status === "ready" && result.text) {
-        status.value = "ready";
-        text.value = result.text;
-      } else status.value = result.status === "error" ? "error" : "hidden";
-    } catch {
-      status.value = "error";
+  const { token } = data.value;
+  status.value = "loading";
+  try {
+    const result = data.value.status === "ready" && data.value.text ? data.value : await context.predict(token);
+    if (data.value.token !== token) return;
+    if (result.status !== "ready" || typeof result.text !== "string" || !result.text || containsDispatchProtocol(result.text)) {
+      status.value = result.status === "error" ? "error" : "hidden";
+      return;
     }
+    text.value = result.text;
+    status.value = "ready";
+    context.offer(props.seqStart, text.value);
+  } catch {
+    if (data.value.token === token) status.value = "error";
   }
-  if (status.value === "ready") context.offer(props.seqStart, text.value);
 }
 onMounted(() => void predict());
 watch(() => data.value.token, () => void predict());

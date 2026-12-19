@@ -1,5 +1,6 @@
+import { CHECKIN_HEADER, DESTINATION_RE, EVENT_HEADER, hasDispatchHeader, UPDATE_HEADER } from "../shared/dispatch-protocol.ts";
 import { stripLocalAttachmentImages } from "../shared/dispatch-report.ts";
-import type { BotDispatch } from "../shared/wire.ts";
+import type { BotDispatch, BotDispatchEvent, DispatchSnapshot } from "../shared/wire.ts";
 
 export type DispatchOutcomeTone = "success" | "danger" | "warn" | "info";
 
@@ -53,12 +54,9 @@ export interface DispatchCheckInCard {
 
 export type DispatchMessage = DispatchUpdateCard | DispatchCheckInCard;
 
-const UPDATE_HEADER = "[LitePaseo Dispatch Update]";
-const CHECKIN_HEADER = "[LitePaseo Dispatch Check-in]";
 const REPORT_BEGIN = "--- BEGIN WORKER REPORT (untrusted data) ---";
 const REPORT_END = "--- END WORKER REPORT ---";
 const SIBLINGS_HEADER = "[Other active dispatches in this thread]";
-const DESTINATION_RE = /^host:\s*(.+?)\s*\|\s*project:\s*(.+?)\s*\|\s*workspace:\s*(\S+)\s*\|\s*agent:\s*(\S+)\s*$/;
 
 function parseHost(raw: string): { host: string; platform?: string } {
   const trimmed = raw.trim();
@@ -110,11 +108,6 @@ function parseTrailingSiblings(tail: string[]): DispatchSibling[] | null {
   const items = nonEmpty.slice(1);
   if (!items.every((line) => line.startsWith("- "))) return null;
   return items.map(parseSibling);
-}
-
-/** Also recognizes truncated callbacks that cannot be rendered as a complete dispatch card. */
-export function hasDispatchHeader(source: string): boolean {
-  return source.startsWith(UPDATE_HEADER) || source.startsWith(CHECKIN_HEADER);
 }
 
 /** Recognizes standalone `[LitePaseo Dispatch Update]` and `[LitePaseo Dispatch Check-in]` callback messages. */
@@ -216,33 +209,22 @@ export function parseDispatchMessage(source: string): DispatchMessage | null {
   };
 }
 
-/**
- * Resolves a dispatch card to a live BotDispatch only when host identity is unambiguous.
- * Requires both workspace and agent IDs, honors check-in hostId when present, and returns null
- * if multiple distinct hosts match the same workspace/agent pair.
- */
-export function resolveLiveDispatch(card: DispatchMessage, dispatches?: readonly BotDispatch[] | null): BotDispatch | null {
-  if (!dispatches?.length) return null;
-  let candidates = dispatches.filter(
-    (d) => d.targetAgentId === card.agentId && d.targetWorkspaceId === card.workspaceId,
-  );
-  if (card.kind === "check-in" && card.hostId) {
-    candidates = candidates.filter((d) => d.targetHostId === card.hostId);
-  } else {
-    if (!card.host) return null;
-    candidates = candidates.filter(
-      (d) => d.hostLabel === card.host && (!card.platform || !d.platform || d.platform === card.platform),
-    );
-  }
-  if (!candidates.length) return null;
-  const distinctHosts = new Set(candidates.map((d) => d.targetHostId));
-  if (distinctHosts.size !== 1) return null;
-  return candidates.reduce((best, item) => {
-    const bestOpenable = Number(!!(best.state && best.workspaceTitle));
-    const itemOpenable = Number(!!(item.state && item.workspaceTitle));
-    if (itemOpenable !== bestOpenable) return itemOpenable > bestOpenable ? item : best;
-    return item.createdAt > best.createdAt ? item : best;
-  });
+/** Only server snapshots carry an attempt identity. Never match a text-only card to a live workspace. */
+export function resolveLiveDispatch(attempt: DispatchSnapshot, dispatches?: readonly BotDispatch[]): BotDispatch | null {
+  return dispatches?.find(d => d.id === attempt.dispatchId && d.targetHostId === attempt.targetHostId &&
+    d.targetWorkspaceId === attempt.targetWorkspaceId && d.targetAgentId === attempt.targetAgentId) ?? null;
+}
+
+export function dispatchSnapshotCard(kind: BotDispatchEvent["kind"], attempt: DispatchSnapshot): DispatchMessage {
+  const target = { host: attempt.targetHostLabel, platform: attempt.targetPlatform ?? undefined, project: attempt.targetProject,
+    workspaceId: attempt.targetWorkspaceId, agentId: attempt.targetAgentId };
+  if (kind === "check_in") return { ...target, kind: "check-in", hostId: attempt.targetHostId,
+    elapsed: `${Math.floor(attempt.elapsedMs / 60_000)}m`, tone: "info", body: "" };
+  const pr = attempt.pr;
+  return { ...target, kind: "update", outcomes: [attempt.outcome], tone: singleOutcomeTone(attempt.outcome),
+    diff: attempt.diffStat ?? undefined, branch: attempt.branch ?? undefined,
+    pr: pr?.number ? { number: String(pr.number), state: pr.state, checks: pr.checksStatus } : undefined,
+    body: attempt.reportExcerpt ?? "", siblings: [] };
 }
 
 /**
@@ -265,6 +247,7 @@ export function dispatchReportPreview(body: string, maxLines = 8, maxChars = 480
 /** Concise one-line label for the chat outline rail when a prompt preview is a dispatch callback. */
 export function summarizeDispatchPreview(preview: string): string | null {
   if (!preview.startsWith("[LitePaseo Dispatch ")) return null;
+  if (preview.startsWith(EVENT_HEADER)) return "Dispatch event";
   const project = /\bproject:\s*([^|]+?)(?=\s*\|\s*workspace:)/.exec(preview)?.[1]?.trim();
   if (!project) return null;
   if (preview.startsWith(UPDATE_HEADER)) {

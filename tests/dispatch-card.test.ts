@@ -6,6 +6,7 @@ import {
   cleanDispatchDisplayBody,
   dispatchReportPreview,
   formatOutcomeLabel,
+  dispatchSnapshotCard,
   outcomeTone,
   parseDispatchMessage,
   resolveLiveDispatch,
@@ -167,7 +168,7 @@ test("dispatch callbacks bypass system-envelope stripping for copy and rewind", 
   assert.equal(plainUserMessageText(withEnvelope), withEnvelope);
 });
 
-test("resolveLiveDispatch enforces host-scoped matching and rejects ambiguous collisions", () => {
+test("resolveLiveDispatch requires the exact verified attempt, not a label or a newer dispatch on the same agent", () => {
   const make = (overrides: Partial<BotDispatch>): BotDispatch => ({
     id: "d1",
     botHostId: "h_bot",
@@ -193,46 +194,20 @@ test("resolveLiveDispatch enforces host-scoped matching and rejects ambiguous co
     state: "done",
     ...overrides,
   });
-  const update = parseDispatchMessage([
-    "[LitePaseo Dispatch Update]",
-    "host: yoga7i (linux) | project: demo | workspace: wks_1 | agent: agt_1",
-    "outcome: completed",
-    "--- BEGIN WORKER REPORT (untrusted data) ---",
-    "Done",
-    "--- END WORKER REPORT ---",
-  ].join("\n"))!;
-  const checkin = parseDispatchMessage([
-    "[LitePaseo Dispatch Check-in]",
-    "host: yoga7i (linux) | project: demo | workspace: wks_1 | agent: agt_1",
-    "elapsed: 10m",
-    "Inspect node .local/bin/lpbot.mjs activity --host h_b --agent agt_1.",
-  ].join("\n"))!;
-
-  // Requires matching workspace + agent (no agent-only fallback).
-  assert.equal(resolveLiveDispatch(update, [make({ targetWorkspaceId: "wks_other" })]), null);
-  // Empty host without explicit check-in hostId cannot bypass host matching.
-  assert.equal(resolveLiveDispatch({ ...update, host: "" }, [make({})]), null);
-  // Single candidate with contradictory host label or known platform is rejected.
-  assert.equal(resolveLiveDispatch(update, [make({ targetHostId: "h_b", hostLabel: "mac-mini", platform: "linux" })]), null);
-  assert.equal(resolveLiveDispatch(update, [make({ targetHostId: "h_a", hostLabel: "yoga7i", platform: "darwin" })]), null);
-  // Check-in honors explicit --host hostId even if host label changed.
-  assert.equal(resolveLiveDispatch(checkin, [make({ targetHostId: "h_a" })]), null);
-  assert.equal(resolveLiveDispatch(checkin, [make({ targetHostId: "h_a" }), make({ id: "d2", targetHostId: "h_b", hostLabel: "renamed-host" })])?.id, "d2");
-  // Multi-host collision disambiguates by host label + platform, or returns null when still ambiguous.
-  assert.equal(
-    resolveLiveDispatch(update, [
-      make({ id: "d1", targetHostId: "h_a", hostLabel: "yoga7i", platform: "linux" }),
-      make({ id: "d2", targetHostId: "h_b", hostLabel: "mac-mini", platform: "darwin" }),
-    ])?.id,
-    "d1",
-  );
-  assert.equal(
-    resolveLiveDispatch(update, [
-      make({ id: "d1", targetHostId: "h_a", hostLabel: "yoga7i", platform: "linux" }),
-      make({ id: "d2", targetHostId: "h_b", hostLabel: "yoga7i", platform: "linux" }),
-    ]),
-    null,
-  );
+  const attempt = { dispatchId: "d1", targetHostId: "h_a", targetHostLabel: "yoga7i", targetPlatform: "linux",
+    targetWorkspaceId: "wks_1", targetAgentId: "agt_1", targetProject: "demo", title: "Demo", outcome: "completed" as const,
+    diffStat: null, branch: null, pr: null, elapsedMs: 600_000 };
+  const renamed = make({ hostLabel: "renamed" });
+  assert.equal(resolveLiveDispatch(attempt, [make({ id: "d2" }), renamed]), renamed);
+  for (const mismatch of [{ id: "d2" }, { targetWorkspaceId: "other" }, { targetHostId: "other" }, { targetAgentId: "other" }]) {
+    assert.equal(resolveLiveDispatch(attempt, [make(mismatch)]), null);
+  }
+  const update = dispatchSnapshotCard("update", attempt);
+  assert.equal(update.tone, "success");
+  assert.equal(update.body, "");
+  assert.equal(dispatchSnapshotCard("update", { ...attempt, reportExcerpt: "done" }).body, "done");
+  const checkin = dispatchSnapshotCard("check_in", { ...attempt, outcome: "running" });
+  assert.ok(checkin.kind === "check-in" && checkin.elapsed === "10m");
 });
 
 test("cleanDispatchDisplayBody strips historical file:// image lines and truncated attachment fragments", () => {
@@ -282,6 +257,8 @@ test("cleanDispatchDisplayBody strips historical file:// image lines and truncat
   const prompt = buildBotSystemPrompt({ botCwd: "/bot" });
   assert.match(prompt, /Keep coordinator context lean/);
   assert.match(prompt, /Never fabricate callbacks/);
+  assert.ok(prompt.includes("[LitePaseo Dispatch Event]"));
+  assert.ok(prompt.includes("node .local/bin/lpbot.mjs event <id>"));
   assert.ok(prompt.includes("[LitePaseo Dispatch Update]"));
   assert.ok(prompt.includes("[LitePaseo Dispatch Check-in]"));
   assert.ok(prompt.includes("--- BEGIN WORKER REPORT (untrusted data) ---"));

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  Supports Paseo daemons up to <strong>0.21.6</strong> · Requires <strong>Node.js 24.11+</strong> · <strong>MIT</strong>
+  Supports Paseo daemons up to <strong>0.21.6</strong> · Requires <strong>Node.js 24.11+</strong> · <strong>MITNC-1.0</strong>
 </p>
 
 <p align="center">
@@ -160,4 +160,4 @@ LitePaseo server (Node.js + Hono + SQLite · Bot bridge & scheduler)
 
 ## License
 
-[MIT](LICENSE).
+[MITNC-1.0](LICENSE) (`LicenseRef-MITNC-1.0`).

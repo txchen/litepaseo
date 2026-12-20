@@ -13,6 +13,11 @@
 </p>
 
 <p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0" /></a>
+  <a href="https://github.com/delip/declauded"><img src="https://raw.githubusercontent.com/delip/declauded/main/declauded.svg" alt="declauded" /></a>
+</p>
+
+<p align="center">
   <a href="#litepaseo-bot">Bot Coordinator</a> ·
   <a href="#interactive-ui-in-chat">Interactive UI</a> ·
   <a href="#why-litepaseo">Benchmarks</a> ·

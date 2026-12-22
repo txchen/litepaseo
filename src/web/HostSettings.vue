@@ -350,6 +350,9 @@ onUnmounted(() => {
   margin: 0 -2px 4px;
   padding: 2px;
 }
+.hs-nav::-webkit-scrollbar {
+  display: none;
+}
 .hs-chip {
   flex: none;
   height: 28px;

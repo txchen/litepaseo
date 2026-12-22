@@ -271,6 +271,7 @@ onUnmounted(() => {
 <style scoped>
 .terminals { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .term-tabs { flex: none; display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 6px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.term-tabs::-webkit-scrollbar { display: none; }
 .term-tab { flex: none; display: inline-flex; align-items: center; gap: 2px; max-width: 180px; height: 26px; padding: 0 4px 0 0; border-radius: 6px; font-size: 12px; color: var(--fg-muted); }
 .term-open { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 100%; padding: 0 2px 0 8px; border-radius: 6px; }
 .term-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

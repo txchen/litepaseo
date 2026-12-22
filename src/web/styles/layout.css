@@ -924,6 +924,9 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
+.agent-tabs::-webkit-scrollbar {
+  display: none;
+}
 .agent-tabs-picker {
   flex: none;
   display: inline-flex;

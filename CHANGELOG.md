@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.1
+
+- Updated the composer context-window gauge (`AgentControls.vue`, `ConversationView.vue`, `isContextCompacted`) to display an empty ring with **Compacted** (and a tooltip noting the prior usage until the next reply refreshes live metrics) whenever a conversation's latest timeline tail completed a context compaction with no subsequent model step yet, eliminating stale high-percentage readings on adapters such as Paseo's Pi provider.
+
 ## 0.27.0
 
 - **Automatic Bot thread context compaction (`BotAutoCompactor`)**:

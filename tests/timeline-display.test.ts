@@ -7,6 +7,7 @@ import {
   formatDuration,
   formatFullTimestamp,
   formatMessageTimestamp,
+  isContextCompacted,
   localLinkPath,
   localLinkTarget,
   parseFileLink,
@@ -436,4 +437,37 @@ test("rewriteIssueLinks turns cross-repo and local issue/PR references into link
     "```ts\n// owner/repo#99 and #88\n```",
   ].join("\n\n");
   assert.equal(rewriteIssueLinks(untouched, "https://github.com/txchen/litepaseo"), untouched);
+});
+
+test("isContextCompacted tracks completed tail compaction until the next model step", () => {
+  const row = (seqStart: number, item: { type: string; [key: string]: unknown }) => ({
+    seqStart, seqEnd: seqStart, timestamp: "2026-12-22T00:00:00.000Z", provider: "pi", item,
+  });
+  assert.equal(isContextCompacted([]), false);
+  assert.equal(isContextCompacted([row(1, { type: "assistant_message", text: "hi" })]), false);
+  assert.equal(isContextCompacted([row(1, { type: "compaction", status: "loading" })]), false);
+  assert.equal(isContextCompacted([
+    row(1, { type: "assistant_message", text: "hi" }),
+    row(2, { type: "user_message", text: "/compact" }),
+    row(3, { type: "compaction", status: "completed" }),
+  ]), true);
+  // A queued user prompt before the model replies still has stale pre-compaction contextUsed.
+  assert.equal(isContextCompacted([
+    row(1, { type: "compaction", status: "completed" }),
+    row(2, { type: "user_message", text: "next task" }),
+  ]), true);
+  // Any subsequent model output, tool call, reasoning, or error clears the compacted state.
+  for (const item of [
+    { type: "assistant_message", text: "done" },
+    { type: "tool_call", name: "bash" },
+    { type: "reasoning", text: "thinking" },
+    { type: "error", message: "failed" },
+  ]) {
+    assert.equal(isContextCompacted([
+      row(1, { type: "compaction", status: "completed" }),
+      row(2, item),
+    ]), false);
+  }
+  // Works with RowRef wrappers used by ConversationView without copying the array.
+  assert.equal(isContextCompacted([{ row: { value: row(1, { type: "compaction", status: "completed" }) } }]), true);
 });

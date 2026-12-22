@@ -22,6 +22,7 @@ const props = defineProps<{
   busy: boolean;
   hostConnected: boolean;
   backgroundWork?: AgentBackgroundWorkItem[];
+  contextCompacted?: boolean;
   isBot?: boolean;
   hasGenUi?: () => boolean;
 }>();
@@ -461,6 +462,7 @@ defineExpose({
             :path="path(agent)"
             :api="api"
             :disabled="busy || !hostConnected"
+            :context-compacted="contextCompacted"
             @notice="showNotice"
           />
           <div class="composer-actions">

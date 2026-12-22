@@ -144,3 +144,22 @@ export function turnModels(limit = 512) {
     return [model || saved.label || saved.model.split("/").pop(), thinking || (matches && saved.thinking)].filter(Boolean).join(" · ");
   };
 }
+
+/**
+ * True when the timeline tail completed a context compaction with no subsequent model step yet.
+ * Daemons such as Paseo's Pi adapter keep the pre-compaction `lastUsage.contextWindowUsedTokens`
+ * until the next LLM request completes, so the composer gauge avoids showing a stale percentage.
+ */
+export function isContextCompacted(
+  rows: readonly (TimelineRow | { row: { value: TimelineRow } })[],
+): boolean {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const entry = rows[i]!;
+    const row = "row" in entry ? entry.row.value : entry;
+    const item = row.item as Record<string, unknown>;
+    const type = item.type;
+    if (type === "compaction") return item.status !== "loading";
+    if (type === "assistant_message" || type === "tool_call" || type === "reasoning" || type === "error") return false;
+  }
+  return false;
+}

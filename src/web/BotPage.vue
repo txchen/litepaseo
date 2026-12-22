@@ -52,6 +52,7 @@ const knowledge = ref<InstanceType<typeof BotKnowledgePanel> | null>(null);
 const tabs = useWorkspaceTabs(computed(() => threadId.value ?? ""), matchMedia("(max-width: 760px)"));
 const footerModel = shallowRef<{ key: string; modelId?: string | null; label: string } | null>(null);
 const backgroundWork = shallowRef<AgentBackgroundWorkItem[]>([]);
+const contextCompacted = ref(false);
 
 const threadWaitingDispatches = computed(() => waitingDispatches.value.filter(d => d.botWorkspaceId === thread.value?.workspaceId));
 const needsInput = computed(() => threadWaitingDispatches.value.filter(d => d.state === "needs_input").length);
@@ -137,6 +138,7 @@ watch(settings, open => { if (open) readyKey.value = null; });
 watch(() => active.value?.key, key => {
   if (key && !agentKey.value) agentKey.value = key;
   backgroundWork.value = [];
+  contextCompacted.value = false;
   footerModel.value = null;
   readyKey.value = null;
 }, { immediate: true });
@@ -291,9 +293,10 @@ onUnmounted(() => {
           :footer-model="footerModel" :suggestions-ready="suggestionsReady" :optimistic="composer.optimistic"
           :on-add-to-chat="onAddToChat" :on-send-to-chat="onSendToChat" @ready="readyKey = $event" @timeline-click="timelineClick"
           @background-work="(key, list) => key === active?.key && (backgroundWork = list)"
+          @context-compacted="(key, value) => key === active?.key && (contextCompacted = value)"
           @error="emit('error', $event)" @unauthorized="emit('unauthorized')" />
         <ComposerDock v-if="showing" is-bot ref="dock" :composer="composer" :agent="active" :api="api" :busy="busy" :host-connected="host?.state === 'connected'"
-          :background-work="backgroundWork" :has-gen-ui="() => conversation?.hasGenUiHistory() ?? false"
+          :background-work="backgroundWork" :context-compacted="contextCompacted" :has-gen-ui="() => conversation?.hasGenUiHistory() ?? false"
           @model="({ agentKey: key, modelId, label }) => footerModel = { key, modelId, label }" />
       </template>
       <div v-else class="empty">

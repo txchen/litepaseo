@@ -141,6 +141,7 @@ const { panel, togglePanel, terminalOpen, terminalActive, showConversation, acti
   fileViews, fileViewKey, saveFileView, reveal, revealDirectory, openLocalLink } = tabs;
 const providerSubagents = shallowRef<ProviderSubagent[]>([]);
 const backgroundWork = shallowRef<AgentBackgroundWorkItem[]>([]);
+const contextCompacted = ref(false);
 const openedSubagent = ref<string | null>(null);
 function openSubagent(id: string | null) {
   openedSubagent.value = id;
@@ -209,6 +210,7 @@ async function jumpSearch(seq: number, epoch: string) {
 watch(() => active.value?.key ?? null, () => {
   providerSubagents.value = [];
   backgroundWork.value = [];
+  contextCompacted.value = false;
   openedSubagent.value = null;
   if (panel.value === "subagents") panel.value = null;
 });
@@ -1358,6 +1360,7 @@ onUnmounted(() => {
             @error="(message) => (error = message)"
             @subagents="(key, list) => key === active?.key && (providerSubagents = list)"
             @background-work="(key, list) => key === active?.key && (backgroundWork = list)"
+            @context-compacted="(key, value) => key === active?.key && (contextCompacted = value)"
             @ready="ready"
             @timeline-click="onTimelineClick"
             @unauthorized="signOut('ended')"
@@ -1374,6 +1377,7 @@ onUnmounted(() => {
           :busy="busy"
           :host-connected="hostStates.get(active.hostId) === 'connected'"
           :background-work="backgroundWork"
+          :context-compacted="contextCompacted"
           @model="({ agentKey, modelId, label }) => (footerModel = { key: agentKey, modelId, label })"
         />
       </section>

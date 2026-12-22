@@ -18,6 +18,7 @@ const props = defineProps<{
   disabled: boolean;
   pendingProviderSwitch?: PendingProviderSwitch | null;
   configRevision?: number;
+  contextCompacted?: boolean;
 }>();
 const emit = defineEmits<{ notice: [text: string]; switch: [draft: PendingProviderSwitch | null] }>();
 
@@ -183,10 +184,24 @@ function cycleThinking() {
 const context = computed(() => {
   const used = props.agent.contextUsed ?? 0,
     max = props.agent.contextMax ?? 0;
-  if (!used || !max) return null;
-  const ratio = Math.min(1, used / max);
+  if (!max || (!used && !props.contextCompacted)) return null;
   const k = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M` : `${Math.round(n / 1000)}k`);
-  return { ratio, percent: Math.round(ratio * 100), title: `Context window: ${k(used)} of ${k(max)} tokens used` };
+  if (props.contextCompacted) {
+    const prior = used ? ` (was ${k(used)} of ${k(max)})` : "";
+    return {
+      ratio: 0,
+      label: "Compacted",
+      high: false,
+      title: `Context compacted · exact usage refreshes on next reply${prior}`,
+    };
+  }
+  const ratio = Math.min(1, used / max);
+  return {
+    ratio,
+    label: `${Math.round(ratio * 100)}%`,
+    high: ratio >= 0.8,
+    title: `Context window: ${k(used)} of ${k(max)} tokens used`,
+  };
 });
 const RING = 2 * Math.PI * 7;
 </script>
@@ -245,12 +260,12 @@ const RING = 2 * Math.PI * 7;
         </select>
       </label>
     </template>
-    <span v-if="context" class="context-gauge" :class="{ 'is-high': context.ratio >= 0.8 }" :title="context.title" role="img" :aria-label="context.title">
+    <span v-if="context" class="context-gauge" :class="{ 'is-high': context.high }" :title="context.title" role="img" :aria-label="context.title">
       <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
         <circle cx="9" cy="9" r="7" class="context-track" />
         <circle cx="9" cy="9" r="7" class="context-fill" :stroke-dasharray="`${RING * context.ratio} ${RING}`" transform="rotate(-90 9 9)" />
       </svg>
-      <span>{{ context.percent }}%</span>
+      <span>{{ context.label }}</span>
     </span>
     <ModelPicker v-if="pickerOpen && options" :provider="agent.provider" :current="model" :options="options" :pending-provider="target?.provider" :profile-config="{ provider: target?.provider.id ?? agent.provider, model, modeId: mode, thinkingOptionId: thinking }" @notice="emit('notice', $event)" :host-path="path.split('/agents/')[0]!" :api="api" @select="selectModel" @close="closePicker" />
   </div>

@@ -11,7 +11,7 @@ import { TimelineStore, type RowRef } from "./timeline-store.ts";
 import { findMatchedOptimisticIds, type OptimisticStore } from "./optimistic-messages.ts";
 import { PAGE_STEP, pageHistory, RENDER_WINDOW } from "./timeline-window.ts";
 import { openStream } from "./event-stream.ts";
-import { TIMELINE_CONTEXT, dayDividers, turnModels, turnFooters, type TimelineContext } from "./timeline-display.ts";
+import { TIMELINE_CONTEXT, dayDividers, isContextCompacted, turnModels, turnFooters, type TimelineContext } from "./timeline-display.ts";
 import { trackTimelineOpen, type OpenWait } from "./open-timing.ts";
 import { formatElapsed } from "./elapsed.ts";
 import { useTimelineActions } from "./use-timeline-actions.ts";
@@ -52,6 +52,7 @@ const emit = defineEmits<{
   /** Both carry the agent key: a cached conversation's late event must not act for the open one. */
   subagents: [key: string, subagents: ProviderSubagent[]];
   backgroundWork: [key: string, items: AgentBackgroundWorkItem[]];
+  contextCompacted: [key: string, compacted: boolean];
   /** The first rows arrived (read marking waits for them). */
   ready: [key: string];
   timelineClick: [event: MouseEvent];
@@ -85,6 +86,10 @@ const isActivePane = () => inView && (props.paneActive ?? true);
 const isTimelineVisible = () => inView && (props.timelineVisible ?? props.paneActive ?? true);
 
 const store = shallowRef(new TimelineStore());
+const contextCompacted = computed(() => isContextCompacted(store.value.rows));
+watch(contextCompacted, (value) => {
+  if (inView) emit("contextCompacted", props.agent.key, value);
+}, { immediate: true });
 const timelineNotice = ref("");
 const timelineWait = ref<OpenWait>(null);
 const historyRows = shallowRef<RowRef[] | null>(null);
@@ -1027,6 +1032,7 @@ onActivated(() => {
   if (store.value.ready) emit("ready", props.agent.key);
   if (subagents.value.length) emit("subagents", props.agent.key, subagents.value);
   emit("backgroundWork", props.agent.key, backgroundWork.value);
+  emit("contextCompacted", props.agent.key, contextCompacted.value);
   // Still opening: the first rows connect the stream when they land.
   resumeLiveWork();
   showTimelineActions();

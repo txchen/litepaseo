@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.26.0
+
+- **12 curated eye-comfortable themes (6 Light + 6 Dark)**:
+  - Replaced the accent-only `Colour` setting with independent **Light theme** and **Dark theme** selectors (`System` automatically switches between your chosen light and dark themes), each previewed with a miniature UI swatch and roving keyboard navigation in **Settings → Appearance**.
+  - **Light themes**: **Warm Paper** (new default—soft `#f5f2eb` paper canvas with `#3a3732` charcoal ink at ~10.6:1 contrast and low-glare pigment syntax highlighting), **Soft Parchment**, **Everforest Light**, **Rosé Pine Dawn**, **Soft Mist**, and **Crisp**.
+  - **Dark themes**: **One Dark** (default), **Warm Dusk**, **Everforest Dark**, **Nordic Slate**, **Catppuccin Frappé**, and **Graphite**.
+  - Updated `TerminalPanel.vue` and `GenUiCard.vue` to follow the active theme preset dynamically, and updated the README screenshots and `index.html` light `theme-color` to match.
+- **Replaced `markstream-vue` with `marked` + block-level memoized Markdown rendering**:
+  - Removed `markstream-vue` (and 18 transitive packages) in favor of `marked` with a block-level memoized Vue renderer (`src/web/markdown-blocks.ts`, `src/web/MarkdownMessage.vue`) that preserves settled paragraph/table/blockquote DOM nodes while streaming, strictly escapes raw HTML (including `inRawBlock` / `inLink` tokenizer hardening) and allowlists safe link/image schemes, wraps GFM tables in `.table-wrap`, and lazily loads `CodeBlock.vue` + `highlight.js` with a synchronous `<pre>` fallback.
+  - Reduced conversation page compressed JS + CSS from **290 KiB → 235 KiB** (**94% less** than Paseo web, or **201 KiB** for plain-text conversations without code blocks) and decoded source from **1.08 MiB → 0.86 MiB** (**96% less**).
+  - Fixed **Settings → Text size** (`Small / Default / Large`) not scaling assistant Markdown replies (previously locked to `1rem` by `markstream-vue`'s stylesheet) so user bubbles and assistant messages now scale together across desktop and mobile.
+
 ## 0.25.0
 
 - **Server-authoritative Bot dispatch events & short wake-ups** (SQLite schema v3, automatic pre-migration snapshot):

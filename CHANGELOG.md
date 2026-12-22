@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.27.0
+
+- **Automatic Bot thread context compaction (`BotAutoCompactor`)**:
+  - Added configurable `autoCompactTokens` on Bot settings (`src/shared/wire.ts`, `src/server/bot-compactor.ts`, `src/web/BotOnboarding.vue`), defaulting to **160K tokens** and capped at **72% of each model's context window** (with `Off`, `120K`, `160K`, and `240K` presets in **Bot settings**), preventing 1M-window coordinator sessions from accumulating runaway prompt-cache read costs.
+  - Triggers only when a Bot thread is idle with no pending permissions or queued messages (local `ServerSendQueue` or host queue), probes provider `/compact` support via `listCommands` (excluding skills), enforces cooldown + 30K hysteresis (with exponential backoff on transient send errors), preserves active dispatch/decision context via targeted `/compact` instructions, preserves preceding `turn-done` push notifications across active-device grace/cooldown windows, and keeps next-message suggestions intact after trailing `/compact` turns.
+- **Smart zero-token server-side `check_in` monitoring**:
+  - Upgraded `BotDispatcher` `--check-in` (`src/server/bot-dispatcher.ts`) to inspect worker health on the server with zero LLM tokens: active workers making recent timeline progress with no errors, permission prompts, or context pressure silently skip waking the coordinator (showing `healthy Xm ago` in `BotDispatchedPanel.vue`) up to a 60m–2h safety ceiling (`periodic`), while anomalies (`error`, `needs_input`, `context_high` ≥70%, `stalled`, `offline`) wake the coordinator immediately with `checkInReason` badges on `DispatchEventCard`.
+- **Enriched `lpbot.mjs event <id>`, `lpbot.mjs dispatches`, and leaner Bot coordination guidance**:
+  - Enriched `lpbot.mjs event <id>` (`src/server/bot-commands.ts`) with live target metrics (`contextUsed`, `contextMax`, `activityAt`, `pendingPermissions`, `lastError`) and bounded `untrustedRecentActivity` (last 8 entries including `tool_call` names/statuses and `error` messages, with `file://` attachments stripped) for check-ins, failures, and uncertain outcomes—eliminating redundant follow-up `lpbot.mjs activity` / `status` turns.
+  - Added `lpbot.mjs dispatches [--project <name>] [--active] [--all-threads] [--limit 20]` to query authoritative dispatch history directly from SQLite, and updated `BOT_COORDINATOR_GUIDE` and `BotRepo` presets to reserve Markdown note updates and commits for coherent milestones and handoffs.
+
 ## 0.26.2
 
 - Widened the transparent-track custom scrollbar (`src/web/styles/base.css`) from `8px` to `10px` (6px visible pill thumb with 2px transparent inset) for easier mouse grabbing while staying subtle across all light and dark themes.

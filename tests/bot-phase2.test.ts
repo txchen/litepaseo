@@ -652,8 +652,14 @@ test("BotDispatcher fast finish, visible existing workspace, bounded pagination,
   linux.state.fast = false;
   const b = await f.dispatch("linux", ` --workspace ${a.workspaceId}`);
   assert.equal(linux.state.launches[1].workspaceId, a.workspaceId);
-  assert.equal(linux.state.launches[1].title, "linux workspace");
+  // Omitting --title on an existing workspace must not copy the workspace name onto the new agent,
+  // so Paseo can auto-title each session independently while the dispatch record keeps a fallback label.
+  assert.equal(linux.state.launches[1].title, undefined);
   assert.equal(f.store.dispatch(b.dispatchId)?.title, "linux workspace");
+  const named = await f.dispatch("linux", ` --workspace ${a.workspaceId} --title Verify-FPS --no-notify`);
+  assert.equal(linux.state.launches[2].workspaceId, a.workspaceId);
+  assert.equal(linux.state.launches[2].title, "Verify-FPS");
+  assert.equal(f.store.dispatch(named.dispatchId)?.title, "Verify-FPS");
   linux.turn(b.agentId, linux.state.launches[1].clientMessageId, "head" + "x".repeat(8000) + "tail");
   for (let n = 0; n < 110; n++) linux.turn(b.agentId, randomUUID(), "unrelated");
   bot.state.failSend = true;

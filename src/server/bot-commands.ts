@@ -64,6 +64,9 @@ export function parseCommand(argv: string[]) {
     "node .local/bin/lpbot.mjs <command> [--timeout <seconds>]", ...usages,
     "Use host ID or unique label. Read stdin (256 KiB) with --prompt -, --description - or --text -. --stdin is shorthand for --prompt - or --text -.",
     ...(usages.some(line => line.includes("--prompt")) ? ["Use --prompt-file <path> instead of --prompt - to read a local UTF-8 file (256 KiB)."] : []),
+    ...(usages.some(line => line.startsWith("dispatch ")) ? [
+      "Dispatch: pass a short task-specific --title (especially with --workspace) so each session tab has a distinct name; omit --title to let Paseo auto-title from the prompt.",
+    ] : []),
     ...(usages.some(line => line.startsWith("board ")) ? [
       "Board: add defaults to Todo. Update replaces supplied tags or links; --clear-tags and --unlink remove them. Mark finished cards Done. Delete permanently removes a card and its comments.",
     ] : []),
@@ -331,27 +334,37 @@ export class BotCommands {
       const existing = ws ? hosts.workspaces.get(`${id}:${ws}`) : undefined;
       if (ws && (!existing || existing.projectId !== p.id || root(existing.rootPath) !== root(cwd) || hosts.isBotEntry(id, { workspaceId: ws, cwd: existing.directory })))
         throw new Error("Expected a visible workspace of that project");
-      const trigger = randomUUID(), title = flags.get("title") ?? (existing?.name || undefined);
+      const trigger = randomUUID(), title = flags.get("title");
       const intervalMs = flags.has("check-in") ? checkInInterval(get("check-in")) : undefined;
-      const agent = { cwd: existing ? existing.directory : cwd, provider: get("provider"), model: flags.get("model"), modeId: flags.get("mode"),
-        thinkingOptionId: flags.get("thinking"), initialPrompt: prompt(), clientMessageId: trigger, title };
-      let workspaceId: string, agentId: string;
+      const agent = {
+        cwd: existing ? existing.directory : cwd,
+        provider: get("provider"),
+        model: flags.get("model"),
+        modeId: flags.get("mode"),
+        thinkingOptionId: flags.get("thinking"),
+        initialPrompt: prompt(),
+        clientMessageId: trigger,
+        ...(title ? { title } : {}),
+      };
+      let workspaceId: string, agentId: string, agentTitle: string | undefined;
       if (existing) {
         workspaceId = existing.id;
         if (!existing.kind.includes("worktree") && root(existing.directory) !== root(cwd))
           throw new Error("Workspace directory is outside the registered project");
         const result = await driver.createAgent({ ...agent, workspaceId, idempotencyKey: trigger });
         agentId = result.id;
+        agentTitle = typeof result.title === "string" ? result.title.trim() || undefined : undefined;
       } else {
-        const result = await driver.createWorkspace({ background: false, idempotencyKey: trigger, title, agent,
+        const result = await driver.createWorkspace({ background: false, idempotencyKey: trigger, ...(title ? { title } : {}), agent,
           source: worktree ? { kind: "worktree", cwd, action: "branch-off", branchName: get("branch"), refName: flags.get("base") }
             : { kind: "directory", path: cwd } });
         if (result.error || !result.workspace || !result.agent) throw new Error(result.error || "Workspace creation failed");
         workspaceId = result.workspace.id;
         agentId = result.agent.id;
+        agentTitle = typeof result.agent.title === "string" ? result.agent.title.trim() || undefined : undefined;
       }
       return this.dispatcher.created(origin, { targetHostId: id, targetAgentId: agentId, targetWorkspaceId: workspaceId,
-        targetProject: p.name, title: title || p.name }, trigger, !values["no-notify"], intervalMs);
+        targetProject: p.name, title: title || agentTitle || existing?.name || p.name }, trigger, !values["no-notify"], intervalMs);
     }
     if (!["status", "activity", "send"].includes(command)) throw new Error("Unsupported command");
     const a = hosts.agents.get(`${id}:${get("agent")}`);

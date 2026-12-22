@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.1
+
+- **Distinct session names when Bot dispatches into an existing workspace**:
+  - Stopped `lpbot.mjs dispatch --workspace <id>` from copying the workspace's name into `agent.title` when `--title` is omitted (`src/server/bot-commands.ts`), so Paseo daemon auto-titles each new session independently from its prompt instead of giving every tab in that workspace the same name (the Bot dispatch record still falls back to the workspace/project name as a display label).
+  - Updated `BOT_COORDINATOR_GUIDE` and `lpbot.mjs dispatch --help` to guide Bot coordinators to pass a short task-specific `--title` whenever dispatching (especially with `--workspace`).
+- **Transparent-track themed scrollbars**:
+  - Styled scrollbars globally (`src/web/styles/base.css`) with transparent tracks and subtle theme-matched pill thumbs across Chromium/WebKit and Firefox, eliminating bright white default scrollbar gutters against warm light themes and dark themes.
+
 ## 0.26.0
 
 - **12 curated eye-comfortable themes (6 Light + 6 Dark)**:

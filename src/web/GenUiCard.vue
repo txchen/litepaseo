@@ -8,7 +8,7 @@ import { highlight } from "./highlight.ts";
 import { newId } from "./id.ts";
 import Icon from "./Icon.vue";
 import { prefs } from "./preferences.ts";
-import { isDark, palette } from "./theme.ts";
+import { activeThemeId, isDark } from "./theme.ts";
 
 const props = defineProps<{
   block: GenUiBlock;
@@ -257,7 +257,7 @@ watch([shouldMountFrame, instanceId], ([mounted, id], _prev, onCleanup) => {
 }, { immediate: true });
 
 // Sync host theme changes into live frames without remounting.
-watch([isDark, palette, () => prefs.fontSize], () => {
+watch([isDark, activeThemeId, () => prefs.fontSize], () => {
   if (!framePort) return;
   void nextTick(() => postToFrame({ type: "theme", theme: sampleHostTheme(isDark.value) }));
 });

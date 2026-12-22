@@ -78,7 +78,7 @@ An agent dashboard stays open all day. In our local comparison against the **off
 | --- | --- |
 | Browser CPU | **91–95% less** across waiting and streaming scenarios |
 | Browser memory | **55–73% less** sampled peak PSS |
-| Compressed JS + CSS | **92% less** — 290 KiB vs. 3,764 KiB |
+| Compressed JS + CSS | **94% less** — 235 KiB vs. 3,764 KiB |
 
 Browser streams carry only changed rows, idle sessions stop polling, heavy views (Bot, Tasks, Interactive UI, terminals) load lazily, and everything ships in one npm package with SQLite built in. **[Benchmark & methodology →](docs/performance-plan.md)**
 

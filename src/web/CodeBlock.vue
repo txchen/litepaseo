@@ -3,7 +3,6 @@ import { computed, defineAsyncComponent, inject, onBeforeUnmount, ref, type Comp
 import { highlight, languageFor } from "./highlight.ts";
 import { renderMarkdown } from "./markdown.ts";
 
-// Markstream passes renderer options (loading, isDark, …) as extra attributes; keep them off the DOM.
 defineOptions({ inheritAttrs: false });
 const HtmlPreviewFrame = defineAsyncComponent(() => import("./HtmlPreviewFrame.vue"));
 const props = defineProps<{ node: { language?: string; code?: string; raw?: string; diff?: boolean; loading?: boolean } }>();

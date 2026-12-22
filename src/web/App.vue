@@ -39,7 +39,6 @@ import ConfirmDialog from "./ConfirmDialog.vue";
 import { confirmAction, confirmRequest } from "./confirm.ts";
 import { dialogOpen } from "./use-dialog.ts";
 import { setBadge, setFavicon } from "./pwa.ts";
-import { loadMarkstream } from "./markstream-loader.ts";
 import { version as WEB_VERSION } from "../../package.json";
 import SchedulesPage from "./SchedulesPage.vue";
 import { TIMELINE_CONTEXT, parseFileLink, type FileLink, type TimelineContext } from "./timeline-display.ts";
@@ -452,7 +451,6 @@ function select(key: string) {
   selectedKey.value = key;
   const agent = agentDirectory.get(key);
   selectedThread.value = agent?.workspaceId ? `${agent.hostId}:${agent.workspaceId}` : null;
-  void loadMarkstream();
   openDetail();
 }
 function selectThread(key: string) {
@@ -460,7 +458,6 @@ function selectThread(key: string) {
   newSession.value = null;
   selectedThread.value = key;
   selectedKey.value = agentDirectory.indexed(key, 1)[0]?.key ?? null;
-  void loadMarkstream();
   openDetail();
 }
 // An agent that arrives after its selection (new session, notification tap) finds its thread;

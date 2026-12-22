@@ -23,7 +23,6 @@ import ConversationView from "./ConversationView.vue";
 import Icon from "./Icon.vue";
 import TaskDialog from "./TaskDialog.vue";
 import { confirmAction } from "./confirm.ts";
-import { loadMarkstream } from "./markstream-loader.ts";
 import { agentLiveStatus, botThreadLiveStatus } from "./tasks.ts";
 import { TIMELINE_CONTEXT, parseFileLink, type TimelineContext } from "./timeline-display.ts";
 import { agentPath, type Api } from "./use-api.ts";
@@ -141,7 +140,6 @@ watch(() => active.value?.key, key => {
   footerModel.value = null;
   readyKey.value = null;
 }, { immediate: true });
-watch(showing, visible => { if (visible) void loadMarkstream(); }, { immediate: true });
 function showPanel(tool: typeof side.value) {
   side.value = tool;
   if (!panel.value) emit("togglePanel");

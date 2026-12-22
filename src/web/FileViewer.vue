@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import Icon from "./Icon.vue";
-import { loadMarkstream, markstream } from "./markstream-loader.ts";
+import MarkdownMessage from "./MarkdownMessage.vue";
 import { highlight, languageFor } from "./highlight.ts";
 import { parseFileLink, rewriteFileImages, rewriteFileLinks, rewriteIssueLinks, type FileViewState, type LineRange } from "./timeline-display.ts";
 
@@ -69,7 +69,6 @@ async function load() {
     if (pdf.value && result.size > 16 * 1024 * 1024) throw new Error("PDF exceeds 16 MB preview limit");
     revision.value = generation;
     file.value = result;
-    if (isMarkdown.value) void loadMarkstream();
   } catch (e) {
     if (generation === loadGeneration) {
       file.value = null;
@@ -225,8 +224,7 @@ async function copyPath() {
       <img v-else-if="isImage" :src="rawUrl" :alt="path" class="file-image" />
       <div v-else-if="isMarkdown && rendered" class="file-markdown" @click="onMarkdownClick">
         <p v-if="notice" class="file-link-notice" role="status">{{ notice }}</p>
-        <component :is="markstream" v-if="markstream" :content="markdownText" :final="true" />
-        <pre v-else class="file-text wrap">{{ file?.text }}</pre>
+        <MarkdownMessage :key="path" :content="markdownText" :final="true" />
       </div>
       <template v-else-if="file?.text !== undefined">
         <div class="code-wrap">
@@ -274,5 +272,4 @@ iframe { display: block; width: 100%; height: 100%; border: none; }
 .line-mark { position: absolute; left: 0; right: 0; background: var(--accent-soft); border-left: 2px solid var(--accent); pointer-events: none; }
 .code-gutter { flex: none; margin: 0; padding: 10px 10px 10px 14px; font: 12.5px/1.6 var(--mono); text-align: right; color: var(--fg-faint); user-select: none; border-right: 1px solid var(--border); }
 .file-text { margin: 0; padding: 10px 16px; font: 12.5px/1.6 var(--mono); color: var(--fg); white-space: pre; tab-size: 4; }
-.file-text.wrap { white-space: pre-wrap; }
 </style>

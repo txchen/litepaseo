@@ -2,7 +2,7 @@
 import { nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import Icon from "./Icon.vue";
 import { openStream } from "./event-stream.ts";
-import { isDark } from "./theme.ts";
+import { activeThemeId, isDark } from "./theme.ts";
 import "@xterm/xterm/css/xterm.css";
 
 /**
@@ -31,10 +31,14 @@ let lastSize = "";
 let disposed = false;
 let initializing: Promise<void> | null = null;
 
-const THEMES = {
-  dark: { background: "#141517", foreground: "#e4e4e7", cursor: "#e4e4e7", selectionBackground: "#3a3b42" },
-  light: { background: "#fbfbfc", foreground: "#18181b", cursor: "#18181b", selectionBackground: "#d6d6dc" },
-};
+function readTerminalTheme() {
+  const style = getComputedStyle(document.documentElement);
+  const dark = isDark.value;
+  const bg = style.getPropertyValue("--code-bg").trim() || (dark ? "#21252b" : "#eeeae0");
+  const fg = style.getPropertyValue("--fg").trim() || (dark ? "#d0d4dc" : "#3a3732");
+  const selection = style.getPropertyValue("--border-strong").trim() || (dark ? "#454c59" : "#ccc5b6");
+  return { background: bg, foreground: fg, cursor: fg, selectionBackground: selection };
+}
 
 async function ensureTerminal() {
   if (term.value || !host.value || disposed) return;
@@ -55,7 +59,7 @@ async function setupTerminal() {
     scrollback: 5000,
     cursorBlink: false,
     allowProposedApi: true,
-    theme: isDark.value ? THEMES.dark : THEMES.light,
+    theme: readTerminalTheme(),
   });
   fit = new FitAddon();
   t.loadAddon(fit);
@@ -90,7 +94,11 @@ watch(() => props.visible, async (visible) => {
     term.value?.focus();
   }
 });
-watch(isDark, (dark) => term.value && (term.value.options.theme = dark ? THEMES.dark : THEMES.light));
+watch([isDark, activeThemeId], () => {
+  void nextTick(() => {
+    if (term.value) term.value.options.theme = readTerminalTheme();
+  });
+});
 
 // Input: keystrokes within one request round trip are sent together, in order. Each batch keeps
 // the terminal it was typed into, so switching terminals (or workspaces) while a request is in
@@ -274,7 +282,7 @@ onUnmounted(() => {
 .term-new { width: 26px; height: 26px; }
 .term-error { display: flex; gap: 6px; align-items: center; margin: 6px 10px; font-size: 12.5px; color: var(--danger); }
 .term-body { position: relative; flex: 1; min-height: 0; }
-.term-host { position: absolute; inset: 0; padding: 6px 4px 4px 8px; background: v-bind("isDark ? '#141517' : '#fbfbfc'"); }
+.term-host { position: absolute; inset: 0; padding: 6px 4px 4px 8px; background: var(--code-bg); }
 .term-host.hidden { visibility: hidden; }
 .term-empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; font-size: 13px; color: var(--fg-muted); }
 .term-empty p { margin: 0; }

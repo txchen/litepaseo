@@ -1,6 +1,6 @@
 import { backtickFence } from "./markdown.ts";
 
-const TABLE_CONTROL = ".table-actions, .table-node__resize-handle, .quote-copy-btn, .typewriter-cursor, button, input, textarea, select, script, style";
+const TABLE_CONTROL = ".table-actions, .quote-copy-btn, button, input, textarea, select, script, style";
 
 type MarkdownWhitespace = { trailingSpace: boolean };
 function proseText(text: string, markdown?: MarkdownWhitespace): string {
@@ -161,8 +161,8 @@ export function dismissTableTools(container: HTMLElement | null): void {
 function decorate(table: HTMLTableElement, options: TableOptions): TableTools {
   const doc = table.ownerDocument;
   const parent = table.parentElement!;
-  // Use the fallback and Markstream wrappers in place; Vue owns their table children.
-  const wrapped = parent.matches(".table-wrap, .table, .table-node-wrapper");
+  // Use existing table wrappers in place; Vue owns their table children.
+  const wrapped = parent.matches(".table-wrap, .table");
   const wrapper = wrapped ? parent : doc.createElement("div");
   if (!wrapped) { table.before(wrapper); wrapper.append(table); }
   const hadClass = wrapper.classList.contains("table-wrap");

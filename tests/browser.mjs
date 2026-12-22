@@ -520,15 +520,16 @@ try {
   assert.deepEqual(removals, ["DELETE /api/hosts/alpha/projects/proj-alpha"]);
   await page.locator("button.session", { hasText: "beta conversation" }).click();
   await page.getByText("Hello from beta", { exact: true }).waitFor();
-  await page.locator('.markstream-vue h1').filter({ hasText: 'Heading beta' }).waitFor();
-  assert.equal(await page.locator('.markstream-vue a').getAttribute('href'), 'https://example.com/beta');
-  assert.match(await page.locator('.markstream-vue pre').textContent(), /const safe = "English";/);
+  await page.locator('.markdown-body h1').filter({ hasText: 'Heading beta' }).waitFor();
+  assert.equal(await page.locator('.markdown-body a').getAttribute('href'), 'https://example.com/beta');
+  await page.locator('.markdown-body pre').waitFor();
+  assert.match(await page.locator('.markdown-body pre').textContent(), /const safe = "English";/);
   assert.equal(await page.evaluate(() => window.markdownUnsafe), undefined);
-  assert.equal(await page.locator('.markstream-vue script').count(), 0);
+  assert.equal(await page.locator('.markdown-body script').count(), 0);
   await page.emulateMedia({ colorScheme: 'dark' });
-  await page.locator('.markstream-vue.dark').waitFor();
+  await page.locator('.markdown-body.dark').waitFor();
   await page.emulateMedia({ colorScheme: 'light' });
-  await page.locator('.markstream-vue:not(.dark)').waitFor();
+  await page.locator('.markdown-body:not(.dark)').waitFor();
 
   // Terminal lives in the center and loads its renderer only when opened.
   assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').some(r => /\/xterm-/.test(r.name))), false);
@@ -568,11 +569,11 @@ try {
   markdownOverride = 'Stable paragraph\n\nstream-tail-one';
   await resync();
   await page.getByText('stream-tail-one', { exact: true }).waitFor();
-  await page.evaluate(() => { window.stableParagraph = [...document.querySelectorAll('.markstream-vue p')].find(p => p.textContent === 'Stable paragraph'); });
+  await page.evaluate(() => { window.stableParagraph = [...document.querySelectorAll('.markdown-body p')].find(p => p.textContent === 'Stable paragraph'); });
   markdownOverride += '-English-two';
   await resync();
   await page.getByText('stream-tail-one-English-two', { exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => window.stableParagraph === [...document.querySelectorAll('.markstream-vue p')].find(p => p.textContent === 'Stable paragraph')), true);
+  assert.equal(await page.evaluate(() => window.stableParagraph === [...document.querySelectorAll('.markdown-body p')].find(p => p.textContent === 'Stable paragraph')), true);
   markdownOverride += '\n\n```ts\n' + 'const line = 1;\n'.repeat(300) + '```';
   await resync();
   await page.waitForFunction(() => {

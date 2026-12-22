@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import type { Api } from "./use-api.ts";
 import { confirmAction } from "./confirm.ts";
-import { loadMarkstream, markstream } from "./markstream-loader.ts";
+import MarkdownMessage from "./MarkdownMessage.vue";
 import Icon from "./Icon.vue";
 
 interface Entry { name: string; kind: "directory" | "file"; path: string }
@@ -120,7 +120,7 @@ function sync() {
     message.value = "Synced projects.md";
   });
 }
-onMounted(() => { void loadMarkstream(); initialTree = run(() => list(".")); });
+onMounted(() => { initialTree = run(() => list(".")); });
 watch(includeLocal, () => { files.value.clear(); void run(() => list(".")); });
 defineExpose({ open, discard });
 </script>
@@ -142,7 +142,7 @@ defineExpose({ open, discard });
       <p v-if="conflict" class="row-sub">Your edits are still here. Copy them before reloading the host version.</p>
       <textarea v-if="editing" v-model="content" :disabled="busy" aria-label="Knowledge file contents" spellcheck="false"></textarea>
       <section v-else class="preview">
-        <component :is="markstream" v-if="markstream && /\.md$/i.test(file.path)" :content="content" final />
+        <MarkdownMessage v-if="/\.md$/i.test(file.path)" :key="file.path" :content="content" :final="true" />
         <pre v-else>{{ content }}</pre>
       </section>
     </template>

@@ -46,20 +46,23 @@ are available in the corresponding `summary.json` files.
 
 ## Smaller downloads
 
-The browser fetched these JavaScript and CSS resources while opening a conversation.
-**LitePaseo's deferred Markstream renderer is included**, so this is not just a
-comparison of its small initial entry script against Paseo's complete application.
+The browser fetched these JavaScript and CSS resources while opening a conversation with
+Markdown and syntax-highlighted code (**including the `marked` Markdown renderer and deferred
+`highlight.js` code highlighter**, measured in a fresh Chromium profile over Brotli HTTP
+responses):
 
 | Loaded JS + CSS | LitePaseo | Paseo web | Reduction |
 |---|---:|---:|---:|
-| Compressed HTTP response bodies | **290 KiB** | 3,764 KiB | 92% |
-| Decoded source | **1.08 MiB** | 22.85 MiB | 95% |
+| Compressed HTTP response bodies | **235 KiB** | 3,764 KiB | 94% |
+| Decoded source | **0.86 MiB** | 22.85 MiB | 96% |
 
 These are actual resource response sizes from fresh browser profiles, excluding
-HTML, fonts, images, headers and conversation traffic. They describe the tested
-conversation route, not every optional feature or the npm installation size.
-[Resource entries and raw counters](../benchmarks/runs/2026-11-12T17-33-56.747Z-comparison/raw-counters.json)
-include the fetched file names and byte counts.
+HTML, fonts, images, headers and conversation traffic. They describe a conversation
+with syntax-highlighted code (plain-text conversations defer `highlight.js` and load
+**201 KiB** compressed), not every optional feature or the npm installation size.
+The original November 2026 benchmark run (290 KiB compressed / 1.08 MiB decoded before
+replacing `markstream-vue` with `marked`) is archived in
+[raw-counters.json](../benchmarks/runs/2026-11-12T17-33-56.747Z-comparison/raw-counters.json).
 
 ## The tradeoff: fewer updates, lower CPU
 

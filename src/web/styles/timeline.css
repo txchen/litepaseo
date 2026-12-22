@@ -260,14 +260,16 @@
   margin: 6px 0;
 }
 .prose {
-  font-size: var(--chat-font-size, 15px);
+  font-size: var(--chat-font-size, 14.5px);
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
-.prose > :first-child {
+.prose > :first-child,
+.prose > .md-block:first-child > :first-child {
   margin-top: 0;
 }
-.prose > :last-child {
+.prose > :last-child,
+.prose > .md-block:last-child > :last-child {
   margin-bottom: 0;
 }
 .prose p,
@@ -275,8 +277,32 @@
 .prose ol,
 .prose blockquote,
 .prose pre,
-.prose .table {
+.prose .table,
+.prose .table-wrap {
   margin: 0 0 0.75em;
+}
+.prose li > p:last-child,
+.prose blockquote > :last-child {
+  margin-bottom: 0;
+}
+.prose blockquote > :first-child {
+  margin-top: 0;
+}
+.prose li > ul,
+.prose li > ol {
+  margin-top: 0.18em;
+  margin-bottom: 0;
+}
+.prose h1,
+.prose h2 {
+  margin: 1em 0 0.5em;
+  line-height: 1.4;
+}
+.prose h1 {
+  font-size: 1.35em;
+}
+.prose h2 {
+  font-size: 1.2em;
 }
 .prose h3,
 .prose h4,
@@ -301,10 +327,17 @@
 }
 .prose li.task {
   list-style: none;
-  margin-left: -1.2em;
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
+  margin-left: -1.35em;
+}
+.prose li.task input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+  margin: 0 0.45em 0 0;
+  vertical-align: -1px;
+  accent-color: var(--accent);
+}
+.prose li.task .check {
+  margin-right: 0.45em;
 }
 .prose a {
   color: var(--link);
@@ -358,18 +391,16 @@
   border-top: 1px solid var(--border);
   margin: 1.2em 0;
 }
-.prose pre.code,
-.prose.markstream-vue pre {
+.prose pre.code {
   position: relative;
   background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 12px 14px;
   overflow-x: auto;
-  font: 12.5px/1.6 var(--mono);
+  font: var(--code-font-size, 13px)/1.6 var(--mono);
 }
-.prose pre.code code,
-.prose.markstream-vue pre code {
+.prose pre.code code {
   background: none;
   border: 0;
   padding: 0;
@@ -680,6 +711,12 @@
   padding: 5px 10px;
   text-align: left;
 }
+.prose :is(th, td)[align="center"] {
+  text-align: center;
+}
+.prose :is(th, td)[align="right"] {
+  text-align: right;
+}
 .prose th {
   background: var(--surface-1);
   font-weight: 600;
@@ -722,8 +759,7 @@
 .table-actions button:hover { background: var(--surface-3); }
 .selection-actions button:focus-visible,
 .table-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-/* Markstream reserves a vertical gutter even on horizontal-only tables, skewing the right edge. */
-.prose .table-wrap { max-width: 100%; overflow-x: auto; scrollbar-gutter: auto !important; }
+.prose .table-wrap { max-width: 100%; overflow-x: auto; }
 .prose .table-wrap .table-actions {
   position: sticky;
   left: 0;
@@ -1174,27 +1210,13 @@ p.todo-stage { margin: 0 0 6px; font-size: 12px; }
   }
 }
 
-.prose.markstream-vue {
-  color: var(--fg);
-  --code-fg: var(--fg);
-  --markstream-code-fallback-bg: var(--code-bg);
-  --markstream-code-fallback-fg: var(--fg);
-}
-.prose.markstream-vue h1 { font-size: 1.35em; }
-.prose.markstream-vue h2 { font-size: 1.2em; }
-.prose.markstream-vue h1, .prose.markstream-vue h2 { margin: 1em 0 .5em; line-height: 1.4; }
-.prose.markstream-vue *, .prose.markstream-vue *::before, .prose.markstream-vue *::after {
-  animation: none !important;
-  transition: none !important;
-}
-
 @media (max-width: 760px) {
   .timeline-inner {
     padding: 16px max(16px, env(safe-area-inset-right)) 20px max(16px, env(safe-area-inset-left));
   }
   .prose,
   .bubble {
-    font-size: 16px;
+    font-size: calc(var(--chat-font-size, 14.5px) + 1.5px);
   }
   .row-reasoning {
     font-size: 14px;

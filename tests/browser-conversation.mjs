@@ -362,8 +362,8 @@ try {
   });
   await foregroundReport;
 
-  // 1. Code blocks are highlighted (highlight.js token spans inside the Markstream message).
-  const code = page.locator(".markstream-vue pre.code[data-language=ts]");
+  // 1. Code blocks are highlighted (highlight.js token spans inside the Markdown message).
+  const code = page.locator(".markdown-body pre.code[data-language=ts]");
   await code.waitFor();
   assert.match(await code.textContent(), /const answer: number = 42;/);
   assert.equal(await code.locator(".hljs-keyword", { hasText: "const" }).count(), 1);
@@ -373,6 +373,27 @@ try {
     await code.evaluate((el) => getComputedStyle(el).color),
     "keywords are colored",
   );
+  // Code background follows the theme's --code-bg, and Text size scales both user bubbles
+  // and assistant Markdown paragraphs together.
+  assert.equal(
+    await code.evaluate((el) => getComputedStyle(el).backgroundColor),
+    "rgb(238, 234, 224)",
+    "code block inherits Warm Paper --code-bg",
+  );
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("radiogroup", { name: "Light theme" }).getByRole("radio", { name: /Soft Mist/ }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.themePreset), "soft-mist");
+  await page.getByRole("radiogroup", { name: "Text size" }).getByRole("radio", { name: "Large" }).click();
+  await page.locator("button.session", { hasText: "Long conversation" }).click();
+  await code.waitFor();
+  assert.equal(await code.evaluate((el) => getComputedStyle(el).backgroundColor), "rgb(231, 234, 241)");
+  assert.equal(await page.locator(".row-user .bubble").last().evaluate((el) => getComputedStyle(el).fontSize), "16px");
+  assert.equal(await page.locator(".prose.markdown-body p").last().evaluate((el) => getComputedStyle(el).fontSize), "16px");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("radiogroup", { name: "Light theme" }).getByRole("radio", { name: /Warm Paper/ }).click();
+  await page.getByRole("radiogroup", { name: "Text size" }).getByRole("radio", { name: "Default" }).click();
+  await page.locator("button.session", { hasText: "Long conversation" }).click();
+  await code.waitFor();
 
   const draft = page.locator(".composer textarea");
   const selectText = async (locator) => {
@@ -1771,7 +1792,7 @@ try {
   waveFixture = false;
   const previewsBefore = previewRequests.length;
   await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
-  await page.locator(".assistant-segments .markstream-vue").first().waitFor({ state: "attached" });
+  await page.locator(".assistant-segments .markdown-body").first().waitFor({ state: "attached" });
   const hoverReportLink = page.locator(".assistant-segments .prose a", { hasText: /^local report$/ });
   await hoverReportLink.waitFor();
   assert.equal(await page.evaluate(() => matchMedia("(hover: hover) and (pointer: fine)").matches), false);

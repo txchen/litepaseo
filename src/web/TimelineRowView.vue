@@ -8,7 +8,7 @@ const GenUiCard = defineAsyncComponent(() => import("./GenUiCard.vue"));
 import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type ShallowRef } from "vue";
 import type { TimelineRow } from "../shared/wire.ts";
 import { renderMarkdown } from "./markdown.ts";
-import { loadMarkstream, markstream } from "./markstream-loader.ts";
+import MarkdownMessage from "./MarkdownMessage.vue";
 import { attachQuoteCopyButtons } from "./paste-links.ts";
 import { attachTableTools } from "./table-tools.ts";
 import { TIMELINE_CONTEXT, fileReferenceHref, formatFullTimestamp, formatMessageTimestamp, rewriteFileLinks, rewriteImageSources, rewriteIssueLinks, rewriteMessageImages, type FileLinkContext } from "./timeline-display.ts";
@@ -178,13 +178,7 @@ onBeforeUnmount(() => {
   decorating = false;
   tables?.destroy();
 });
-watch([assistantEl, assistantContent, markstream, () => props.final], decorateMarkdown);
-// Markstream arrives asynchronously; until then the built-in renderer (escapes all input,
-// only http(s)/mailto links and this app's own images) shows the same message.
-const fallbackHtml = computed(() =>
-  !markstream.value && typeof assistantContent.value === "string" ? renderMarkdown(assistantContent.value) : "",
-);
-if (!markstream.value && item.value.type === "assistant_message") void loadMarkstream();
+watch([assistantEl, assistantContent, () => props.final], decorateMarkdown);
 
 /** The provider subagent this tool call started, when the provider reported one. */
 const subagent = computed(() => {
@@ -331,21 +325,18 @@ async function copyMessage() {
 
   <div v-else-if="item.type === 'assistant_message'" ref="assistantEl" class="row row-assistant" :data-seq-end="row.seqEnd">
     <template v-if="typeof assistantContent === 'string'">
-      <template v-if="assistantContent || !assistantReply.embeddedProtocol">
-        <component :is="markstream" v-if="markstream" :content="assistantContent" :final="final" />
-        <div v-else class="prose" v-html="fallbackHtml"></div>
-      </template>
+      <MarkdownMessage v-if="assistantContent || !assistantReply.embeddedProtocol" :content="assistantContent" :final="final" />
     </template>
     <div v-else class="assistant-segments">
       <template v-for="(segment, index) in assistantContent" :key="index">
-        <template v-if="segment.type === 'markdown'">
-          <component :is="markstream" v-if="markstream" :content="segment.text" :final="final || index < assistantContent.length - 1" />
-          <div v-else class="prose" v-html="renderMarkdown(segment.text)"></div>
-        </template>
+        <MarkdownMessage
+          v-if="segment.type === 'markdown'"
+          :content="segment.text"
+          :final="final || index < assistantContent.length - 1"
+        />
         <MarkdownDisclosure v-else-if="segment.type === 'details'" :storage-key="rowKey + ':details:' + index"
           v-slot="{ content }" :initial="segment.open" :summary="segment.summary" :body="segment.body" :rewrite="rewriteAssistant" @decorate="decorateMarkdown">
-          <component :is="markstream" v-if="markstream" :content="content" :final="true" />
-          <div v-else class="prose" v-html="renderMarkdown(content)"></div>
+          <MarkdownMessage :content="content" :final="true" />
         </MarkdownDisclosure>
         <SystemNoticeCard v-else-if="segment.type === 'system'" :notice="segment" :render-body="renderBody" @decorate="decorateMarkdown" />
         <GenUiCard v-else-if="segment.type === 'genui'" :block="segment" :final="final" :on-add-to-chat="onAddToChat" :on-send-to-chat="onSendToChat" />

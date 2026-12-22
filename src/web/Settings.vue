@@ -3,7 +3,17 @@ import { ref, watch } from "vue";
 import type { HostState } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
 import type { Api } from "./use-api.ts";
-import { PALETTES, applyPalette, applyTheme, palette, theme } from "./theme.ts";
+import {
+  DARK_THEMES,
+  LIGHT_THEMES,
+  applyDarkTheme,
+  applyLightTheme,
+  applyTheme,
+  darkTheme,
+  isDark,
+  lightTheme,
+  theme,
+} from "./theme.ts";
 import { prefs as uiPrefs } from "./preferences.ts";
 import { install, installed, installPrompt, isIOS } from "./pwa.ts";
 import SettingsNotifications from "./SettingsNotifications.vue";
@@ -43,6 +53,26 @@ async function installNow() {
     installing.value = false;
   }
 }
+
+function stepThemeRadio<Id extends string>(
+  event: KeyboardEvent,
+  list: { id: Id }[],
+  current: Id,
+  apply: (id: Id) => void,
+) {
+  const index = list.findIndex((item) => item.id === current);
+  if (index < 0) return;
+  let next = index;
+  if (event.key === "ArrowRight" || event.key === "ArrowDown") next = (index + 1) % list.length;
+  else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = (index - 1 + list.length) % list.length;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = list.length - 1;
+  else return;
+  event.preventDefault();
+  apply(list[next]!.id);
+  const group = event.currentTarget as HTMLElement | null;
+  group?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+}
 </script>
 
 <template>
@@ -75,30 +105,101 @@ async function installNow() {
       <div class="card">
         <div class="card-row">
           <span class="setting-icon"><Icon name="sun" :size="16" /></span>
-          <div class="grow"><div class="row-title">Theme</div></div>
+          <div class="grow"><div class="row-title">Mode</div></div>
           <div class="segmented segmented-sm" role="radiogroup" aria-label="Theme">
             <button v-for="t in (['system', 'light', 'dark'] as const)" :key="t" role="radio" :aria-checked="theme === t" :class="{ chosen: theme === t }" @click="applyTheme(t)">
               {{ t === "system" ? "System" : t === "light" ? "Light" : "Dark" }}
             </button>
           </div>
         </div>
-        <div class="card-row palette-row">
-          <span class="setting-icon"><Icon name="sparkle" :size="16" /></span>
+        <div class="card-row theme-picker-row">
           <div class="grow">
-            <div class="row-title">Colour</div>
-            <div class="palette-grid" role="radiogroup" aria-label="Colour palette">
+            <div class="theme-picker-head">
+              <span class="row-title">Light theme</span>
+              <span v-if="!isDark" class="pill pill-current">Active</span>
+            </div>
+            <div
+              class="theme-picker-grid"
+              role="radiogroup"
+              aria-label="Light theme"
+              @keydown="stepThemeRadio($event, LIGHT_THEMES, lightTheme, applyLightTheme)"
+            >
               <button
-                v-for="p in PALETTES"
-                :key="p.id"
+                v-for="t in LIGHT_THEMES"
+                :key="t.id"
                 type="button"
                 role="radio"
-                class="palette-option"
-                :class="{ chosen: palette === p.id }"
-                :aria-checked="palette === p.id"
-                @click="applyPalette(p.id)"
+                class="theme-option"
+                :class="{ chosen: lightTheme === t.id }"
+                :tabindex="lightTheme === t.id ? 0 : -1"
+                :aria-checked="lightTheme === t.id"
+                @click="applyLightTheme(t.id)"
               >
-                <span class="palette-swatch"><span :style="{ background: p.swatch[0] }"></span><span :style="{ background: p.swatch[1] }"></span></span>
-                <span class="palette-text"><span class="palette-name">{{ p.label }}</span><span class="row-sub">{{ p.note }}</span></span>
+                <span class="theme-mini" aria-hidden="true">
+                  <span class="theme-mini-side" :style="{ background: t.preview.sidebar, borderColor: t.preview.border }">
+                    <span class="theme-mini-bar" :style="{ width: '70%', background: t.preview.fg, opacity: 0.65 }"></span>
+                    <span class="theme-mini-bar" :style="{ width: '88%', background: t.preview.muted, opacity: 0.45 }"></span>
+                    <span class="theme-mini-bar" :style="{ width: '56%', background: t.preview.muted, opacity: 0.35 }"></span>
+                  </span>
+                  <span class="theme-mini-main" :style="{ background: t.preview.surface }">
+                    <span class="theme-mini-bubble" :style="{ background: t.preview.bubble }"></span>
+                    <span class="theme-mini-bar" :style="{ width: '86%', background: t.preview.fg, opacity: 0.78 }"></span>
+                    <span class="theme-mini-foot">
+                      <span class="theme-mini-code" :style="{ background: t.preview.code, borderColor: t.preview.border }"></span>
+                      <span class="theme-mini-dot" :style="{ background: t.preview.accent }"></span>
+                    </span>
+                  </span>
+                </span>
+                <span class="theme-option-text">
+                  <span class="theme-option-name">{{ t.label }}</span>
+                  <span class="row-sub">{{ t.note }}</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="card-row theme-picker-row">
+          <div class="grow">
+            <div class="theme-picker-head">
+              <span class="row-title">Dark theme</span>
+              <span v-if="isDark" class="pill pill-current">Active</span>
+            </div>
+            <div
+              class="theme-picker-grid"
+              role="radiogroup"
+              aria-label="Dark theme"
+              @keydown="stepThemeRadio($event, DARK_THEMES, darkTheme, applyDarkTheme)"
+            >
+              <button
+                v-for="t in DARK_THEMES"
+                :key="t.id"
+                type="button"
+                role="radio"
+                class="theme-option"
+                :class="{ chosen: darkTheme === t.id }"
+                :tabindex="darkTheme === t.id ? 0 : -1"
+                :aria-checked="darkTheme === t.id"
+                @click="applyDarkTheme(t.id)"
+              >
+                <span class="theme-mini" aria-hidden="true">
+                  <span class="theme-mini-side" :style="{ background: t.preview.sidebar, borderColor: t.preview.border }">
+                    <span class="theme-mini-bar" :style="{ width: '70%', background: t.preview.fg, opacity: 0.65 }"></span>
+                    <span class="theme-mini-bar" :style="{ width: '88%', background: t.preview.muted, opacity: 0.45 }"></span>
+                    <span class="theme-mini-bar" :style="{ width: '56%', background: t.preview.muted, opacity: 0.35 }"></span>
+                  </span>
+                  <span class="theme-mini-main" :style="{ background: t.preview.surface }">
+                    <span class="theme-mini-bubble" :style="{ background: t.preview.bubble }"></span>
+                    <span class="theme-mini-bar" :style="{ width: '86%', background: t.preview.fg, opacity: 0.78 }"></span>
+                    <span class="theme-mini-foot">
+                      <span class="theme-mini-code" :style="{ background: t.preview.code, borderColor: t.preview.border }"></span>
+                      <span class="theme-mini-dot" :style="{ background: t.preview.accent }"></span>
+                    </span>
+                  </span>
+                </span>
+                <span class="theme-option-text">
+                  <span class="theme-option-name">{{ t.label }}</span>
+                  <span class="row-sub">{{ t.note }}</span>
+                </span>
               </button>
             </div>
           </div>

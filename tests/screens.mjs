@@ -52,7 +52,7 @@ const agents = Array.from({ length: 64 }, (_, i) => {
     projectKey: projects[i % projects.length],
     activityAt: 1_000_000 - i,
     turnStartedAt: i === 0 || i === 4 ? Date.now() - 472_000 : null,
-    model: i % 2 ? "gpt-6-astra" : "anthropic/claude-opus-5-5",
+    model: i % 2 ? "gpt-6-astra" : "gemini/gemini-4-neon",
     thinking: "medium",
     modeId: i % 2 ? "full" : null,
     contextUsed: 670_000 - i * 9_000,
@@ -125,11 +125,12 @@ let browser;
 try {
   run("start");
   browser = await chromium.launch({ headless: true });
-  const shoot = async (name, { palette, timelineRows = rows, ...options }, steps) => {
+  const shoot = async (name, { lightTheme, darkTheme, timelineRows = rows, ...options }, steps) => {
     if (only && !name.includes(only)) return;
     const context = await browser.newContext(options);
     const page = await context.newPage();
-    if (palette) await page.addInitScript((id) => localStorage.setItem("litepaseo-palette", id), palette);
+    if (lightTheme) await page.addInitScript((id) => localStorage.setItem("litepaseo-light-theme", id), lightTheme);
+    if (darkTheme) await page.addInitScript((id) => localStorage.setItem("litepaseo-dark-theme", id), darkTheme);
     await page.route("**/api/stream**", (route) =>
       route.fulfill(
         sse(
@@ -168,8 +169,8 @@ try {
       const botAgents = [
         { key: "mac:ba-daily", hostId: "mac", id: "ba-daily", workspaceId: "bw-daily", title: "Daily control", status: "idle", provider: "codex", cwd: "/Users/me/.litepaseo-bot", project: ".litepaseo-bot", projectKey: "bot", activityAt: now - 3600e3, model: "gpt-6-astra", thinking: "medium", modeId: "full", attention: false, state: "done", unread: false, lastError: null, pendingPermissions: [] },
         { key: "mac:ba-release", hostId: "mac", id: "ba-release", workspaceId: "bw-release", title: "Cross-platform release", status: "idle", provider: "codex", cwd: "/Users/me/.litepaseo-bot", project: ".litepaseo-bot", projectKey: "bot", activityAt: now - 60e3, model: "gpt-6-astra", thinking: "medium", modeId: "full", attention: false, state: "done", unread: false, lastError: null, pendingPermissions: [], contextUsed: 184_000, contextMax: 1_000_000 },
-        { key: "mac:ba-latency", hostId: "mac", id: "ba-latency", workspaceId: "bw-latency", title: "API latency investigation", status: "idle", provider: "pi", cwd: "/Users/me/.litepaseo-bot", project: ".litepaseo-bot", projectKey: "bot", activityAt: now - 4 * 3600e3, model: "anthropic/claude-opus-5-5", thinking: "medium", modeId: null, attention: false, state: "unread", unread: true, lastError: null, pendingPermissions: [] },
-        { key: "mac:ba-digest", hostId: "mac", id: "ba-digest", workspaceId: "bw-digest", title: "Weekday morning digest", status: "idle", provider: "pi", cwd: "/Users/me/.litepaseo-bot", project: ".litepaseo-bot", projectKey: "bot", activityAt: now - 9 * 3600e3, model: "anthropic/claude-opus-5-5", thinking: "low", modeId: null, attention: false, state: "done", unread: false, lastError: null, pendingPermissions: [] },
+        { key: "mac:ba-latency", hostId: "mac", id: "ba-latency", workspaceId: "bw-latency", title: "API latency investigation", status: "idle", provider: "pi", cwd: "/Users/me/.litepaseo-bot", project: ".litepaseo-bot", projectKey: "bot", activityAt: now - 4 * 3600e3, model: "gemini/gemini-4-neon", thinking: "medium", modeId: null, attention: false, state: "unread", unread: true, lastError: null, pendingPermissions: [] },
+        { key: "mac:ba-digest", hostId: "mac", id: "ba-digest", workspaceId: "bw-digest", title: "Weekday morning digest", status: "idle", provider: "pi", cwd: "/Users/me/.litepaseo-bot", project: ".litepaseo-bot", projectKey: "bot", activityAt: now - 9 * 3600e3, model: "gemini/gemini-4-neon", thinking: "low", modeId: null, attention: false, state: "done", unread: false, lastError: null, pendingPermissions: [] },
       ];
       const botDispatches = [
         {
@@ -230,10 +231,10 @@ try {
               { id: "5h", label: "5-hour", shortLabel: "5h", remainingPct: 72, resetsAt: new Date(Date.now() + 2.4 * 3600e3).toISOString(), tone: null },
               { id: "wk", label: "Weekly", shortLabel: "wk", remainingPct: 23, resetsAt: new Date(Date.now() + 4.2 * 86400e3).toISOString(), tone: null },
             ] },
-            { key: "a", providerId: "claude", name: "Claude", plan: "Max", source: null, status: "available", error: null, hosts: ["MacBook Pro"], windows: [
+            { key: "g", providerId: "gemini", name: "Gemini", plan: "Ultra", source: null, status: "available", error: null, hosts: ["MacBook Pro"], windows: [
               { id: "5h", label: "5-hour", shortLabel: "5h", remainingPct: 96, resetsAt: new Date(Date.now() + 4.1 * 3600e3).toISOString(), tone: null },
               { id: "wk", label: "Weekly", shortLabel: "wk", remainingPct: 61, resetsAt: new Date(Date.now() + 2.2 * 86400e3).toISOString(), tone: null },
-              { id: "op", label: "Weekly · Opus", shortLabel: "Opus", remainingPct: 7, resetsAt: new Date(Date.now() + 2.2 * 86400e3).toISOString(), tone: null },
+              { id: "pro", label: "Weekly · Pro", shortLabel: "Pro", remainingPct: 7, resetsAt: new Date(Date.now() + 2.2 * 86400e3).toISOString(), tone: null },
             ] },
           ],
         },
@@ -246,7 +247,7 @@ try {
             { id: "gpt-5-codex", label: "GPT-5 Codex", isDefault: true, thinking: [{ id: "low", label: "Low" }, { id: "medium", label: "Medium" }, { id: "high", label: "High" }], defaultThinkingId: "high" },
             { id: "gpt-5", label: "GPT-5", isDefault: false, thinking: [], defaultThinkingId: null },
           ] },
-          { id: "pi", label: "Pi", status: "ready", defaultModeId: null, modes: [], models: [{ id: "sonnet", label: "Claude Sonnet", isDefault: true, thinking: [], defaultThinkingId: null }] },
+          { id: "pi", label: "Pi", status: "ready", defaultModeId: null, modes: [], models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", isDefault: true, thinking: [], defaultThinkingId: null }] },
         ],
       }),
     );
@@ -292,7 +293,7 @@ try {
         json: {
           models: [
             { id: "gpt-6-astra", label: "GPT-6-Astra", thinking: [{ id: "low", label: "low" }, { id: "medium", label: "medium" }, { id: "high", label: "high" }], defaultThinkingId: "medium" },
-            { id: "anthropic/claude-opus-5-5", label: "Claude Opus 5.5", thinking: [{ id: "medium", label: "medium" }], defaultThinkingId: "medium" },
+            { id: "gemini/gemini-4-neon", label: "Gemini 4 Neon", thinking: [{ id: "medium", label: "medium" }], defaultThinkingId: "medium" },
           ],
           modes: [{ id: "full", label: "Full Access" }, { id: "ask", label: "Ask" }],
           features: [
@@ -542,9 +543,11 @@ try {
     await page.locator(".row-tool.is-failed summary").click();
     await page.locator(".row-tool.is-completed summary", { hasText: "host-directory" }).click();
   });
-  for (const palette of ["graphite", "indigo", "ocean", "ember"]) {
-    await shoot(`palette-${palette}-light`, { ...desktop, palette }, openChat);
-    await shoot(`palette-${palette}-dark`, { ...desktop, colorScheme: "dark", palette }, openChat);
+  for (const lightTheme of ["warm-paper", "soft-parchment", "everforest-light", "rose-pine-dawn", "soft-mist", "crisp"]) {
+    await shoot(`theme-light-${lightTheme}`, { ...desktop, lightTheme }, openChat);
+  }
+  for (const darkTheme of ["one-dark", "warm-dusk", "everforest-dark", "nordic-slate", "catppuccin-frappe", "graphite"]) {
+    await shoot(`theme-dark-${darkTheme}`, { ...desktop, colorScheme: "dark", darkTheme }, openChat);
   }
   await shoot("desktop-files", { ...desktop, colorScheme: "dark" }, async (page) => {
     await openChat(page);

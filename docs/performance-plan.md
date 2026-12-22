@@ -5,7 +5,7 @@ on status animation and streaming, less memory occupied by the browser, and smal
 downloads. The goal is a lightweight console designed with battery life in mind.
 
 In the local comparison below, LitePaseo used **91–95% less browser CPU**, **55–73%
-less browser memory**, and downloaded **92% less compressed JavaScript/CSS** than
+less browser memory**, and downloaded **94% less compressed JavaScript/CSS** than
 the official Paseo web UI. These are measured resource savings; battery runtime
 and energy consumption were not measured.
 

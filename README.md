@@ -72,7 +72,7 @@ Let agents answer with live calculators, parameter tuners, clickable SVG archite
 
 ## Why LitePaseo?
 
-An agent dashboard stays open all day. In our local comparison against the **official Paseo 0.15.4 web UI**:
+An agent dashboard stays open all day. In our local benchmark against the **official Paseo web UI**:
 
 | Resource | LitePaseo used |
 | --- | --- |

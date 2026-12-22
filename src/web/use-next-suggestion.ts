@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, watch } from "vue";
 import type { TimelineRow } from "../shared/wire.ts";
-import { containsDispatchProtocol, suggestionConversation, type SuggestionMessage } from "../shared/dispatch-protocol.ts";
+import { containsDispatchProtocol, isCompactCommand, suggestionConversation, type SuggestionMessage } from "../shared/dispatch-protocol.ts";
 import { RISKY_SUGGESTION, type ComposerSuggestion } from "./suggestions.ts";
 
 export function useNextSuggestion({ agentKey, cache, getRows, isActivePane, request }: {
@@ -18,7 +18,10 @@ export function useNextSuggestion({ agentKey, cache, getRows, isActivePane, requ
     const rows = getRows();
     // A remounted view must verify its tail before displaying or discarding a cached reply.
     if (!rows) return undefined;
-    const lastMsg = rows.findLast((r) => r.item.type === "assistant_message" || r.item.type === "user_message");
+    const lastMsg = rows.findLast(
+      (r) => r.item.type === "assistant_message"
+        || (r.item.type === "user_message" && !isCompactCommand(String(r.item.text ?? ""))),
+    );
     if (!lastMsg || lastMsg.item.type !== "assistant_message" || !String(lastMsg.item.text ?? "").trim()) return null;
     if (rows.some((r) => r.seqStart > lastMsg.seqStart && r.item.type === "plugin" && r.item.pluginId === "next-input")) return null;
     const messages: SuggestionMessage[] = [];

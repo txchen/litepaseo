@@ -48,7 +48,7 @@ export interface DispatchCheckInCard {
   workspaceId: string;
   agentId: string;
   elapsed: string;
-  tone: "info";
+  tone: DispatchOutcomeTone;
   body: string;
 }
 
@@ -215,11 +215,23 @@ export function resolveLiveDispatch(attempt: DispatchSnapshot, dispatches?: read
     d.targetWorkspaceId === attempt.targetWorkspaceId && d.targetAgentId === attempt.targetAgentId) ?? null;
 }
 
+const CHECKIN_REASON_INFO: Record<NonNullable<DispatchSnapshot["checkInReason"]>, { tone: DispatchOutcomeTone; label: string }> = {
+  error: { tone: "danger", label: "Worker reported an error" },
+  needs_input: { tone: "warn", label: "Worker needs input" },
+  context_high: { tone: "warn", label: "Worker context ≥70%" },
+  stalled: { tone: "warn", label: "Worker appears stalled" },
+  offline: { tone: "warn", label: "Target host offline" },
+  periodic: { tone: "info", label: "" },
+};
+
 export function dispatchSnapshotCard(kind: BotDispatchEvent["kind"], attempt: DispatchSnapshot): DispatchMessage {
   const target = { host: attempt.targetHostLabel, platform: attempt.targetPlatform ?? undefined, project: attempt.targetProject,
     workspaceId: attempt.targetWorkspaceId, agentId: attempt.targetAgentId };
-  if (kind === "check_in") return { ...target, kind: "check-in", hostId: attempt.targetHostId,
-    elapsed: `${Math.floor(attempt.elapsedMs / 60_000)}m`, tone: "info", body: "" };
+  if (kind === "check_in") {
+    const info = attempt.checkInReason ? CHECKIN_REASON_INFO[attempt.checkInReason] : undefined;
+    return { ...target, kind: "check-in", hostId: attempt.targetHostId,
+      elapsed: `${Math.floor(attempt.elapsedMs / 60_000)}m`, tone: info?.tone ?? "info", body: info?.label ?? "" };
+  }
   const pr = attempt.pr;
   return { ...target, kind: "update", outcomes: [attempt.outcome], tone: singleOutcomeTone(attempt.outcome),
     diff: attempt.diffStat ?? undefined, branch: attempt.branch ?? undefined,

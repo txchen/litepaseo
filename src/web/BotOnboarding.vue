@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from "vue";
-import type { BotLaunch, BotState, ProviderOption } from "../shared/wire.ts";
+import { DEFAULT_BOT_AUTO_COMPACT_TOKENS, type BotLaunch, type BotState, type ProviderOption } from "../shared/wire.ts";
 import type { Api } from "./use-api.ts";
 import Icon from "./Icon.vue";
 
@@ -11,6 +11,17 @@ const hostId = ref(props.state.config?.hostId ?? "");
 const botCwd = ref(props.state.config?.botCwd ?? "~/.litepaseo-bot");
 const existing = ref(!!props.state.config);
 const enableGenUi = ref(props.state.config?.enableGenUi ?? false);
+const COMPACT_PRESETS = [120_000, DEFAULT_BOT_AUTO_COMPACT_TOKENS, 240_000] as const;
+const autoCompactChoice = ref<string>(
+  props.state.config?.autoCompactTokens === null
+    ? "off"
+    : String(props.state.config?.autoCompactTokens ?? DEFAULT_BOT_AUTO_COMPACT_TOKENS),
+);
+const customCompactTokens = computed(() => {
+  const configured = props.state.config?.autoCompactTokens;
+  const n = typeof configured === "number" ? configured : Number(autoCompactChoice.value);
+  return Number.isInteger(n) && n > 0 && !(COMPACT_PRESETS as readonly number[]).includes(n) ? n : null;
+});
 const providers = shallowRef<ProviderOption[]>([]);
 const profiles = shallowRef<(Partial<BotLaunch> & { name: string; provider: string })[]>([]);
 const provider = ref(""), model = ref(""), thinking = ref(""), mode = ref("");
@@ -118,6 +129,7 @@ function save() {
     thinkingOptionId: thinking.value || undefined,
     modeId: mode.value || undefined,
     enableGenUi: enableGenUi.value,
+    autoCompactTokens: autoCompactChoice.value === "off" ? null : Number(autoCompactChoice.value),
   });
 }
 </script>
@@ -237,6 +249,23 @@ function save() {
           </div>
           <input v-model="enableGenUi" class="switch" type="checkbox" />
         </label>
+        <div class="form-card">
+          <label class="field">
+            <span>Auto-compact Bot context</span>
+            <select v-model="autoCompactChoice">
+              <option value="off">Off</option>
+              <option value="120000">120K tokens (lean)</option>
+              <option value="160000">160K tokens (balanced · default)</option>
+              <option value="240000">240K tokens (longer memory)</option>
+              <option v-if="customCompactTokens" :value="String(customCompactTokens)">
+                {{ Math.round(customCompactTokens / 1000) }}K tokens (custom)
+              </option>
+            </select>
+          </label>
+          <p class="field-help">
+            Automatically compacts idle Bot threads before long-context cache reads snowball (also capped at 72% of each model's context window).
+          </p>
+        </div>
       </div>
 
       <div class="bot-setup-actions">
@@ -284,7 +313,8 @@ function save() {
 .bot-setup-body {
   max-width: 640px;
 }
-.form-card + .card-row {
+.form-card + .card-row,
+.card-row + .form-card {
   border-top: 1px solid var(--border);
 }
 .section-head {

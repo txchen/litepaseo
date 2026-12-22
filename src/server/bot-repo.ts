@@ -13,7 +13,7 @@ ${BOT_BOARD_GUIDE}
 
 ${BOT_SCHEDULE_GUIDE}
 
-Threads share the Git index. Review your diff and commit with explicit pathspecs: git add -- <files> && git commit -m "..." -- <files>. Never use git add -A or bare git commit. Do not initialize Git without the user's request.\n`,
+Threads share the Git index. Update knowledge notes and commit only at coherent milestones, decisions, or handoffs—never on every routine dispatch callback. Review your diff and commit with explicit pathspecs: git add -- <files> && git commit -m "..." -- <files>. Never use git add -A or bare git commit. Do not initialize Git without the user's request.\n`,
   "CLAUDE.md": "@AGENTS.md\n",
   "projects.md": "# Projects\n\nAdd links and personal notes outside the managed table.\n",
   "workflows/dispatch.md": `# Dispatch

@@ -54,16 +54,21 @@ export interface SuggestionMessage {
   text: string;
 }
 
-/** Remove callbacks before collapsing adjacent Bot summaries or applying any message/character limits. */
+export function isCompactCommand(text: string): boolean {
+  return /^\/compact(?:\s|$)/i.test(text.trimStart());
+}
+
+/** Remove callbacks and /compact maintenance commands before collapsing adjacent Bot summaries or applying limits. */
 export function suggestionConversation(messages: readonly SuggestionMessage[]): SuggestionMessage[] {
+  const filtered = messages.filter(m => !(m.role === "user" && isCompactCommand(m.text)));
   const result: SuggestionMessage[] = [];
-  if (messages.at(-1)?.role !== "assistant") return result;
-  for (const [i, message] of messages.entries()) {
+  if (filtered.at(-1)?.role !== "assistant") return result;
+  for (const [i, message] of filtered.entries()) {
     const { role } = message;
     if (role === "user" && hasDispatchHeader(message.text.trimStart())) continue;
     const text = role === "assistant" ? splitAssistantDispatch(message.text).prose : message.text;
     if (!text.trim()) {
-      if (i === messages.length - 1) return [];
+      if (i === filtered.length - 1) return [];
       continue;
     }
     if (role === "assistant" && result.at(-1)?.role === "assistant") result.pop();

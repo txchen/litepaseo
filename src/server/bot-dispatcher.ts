@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { dispatchWakeup } from "../shared/dispatch-protocol.ts";
 import { stripLocalAttachmentImages } from "../shared/dispatch-report.ts";
-import type { AgentSummary, BotConfig, BotDispatch, BotDispatchEvent, DispatchAttempt, DispatchSnapshot, MessageDeliveryMode, TimelineCursor } from "../shared/wire.ts";
+import type { AgentSummary, BotConfig, BotDispatch, BotDispatchEvent, CheckInReason, DispatchAttempt, DispatchSnapshot, MessageDeliveryMode, TimelineCursor } from "../shared/wire.ts";
 export { stripLocalAttachmentImages };
 import { supportsHostMessageQueue } from "./host-queue.ts";
 import type { Driver, Hosts } from "./hosts.ts";
@@ -19,10 +19,25 @@ const busy = (a: AgentSummary) => a.turnActive || ["running", "waiting", "needs_
 const turnActive = (a: AgentSummary) => a.state !== "failed" && a.status !== "error" && busy(a);
 const failed = (error: unknown) => logEvent("bot_dispatch_failed", { message: String(error).slice(0, 300) });
 
-type Settlement = { row: DispatchRow; outcome: DispatchAttempt["outcome"]; text: string; assistant?: string };
-type CheckIn = { intervalMs: number; nextAt: number };
+type Settlement = { row: DispatchRow; outcome: DispatchAttempt["outcome"]; text: string; assistant?: string; checkInReason?: CheckInReason };
+type CheckIn = {
+  intervalMs: number;
+  nextAt: number;
+  healthySkips?: number;
+  lastHealthyAt?: number;
+  lastWakeAt?: number;
+  contextAlertedAt?: number;
+  lastErrorSeen?: string | null;
+  lastNeedsInputAt?: number;
+};
 const checkInPrefix = "bot-checkin:";
 const validInterval = (ms: number) => Number.isSafeInteger(ms) && ms >= 300_000 && ms <= 21_600_000;
+const CONTEXT_ALERT_RATIO = 0.7;
+const MIN_STALL_MS = 5 * 60_000;
+const MAX_STALL_MS = 15 * 60_000;
+const MIN_HEALTHY_CEILING_MS = 60 * 60_000;
+const MAX_HEALTHY_CEILING_MS = 2 * 60 * 60_000;
+const MAX_URGENT_COOLDOWN_MS = 5 * 60_000;
 
 export function checkInInterval(value: string) {
   const match = /^([1-9]\d*)([mh])$/.exec(value);
@@ -105,6 +120,7 @@ export class BotDispatcher {
   private readonly platforms = new Map<string, string>();
   private readonly byTarget = new Map<string, Set<string>>();
   private readonly checkIns = new Map<string, CheckIn>();
+  private readonly checkingIn = new Set<string>();
   private checkInTimer?: ReturnType<typeof setInterval>;
   private workspaceSeq = 0;
   private config?: BotConfig;
@@ -242,13 +258,18 @@ export class BotDispatcher {
       if (!set?.size) this.byTarget.delete(key);
     }
   }
+  runInOrigin<T>(workspaceId: string, fn: () => Promise<T>) {
+    return this.origins.run(workspaceId, fn);
+  }
   view(row: DispatchRow): BotDispatch { return this.views.get(row.id) ?? this.toView(row); }
   private toView(row: DispatchRow): BotDispatch {
     const { callbackMessageId: _message, callbackPayload: _payload, ...d } = row;
     const a = this.hosts.agents.get(agentKey(d)), w = this.hosts.workspaces.get(workspaceKey(d));
+    const lastHealthyAt = this.checkIns.get(row.id)?.lastHealthyAt;
     return { ...d, connected: !!this.hosts.syncedGeneration(d.targetHostId), state: a?.state,
       hostLabel: this.label(d.targetHostId), platform: this.platform(d.targetHostId) ?? platformFromPath(w?.directory ?? a?.cwd),
-      workspaceTitle: w?.name, branch: w?.branch, diffStat: w?.diffStat, pullRequest: w?.pullRequest };
+      workspaceTitle: w?.name, branch: w?.branch, diffStat: w?.diffStat, pullRequest: w?.pullRequest,
+      ...(lastHealthyAt ? { lastHealthyCheckAt: lastHealthyAt } : {}) };
   }
   private publish(d: DispatchRow) {
     if (d.botHostId !== this.config?.hostId) return;
@@ -290,37 +311,159 @@ export class BotDispatcher {
     } else if (!this.checkInTimer) {
       this.checkInTimer = setInterval(() => {
         const now = Date.now(), woken = new Set<string>();
-        for (const [id, state] of this.checkIns) if (state.nextAt <= now) void this.checkIn(id, state, now, woken).catch(failed);
+        for (const [id, state] of this.checkIns) void this.checkIn(id, state, now, woken).catch(failed);
       }, 15_000);
       this.checkInTimer.unref();
     }
   }
   private cancelCheckIn(id: string) {
+    this.checkingIn.delete(id);
     if (!this.checkIns.delete(id)) return;
     this.store.setSetting(checkInPrefix + id, null);
     this.updateCheckInTimer();
   }
-  private checkIn(id: string, state: CheckIn, now: number, woken: Set<string>) {
+  private async lastTargetProgressAt(hostId: string, target: AgentSummary): Promise<number> {
+    let entryTs = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const page = await Promise.race([
+        this.hosts.get(hostId).driver.fetchAgentTimeline(target.id, {
+          direction: "tail", projection: "projected", wholeTurns: false, limit: 1,
+        }),
+        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 5000); timer.unref(); }),
+      ]);
+      const ts = page?.entries?.at(-1)?.timestamp;
+      if (ts) entryTs = Date.parse(ts) || 0;
+    } catch {
+      /* Fall back to turnStartedAt / activityAt if the timeline tail cannot be read. */
+    } finally {
+      clearTimeout(timer);
+    }
+    return Math.max(entryTs, target.turnStartedAt ?? 0, target.activityAt);
+  }
+  private evaluateFastCheckIn(d: DispatchRow, state: CheckIn, now: number):
+    | { action: "none" }
+    | { action: "probe"; target: AgentSummary }
+    | { action: "wake"; reason: CheckInReason; targetError?: string | null } {
+    const connected = !!this.hosts.syncedGeneration(d.targetHostId);
+    const target = connected ? this.hosts.agents.get(agentKey(d)) : undefined;
+    const urgentCooldownMs = Math.min(state.intervalMs, MAX_URGENT_COOLDOWN_MS);
+    const sinceLastWake = state.lastWakeAt ? now - state.lastWakeAt : Infinity;
+    const contextHigh = !!(target?.contextMax && target.contextMax > 0 && target.contextUsed != null
+      && target.contextUsed / target.contextMax >= CONTEXT_ALERT_RATIO);
+    const needsInput = !!(target && (target.state === "needs_input" || target.pendingPermissions.length > 0));
+
+    // Urgent worker anomalies wake the coordinator immediately (subject to cooldown), even before nextAt.
+    if (sinceLastWake >= urgentCooldownMs && connected && target) {
+      if (target.lastError && target.lastError !== state.lastErrorSeen) {
+        return { action: "wake", reason: "error", targetError: target.lastError };
+      }
+      if (needsInput && (!state.lastNeedsInputAt || now - state.lastNeedsInputAt >= state.intervalMs)) {
+        return { action: "wake", reason: "needs_input" };
+      }
+      if (contextHigh && !state.contextAlertedAt) {
+        return { action: "wake", reason: "context_high" };
+      }
+    }
+
+    if (state.nextAt > now) return { action: "none" };
+    if (!connected) return { action: "wake", reason: "offline" };
+    if (!target) return { action: "wake", reason: "stalled" };
+    if (target.lastError && (!turnActive(target) || target.lastError !== state.lastErrorSeen)) {
+      return { action: "wake", reason: "error", targetError: target.lastError };
+    }
+    if (needsInput) return { action: "wake", reason: "needs_input" };
+    if (contextHigh) return { action: "wake", reason: "context_high" };
+    if (!turnActive(target)) return { action: "wake", reason: "stalled" };
+    return { action: "probe", target };
+  }
+  private async checkIn(id: string, state: CheckIn, now: number, woken: Set<string>) {
+    if (this.checkingIn.has(id)) return;
     const d = this.store.dispatch(id);
-    if (!d || !active(d) || !this.activeOrigin(d)) return Promise.resolve(this.cancelCheckIn(id));
-    if (!this.hosts.syncedGeneration(d.botHostId) || !this.hosts.botWorkspaces.get(`${d.botHostId}:${d.botWorkspaceId}`)) return Promise.resolve();
+    if (!d || !active(d) || !this.activeOrigin(d)) { this.cancelCheckIn(id); return; }
+    const fast = this.evaluateFastCheckIn(d, state, now);
+    if (fast.action === "none") return;
+
+    if (!this.hosts.syncedGeneration(d.botHostId) || !this.hosts.botWorkspaces.get(`${d.botHostId}:${d.botWorkspaceId}`)) return;
     const botKey = `${d.botHostId}:${d.botAgentId}`;
     const initialBot = this.hosts.botAgents.get(botKey);
-    if (!initialBot || initialBot.workspaceId !== d.botWorkspaceId || busy(initialBot) || woken.has(botKey)) return Promise.resolve();
+    if (!initialBot || initialBot.workspaceId !== d.botWorkspaceId || busy(initialBot) || woken.has(botKey)) return;
+
+    let reason: CheckInReason;
+    let targetError: string | null | undefined;
+    if (fast.action === "probe") {
+      this.checkingIn.add(id);
+      try {
+        const lastProgressAt = await this.lastTargetProgressAt(d.targetHostId, fast.target);
+        if (this.disposed || this.checkIns.get(id) !== state) return;
+        const fresh = this.store.dispatch(id);
+        if (!fresh || !active(fresh) || !this.activeOrigin(fresh)) { this.cancelCheckIn(id); return; }
+        const probeNow = Date.now();
+        const stallMs = Math.min(Math.max(state.intervalMs, MIN_STALL_MS), MAX_STALL_MS);
+        const maxHealthySilenceMs = Math.min(Math.max(state.intervalMs * 4, MIN_HEALTHY_CEILING_MS), MAX_HEALTHY_CEILING_MS);
+        if (probeNow - lastProgressAt >= stallMs) {
+          reason = "stalled";
+        } else if (probeNow - (state.lastWakeAt ?? fresh.createdAt) >= maxHealthySilenceMs) {
+          reason = "periodic";
+        } else {
+          // Worker produced recent timeline progress with no errors, permissions, or context pressure: silent skip.
+          const { contextAlertedAt: _ctx, lastErrorSeen: _err, ...base } = state;
+          const next: CheckIn = {
+            ...base,
+            ...(fast.target.lastError ? { lastErrorSeen: fast.target.lastError } : {}),
+            nextAt: probeNow + state.intervalMs,
+            lastHealthyAt: probeNow,
+            healthySkips: (state.healthySkips ?? 0) + 1,
+          };
+          this.checkIns.set(id, next);
+          this.store.setSetting(checkInPrefix + id, JSON.stringify(next));
+          this.refresh([id]);
+          return;
+        }
+      } finally {
+        this.checkingIn.delete(id);
+      }
+    } else {
+      reason = fast.reason;
+      targetError = fast.targetError;
+    }
+
+    if (woken.has(botKey)) return;
     woken.add(botKey);
     return this.origins.run(d.botWorkspaceId, async () => {
-      if (this.disposed || state.nextAt > now) return;
+      if (this.disposed) return;
+      const liveState = this.checkIns.get(id);
+      if (!liveState || liveState !== state) return;
       const latest = this.store.dispatch(id);
       if (!latest || !active(latest) || !this.activeOrigin(latest)) return this.cancelCheckIn(id);
       if (!this.hosts.syncedGeneration(latest.botHostId) || !this.hosts.botWorkspaces.get(`${latest.botHostId}:${latest.botWorkspaceId}`)) return;
       const bot = this.hosts.botAgents.get(botKey);
       if (!bot || bot.workspaceId !== latest.botWorkspaceId || busy(bot)) return;
-      const eventId = randomUUID(), messageId = randomUUID(), nextAt = now + state.intervalMs;
+      const wakeNow = Date.now();
+      const eventId = randomUUID(), messageId = randomUUID(), nextAt = wakeNow + liveState.intervalMs;
+      const baseState: CheckIn = reason === "periodic"
+        ? (() => {
+            const { contextAlertedAt: _ctx, lastErrorSeen: _err, ...rest } = liveState;
+            const liveTarget = this.hosts.agents.get(agentKey(latest));
+            return { ...rest, ...(liveTarget?.lastError ? { lastErrorSeen: liveTarget.lastError } : {}) };
+          })()
+        : liveState;
+      const next: CheckIn = {
+        ...baseState,
+        nextAt,
+        lastWakeAt: wakeNow,
+        healthySkips: 0,
+        ...(reason === "periodic" ? { lastHealthyAt: wakeNow } : {}),
+        ...(reason === "context_high" ? { contextAlertedAt: wakeNow } : {}),
+        ...(reason === "error" ? { lastErrorSeen: targetError ?? null } : {}),
+        ...(reason === "needs_input" ? { lastNeedsInputAt: wakeNow } : {}),
+      };
       this.store.transaction(() => {
-        this.store.setSetting(checkInPrefix + id, JSON.stringify({ ...state, nextAt }));
-        this.recordEvent(eventId, messageId, "check_in", [{ row: latest, outcome: latest.outcome, text: "" }], now);
+        this.store.setSetting(checkInPrefix + id, JSON.stringify(next));
+        this.recordEvent(eventId, messageId, "check_in", [{ row: latest, outcome: latest.outcome, text: "", checkInReason: reason }], wakeNow);
       });
-      state.nextAt = nextAt;
+      this.checkIns.set(id, next);
+      if (reason === "periodic") this.refresh([id]);
       await this.hosts.get(latest.botHostId).driver.sendAgentMessage(latest.botAgentId, dispatchWakeup(eventId),
         { messageId, activeTurnBehavior: "queue" });
     });
@@ -404,7 +547,7 @@ export class BotDispatcher {
   private recordEvent(id: string, messageId: string, kind: BotDispatchEvent["kind"], group: Settlement[], createdAt: number) {
     const { botHostId, botWorkspaceId, botAgentId } = group[0].row;
     const budget = Math.max(300, Math.floor(6000 / group.length));
-    const attempts = group.map(({ row, outcome, text, assistant }): DispatchSnapshot => {
+    const attempts = group.map(({ row, outcome, text, assistant, checkInReason }): DispatchSnapshot => {
       const view = this.toView(row), pr = view.pullRequest;
       return {
         dispatchId: row.id, targetHostId: row.targetHostId, targetHostLabel: excerpt(view.hostLabel, 256),
@@ -412,7 +555,9 @@ export class BotDispatcher {
         targetWorkspaceId: row.targetWorkspaceId, targetAgentId: row.targetAgentId, title: excerpt(row.title, 512), outcome,
         branch: view.branch ? excerpt(view.branch, 512) : null, diffStat: view.diffStat ?? null,
         pr: pr ? { number: pr.number, state: excerpt(pr.state, 64), checksStatus: pr.checksStatus && excerpt(pr.checksStatus, 128) } : null,
-        elapsedMs: Math.max(0, createdAt - row.createdAt), reportExcerpt: excerpt(assistant ? `${text}\n${assistant}` : text, budget),
+        elapsedMs: Math.max(0, createdAt - row.createdAt),
+        ...(checkInReason ? { checkInReason } : {}),
+        reportExcerpt: excerpt(assistant ? `${text}\n${assistant}` : text, budget),
       };
     });
     this.store.insertDispatchEvent({ id, botId: "default", botHostId, botWorkspaceId, botAgentId, kind, messageId, createdAt, attempts });

@@ -90,6 +90,7 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
     viewedSince: (key, at) => presence.viewedSince(key, at),
     hosts,
     hostLabel: (id) => hosts.label(id) || store.hosts().find((h) => h.id === id)?.label || "",
+    isAutoCompacting: (key) => botManager.compactor.isCompacting(key),
   });
   const stopNotifying = hosts.onTransition((previous, next) => notifier.transition(previous, next));
   const usage = new UsageService(hosts);

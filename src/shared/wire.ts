@@ -163,6 +163,21 @@ export interface Change<T> {
   value: T | null;
 }
 
+export const DEFAULT_BOT_AUTO_COMPACT_TOKENS = 160_000;
+export const MIN_BOT_AUTO_COMPACT_TOKENS = 40_000;
+export const MAX_BOT_AUTO_COMPACT_TOKENS = 1_000_000;
+export const BOT_AUTO_COMPACT_MESSAGE_PREFIX = "lp-autocompact:";
+
+export function effectiveBotAutoCompactThreshold(
+  configured: number | null | undefined,
+  contextMax: number | null | undefined,
+): number | null {
+  if (configured === null || configured === 0) return null;
+  const cap = configured ?? DEFAULT_BOT_AUTO_COMPACT_TOKENS;
+  if (!Number.isFinite(cap) || cap <= 0) return null;
+  return contextMax && contextMax > 0 ? Math.min(cap, Math.floor(contextMax * 0.72)) : cap;
+}
+
 export interface BotLaunch {
   provider: string;
   model: string;
@@ -170,6 +185,8 @@ export interface BotLaunch {
   modeId?: string;
   providerOptions?: Record<string, unknown>;
   enableGenUi?: boolean;
+  /** Token ceiling for automatic idle Bot compaction. Undefined uses the default (160k); null disables it. */
+  autoCompactTokens?: number | null;
 }
 export interface BotConfig extends BotLaunch {
   enabled: boolean;
@@ -255,6 +272,7 @@ export interface DispatchAttempt {
   settledAt: number | null;
   lastError: string | null;
 }
+export type CheckInReason = "needs_input" | "error" | "context_high" | "stalled" | "offline" | "periodic";
 export interface BotDispatch extends DispatchAttempt {
   hostLabel: string;
   platform: string | null;
@@ -264,6 +282,7 @@ export interface BotDispatch extends DispatchAttempt {
   branch?: string | null;
   diffStat?: WorkspaceSummary["diffStat"];
   pullRequest?: WorkspaceSummary["pullRequest"];
+  lastHealthyCheckAt?: number | null;
 }
 export interface DispatchSnapshot {
   dispatchId: string;
@@ -279,6 +298,7 @@ export interface DispatchSnapshot {
   diffStat: NonNullable<WorkspaceSummary["diffStat"]> | null;
   pr: WorkspaceSummary["pullRequest"] | null;
   elapsedMs: number;
+  checkInReason?: CheckInReason;
   /** Untrusted worker text; omitted from the initial card lookup. */
   reportExcerpt?: string;
 }

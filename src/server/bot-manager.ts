@@ -3,6 +3,7 @@ import { buildBotSystemPrompt } from "../shared/bot-prompt.ts";
 import { AGENT_STATE_PRIORITY, laneOf, type AgentState, type BotConfig, type BotLaunch, type BotSchedule, type BotState, type BotSummary, type BotThread, type ForkContextAttachment } from "../shared/wire.ts";
 import { BotBridge } from "./bot-bridge.ts";
 import { BotCommands, checkVersion } from "./bot-commands.ts";
+import { BotAutoCompactor, type BotAutoCompactorOptions } from "./bot-compactor.ts";
 import { BotDispatcher } from "./bot-dispatcher.ts";
 import { BotRepo, resolveBotHome, type ProjectSource } from "./bot-repo.ts";
 import { normalizeBotPath, type Hosts } from "./hosts.ts";
@@ -19,6 +20,7 @@ const metadata = { litepaseoBot: true, botId: "default" };
 export class BotManager {
   readonly dispatcher: BotDispatcher;
   readonly scheduler: BotScheduler;
+  readonly compactor: BotAutoCompactor;
   private readonly bridge: BotBridge;
   readonly threads = new VersionedCollection<BotThread>();
   private config: BotConfig | null;
@@ -30,12 +32,17 @@ export class BotManager {
   private readonly pending = new Set<string>();
   private disposed = false;
 
-  constructor(store: Store, hosts: Hosts, queue: ServerSendQueue) {
+  constructor(store: Store, hosts: Hosts, queue: ServerSendQueue, compactorOptions?: BotAutoCompactorOptions) {
     this.store = store;
     this.hosts = hosts;
     for (const [key] of store.settingsWithPrefix("bot-creation:")) store.setSetting(key, null);
     this.config = store.botConfig();
     this.dispatcher = new BotDispatcher(store, hosts, () => this.changed());
+    this.compactor = new BotAutoCompactor(store, hosts, {
+      ...compactorOptions,
+      runExclusive: (ws, fn) => this.dispatcher.runInOrigin(ws, fn),
+      hasPendingLocalQueue: (hostId, agentId) => queue.list(hostId, agentId).length > 0,
+    });
     this.scheduler = new BotScheduler(store, hosts, queue, this, () => this.changed());
     this.bridge = new BotBridge(store, hosts, new BotCommands(store, hosts, this.dispatcher, this.scheduler, () => this.sync()));
     let workspaceSeq = hosts.botWorkspaces.seq;
@@ -71,6 +78,7 @@ export class BotManager {
   }
   dispose() {
     this.disposed = true;
+    this.compactor.dispose();
     this.scheduler.dispose();
     this.bridge.dispose();
     this.dispatcher.dispose();
@@ -133,6 +141,7 @@ export class BotManager {
     const records = this.store.botThreads(config.hostId);
     if (config.enabled) for (const t of records) if (!t.archivedAt && !t.deletedAt) this.publishThread(t);
     if (!config.enabled) {
+      this.compactor.configure();
       this.scheduler.configure();
       this.dispatcher.configure();
       await this.bridge.configure();
@@ -141,6 +150,7 @@ export class BotManager {
     await this.hosts.configureBot(config, records.map(t => t.workspaceId));
     if (this.disposed || this.config !== config) return;
     if (config.enabled) {
+      this.compactor.configure(config);
       this.scheduler.configure(config);
       this.dispatcher.configure(config);
       await this.bridge.configure(config);
@@ -207,6 +217,7 @@ export class BotManager {
     this.config = { ...config, ...input, configGeneration: config.configGeneration + 1 };
     this.store.setBotConfig(this.config);
     this.hosts.syncBotConfig(this.config);
+    this.compactor.configure(this.config);
     this.scheduler.configure(this.config);
     this.dispatcher.configure(this.config);
     const ready = this.bridge.configure(this.config);

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { LABEL_COLORS, type BotMessage } from "../shared/wire.ts";
+import { LABEL_COLORS, MAX_BOT_AUTO_COMPACT_TOKENS, MIN_BOT_AUTO_COMPACT_TOKENS, type BotMessage } from "../shared/wire.ts";
 import type { BotManager } from "./bot-manager.ts";
 import { contextAttachments, hostPath, HttpError, type App, type RouteContext } from "./route-context.ts";
 import { timelineTitle } from "./suggestion-routes.ts";
@@ -10,6 +10,7 @@ const name = z.string().trim().min(1).max(200);
 const launch = z.object({
   provider: name, model: z.string().trim().min(1).max(300), modeId: name.optional(), thinkingOptionId: name.optional(),
   providerOptions: z.record(z.string(), z.unknown()).optional(), enableGenUi: z.boolean().optional(),
+  autoCompactTokens: z.number().int().min(MIN_BOT_AUTO_COMPACT_TOKENS).max(MAX_BOT_AUTO_COMPACT_TOKENS).nullable().optional(),
 });
 const promptText = z.string().max(100_000).optional();
 const create = z.object({ title: name.optional(), initialPrompt: promptText, prompt: promptText, attachments: contextAttachments.optional() });

@@ -1,5 +1,5 @@
 import webpush from "web-push";
-import { midSentence, type AgentSummary } from "../shared/wire.ts";
+import { BOT_AUTO_COMPACT_MESSAGE_PREFIX, midSentence, type AgentSummary } from "../shared/wire.ts";
 import type { Hosts } from "./hosts.ts";
 import { notificationPreview, type TurnInitiator } from "./notification-preview.ts";
 import type { DispatchOrigin, PushPrefs, PushSubscriptionRecord, Store } from "./store.ts";
@@ -101,6 +101,7 @@ export class Notifier {
   private readonly viewedSince: (key: string, at: number) => boolean;
   private readonly hosts: Hosts;
   private readonly hostLabel: (hostId: string) => string;
+  private readonly isAutoCompacting: (key: string) => boolean;
   private readonly waiting = new Set<string>();
   private readonly recent = new Map<string, number>();
   private readonly digests = new Map<string, ProjectDigest>();
@@ -120,6 +121,8 @@ export class Notifier {
     viewedSince?: (key: string, at: number) => boolean;
     hosts: Hosts;
     hostLabel: (hostId: string) => string;
+    /** True while LitePaseo's own idle auto-compaction turn is active/settling for this agent. */
+    isAutoCompacting?: (key: string) => boolean;
     now?: () => number;
     schedule?: (run: () => void, ms: number) => () => void;
   }) {
@@ -130,6 +133,7 @@ export class Notifier {
     this.viewedSince = options.viewedSince ?? ((key) => options.isViewing(key));
     this.hosts = options.hosts;
     this.hostLabel = options.hostLabel;
+    this.isAutoCompacting = options.isAutoCompacting ?? (() => false);
     this.now = options.now ?? Date.now;
     this.schedule =
       options.schedule ??
@@ -182,6 +186,7 @@ export class Notifier {
       if (!failed && previous.status === "initializing") return;
       if (!failed && (next.state === "waiting" || (next.waitingOn ?? 0) > 0)) return;
       if (!failed && this.isBot(next.key) && next.workspaceId && this.store.hasActiveBotDispatches(next.hostId, next.workspaceId, next.id)) return;
+      if (!failed && this.isAutoCompacting(next.key)) return;
       this.emitSafely(
         failed ? "turn-failed" : "turn-done",
         next,
@@ -210,8 +215,9 @@ export class Notifier {
 
   /** The user dealt with a conversation (opened it, answered, or started a new turn): drop its news. */
   private settle(previous: AgentSummary, next: AgentSummary) {
-    const seen = previous.unread && !next.unread;
-    const resumed = previous.status !== "running" && next.status === "running";
+    const compacting = this.isAutoCompacting(next.key);
+    const seen = previous.unread && !next.unread && !compacting;
+    const resumed = previous.status !== "running" && next.status === "running" && !compacting;
     const answered = previous.attention && !next.attention;
     const dealt = (kind: NotificationKind) => seen || resumed || (answered && kind === "attention");
     for (const event of this.preparing.get(next.key) ?? []) if (dealt(event.kind)) event.cancelled = true;
@@ -298,6 +304,7 @@ export class Notifier {
     if (!events.size && this.preparing.get(agent.key) === events) this.preparing.delete(agent.key);
     if (this.closed || event.cancelled || this.isViewing(agent.key) || this.viewedSince(agent.key, at)) return;
     if (kind !== "attention" && this.isDelegated(agent, initiator, previous?.turnStartedAt ?? 0)) return;
+    if (kind === "turn-done" && initiator?.kind === "user" && initiator.messageId?.startsWith(BOT_AUTO_COMPACT_MESSAGE_PREFIX)) return;
     this.recent.set(dedupeKey, at);
     if (this.recent.size > 5000) this.recent.clear();
     const tag = projectTag(agent);

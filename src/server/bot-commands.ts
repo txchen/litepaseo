@@ -5,7 +5,7 @@ import { z } from "zod";
 import { BOARD_COLUMNS, type AgentSummary, type CardPatch, type MessageDeliveryMode } from "../shared/wire.ts";
 import { addBoardCard, commentBoardCard, deleteBoardCard, updateCard } from "./board.ts";
 import { formatBotOnce } from "./bot-cron.ts";
-import { type BotDispatcher, checkInInterval, excerpt, platformFromPath, type Origin } from "./bot-dispatcher.ts";
+import { type BotDispatcher, checkInInterval, excerpt, platformFromPath, stripLocalAttachmentImages, type Origin } from "./bot-dispatcher.ts";
 import type { BotScheduler } from "./bot-scheduler.ts";
 import { supportsHostMessageQueue } from "./host-queue.ts";
 import type { Driver, Hosts } from "./hosts.ts";
@@ -38,9 +38,10 @@ export const catalog = [
   "dispatch --host <h> (--project <name|id> | --cwd <registered-root>) [--workspace <id>] [--title <t>] [--worktree --branch <name> [--base <ref>]] --provider <p> [--model <m>] [--thinking <t>] [--mode <mode>] [--check-in <5m..6h>] [--no-notify] [--idempotency-key <k>] --prompt -",
   "send --host <h> --agent <id> [--behavior queue|steer|interrupt] [--no-notify] [--idempotency-key <k>] --prompt -",
   "event <id>",
+  "dispatches [--project <name>] [--active] [--all-threads] [--limit 20]",
   "status --host <h> --agent <id> [--reply]", "activity --host <h> --agent <id> [--limit 20]", "sync-projects",
 ];
-const switches = new Set(["help", "worktree", "no-notify", "stdin", "reply", "clear-tags", "link-current", "unlink"]);
+const switches = new Set(["help", "worktree", "no-notify", "stdin", "reply", "clear-tags", "link-current", "unlink", "active", "all-threads"]);
 export function parseCommand(argv: string[]) {
   const [cmd, sub] = argv;
   const group = cmd === "project" || cmd === "schedule" || cmd === "board";
@@ -150,14 +151,102 @@ export class BotCommands {
         const connected = !!this.hosts.syncedGeneration(targetHostId);
         const agent = connected && this.hosts.agents.get(`${targetHostId}:${targetAgentId}`);
         if (!agent || agent.workspaceId !== targetWorkspaceId) return { dispatchId, connected, state: null };
-        const { state, status, branch, diffStat, pullRequest } = joined(this.hosts, agent);
-        return { dispatchId, connected, state, status, branch, diffStat, pr: pullRequest };
+        const { state, status, branch, diffStat, pullRequest, contextUsed, contextMax, activityAt, pendingPermissions, lastError } = joined(this.hosts, agent);
+        return {
+          dispatchId, connected, state, status, branch, diffStat, pr: pullRequest,
+          contextUsed, contextMax, activityAt,
+          pendingPermissions: pendingPermissions.length, lastError,
+        };
       });
       const otherActiveDispatches = this.store.dispatches({ botHostId: origin.botHostId, botWorkspaceId: origin.botWorkspaceId, activeOnly: true })
         .filter(d => d.botAgentId === origin.botAgentId && !attempts.some(a => a.dispatchId === d.id))
         .map(d => ({ dispatchId: d.id, targetHostId: d.targetHostId, targetProject: d.targetProject, outcome: d.outcome }));
       const untrustedWorkerReports = event.attempts.filter(a => a.reportExcerpt).map(({ dispatchId, reportExcerpt }) => ({ dispatchId, reportExcerpt }));
-      return { ...event, attempts, current, otherActiveDispatches, untrustedWorkerReports };
+      const needActivity = event.kind === "check_in"
+        || attempts.some(a => a.outcome === "uncertain" || a.outcome === "failed");
+      const untrustedRecentActivity = needActivity
+        ? (await Promise.all(attempts.map(async ({ dispatchId, targetHostId, targetAgentId, targetWorkspaceId, outcome }) => {
+            if (event.kind !== "check_in" && outcome !== "uncertain" && outcome !== "failed") return null;
+            if (!this.hosts.syncedGeneration(targetHostId)) return null;
+            const agent = this.hosts.agents.get(`${targetHostId}:${targetAgentId}`);
+            if (!agent || agent.workspaceId !== targetWorkspaceId) return null;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const page = await Promise.race([
+                this.hosts.get(targetHostId).driver.fetchAgentTimeline(targetAgentId, {
+                  direction: "tail", projection: "projected", wholeTurns: false, limit: 8,
+                }),
+                new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 3000); timer.unref(); }),
+              ]);
+              if (!page?.entries?.length) return null;
+              return {
+                dispatchId,
+                targetAgentId,
+                entries: page.entries.slice(-8).map(({ timestamp, item }) => {
+                  const raw = "text" in item && typeof item.text === "string"
+                    ? item.text
+                    : "message" in item && typeof item.message === "string"
+                      ? item.message
+                      : "";
+                  const cleaned = raw ? stripLocalAttachmentImages(raw).text : "";
+                  const name = item.type === "tool_call" && "name" in item && typeof item.name === "string" ? excerpt(item.name, 80) : undefined;
+                  const status = item.type === "tool_call" && "status" in item && typeof item.status === "string" ? excerpt(item.status, 32) : undefined;
+                  return {
+                    timestamp,
+                    type: item.type,
+                    ...(name ? { name } : {}),
+                    ...(status ? { status } : {}),
+                    ...(cleaned ? { text: excerpt(cleaned, 240) } : {}),
+                  };
+                }),
+              };
+            } catch {
+              return null;
+            } finally {
+              clearTimeout(timer);
+            }
+          }))).filter((item): item is NonNullable<typeof item> => item !== null)
+        : [];
+      return {
+        ...event, attempts, current, otherActiveDispatches, untrustedWorkerReports,
+        ...(untrustedRecentActivity.length ? { untrustedRecentActivity } : {}),
+      };
+    }
+    if (command === "dispatches") {
+      const limit = number(flags.get("limit"), 20, 100);
+      const project = flags.get("project")?.trim().toLowerCase();
+      const rows = this.store.dispatches({
+        botHostId: origin.botHostId,
+        botWorkspaceId: values["all-threads"] ? undefined : origin.botWorkspaceId,
+        activeOnly: !!values.active,
+        limit: project ? 200 : limit,
+      });
+      return rows
+        .filter(d => !project || d.targetProject.toLowerCase() === project)
+        .slice(0, limit)
+        .map(d => {
+          const view = this.dispatcher.view(d);
+          return {
+            dispatchId: view.id,
+            botWorkspaceId: view.botWorkspaceId,
+            targetHostId: view.targetHostId,
+            hostLabel: view.hostLabel,
+            targetProject: view.targetProject,
+            targetWorkspaceId: view.targetWorkspaceId,
+            targetAgentId: view.targetAgentId,
+            title: view.title,
+            outcome: view.outcome,
+            state: view.state ?? null,
+            connected: view.connected,
+            branch: view.branch ?? null,
+            diffStat: view.diffStat ?? null,
+            pr: view.pullRequest ?? null,
+            createdAt: view.createdAt,
+            settledAt: view.settledAt,
+            lastError: view.lastError,
+            ...(view.lastHealthyCheckAt ? { lastHealthyCheckAt: view.lastHealthyCheckAt } : {}),
+          };
+        });
     }
     if (command.startsWith("board ")) return withValidationErrors(() => {
       const { id, tags } = input;

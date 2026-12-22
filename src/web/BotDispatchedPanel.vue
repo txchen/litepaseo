@@ -34,7 +34,7 @@ function status(d: BotDispatch) {
       :disabled="!d.state || !d.workspaceTitle" :title="d.lastError || 'Open workspace'" @click="emit('open', `${d.targetHostId}:${d.targetAgentId}`)">
       <span>{{ d.hostLabel }} <span v-if="d.platform" class="badge">{{ d.platform }}</span> · {{ d.targetProject }}</span>
       <strong>{{ d.workspaceTitle || d.title }}</strong>
-      <span>{{ status(d) }} · {{ formatDuration((d.settledAt || now) - d.createdAt) }} <span v-if="d.branch">· {{ d.branch }}</span></span>
+      <span>{{ status(d) }} · {{ formatDuration((d.settledAt || now) - d.createdAt) }} <span v-if="!d.settledAt && d.lastHealthyCheckAt">· healthy {{ formatDuration(Math.max(0, now - d.lastHealthyCheckAt)) }} ago</span> <span v-if="d.branch">· {{ d.branch }}</span></span>
       <span v-if="d.diffStat || d.pullRequest">
         <template v-if="d.diffStat"><span class="add">+{{ d.diffStat.additions }}</span> <span class="remove">−{{ d.diffStat.deletions }}</span></template>
         <span v-if="d.pullRequest" class="badge"> PR #{{ d.pullRequest.number }} · {{ d.pullRequest.state }}</span>

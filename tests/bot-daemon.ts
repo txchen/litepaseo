@@ -67,6 +67,7 @@ export function daemon(label: string, root: string) {
     removeProject: async () => { state.mutations.push(["delete"]); },
     fetchAgent: async (id: string) => { state.confirmations++; return state.fetch ?? (agents.has(id) ? { agent: agents.get(id) } : null); },
     agentQueue() {}, withdrawAgentQueueItem() {}, promoteAgentQueueItem() {}, listAgentQueue: async () => ({ items: [] }),
+    listCommands: async () => ({ commands: [{ name: "compact", description: "Compact context" }] }),
     sendAgentMessage: async (id: string, text: string, options: any) => {
       state.sends.push({ id, text, options });
       if (state.failSend) throw new Error("connection lost");

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.26.2
+
+- Widened the transparent-track custom scrollbar (`src/web/styles/base.css`) from `8px` to `10px` (6px visible pill thumb with 2px transparent inset) for easier mouse grabbing while staying subtle across all light and dark themes.
+
 ## 0.26.1
 
 - **Distinct session names when Bot dispatches into an existing workspace**:

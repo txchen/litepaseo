@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef, watch } from "vue";
-import type { AgentSummary, BotDispatch, BotMessage, BotSchedule, BotState, BotThread, Change } from "../shared/wire.ts";
+import type { AgentSummary, BotDispatch, BotFolder, BotMessage, BotSchedule, BotState, BotThread, Change } from "../shared/wire.ts";
 import { openStream } from "./event-stream.ts";
 
 function collection<T>(key: (item: T) => string) {
@@ -44,6 +44,10 @@ export function useBotSession(connected: () => boolean, onUnauthorized: () => vo
     const pointer = event.type === "contextmenu" && (event.clientX !== 0 || event.clientY !== 0);
     menu.value = { workspaceId: thread.workspaceId, x: pointer ? event.clientX : rect.left, y: pointer ? event.clientY : rect.bottom + 4 };
   }
+  const folders = collection<BotFolder>(f => f.id);
+  const sortedFolders = computed(() =>
+    [...folders.list.value].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt || a.id.localeCompare(b.id)),
+  );
   const threads = collection<BotThread>(t => t.workspaceId);
   const agents = collection<AgentSummary>(a => a.key);
   const dispatches = collection<BotDispatch>(d => d.id);
@@ -96,7 +100,7 @@ export function useBotSession(connected: () => boolean, onUnauthorized: () => vo
     if (!enabled) return;
     let closed = false;
     const stream = openStream({
-      url: () => `/api/bot/stream?${threads.cursor("t")}&${agents.cursor()}&${dispatches.cursor("d")}&${schedules.cursor("s")}`,
+      url: () => `/api/bot/stream?${folders.cursor("f")}&${threads.cursor("t")}&${agents.cursor()}&${dispatches.cursor("d")}&${schedules.cursor("s")}`,
       onState(status) {
         if (closed) return;
         live.value = status === "live";
@@ -106,6 +110,7 @@ export function useBotSession(connected: () => boolean, onUnauthorized: () => vo
         if (closed) return;
         const data = raw as BotMessage;
         if (data.type === "state") state.value = data.state;
+        else if (data.type === "folders") folders.apply(data);
         else if (data.type === "threads") { threadsSynced = true; threads.apply(data); }
         else if (data.type === "dispatches") dispatches.apply(data);
         else if (data.type === "schedules") schedules.apply(data);
@@ -120,6 +125,7 @@ export function useBotSession(connected: () => boolean, onUnauthorized: () => vo
       menu.value = null;
       threadsSynced = awaitingThread = expectingNew = leftUnread = false;
       state.value = undefined;
+      folders.clear();
       threads.clear();
       agents.clear();
       dispatches.clear();
@@ -128,7 +134,7 @@ export function useBotSession(connected: () => boolean, onUnauthorized: () => vo
   });
   return {
     state, live, threadId, thread, agentKey, select, leaveUnread, settings, panel, side, menu, openMenu,
-    threads: threads.list, agents: agents.list, dispatches: dispatches.list, schedules: schedules.list, waitingDispatches,
+    folders: sortedFolders, threads: threads.list, agents: agents.list, dispatches: dispatches.list, schedules: schedules.list, waitingDispatches,
   };
 }
 

@@ -322,7 +322,8 @@ onUnmounted(() => {
           @error="emit('error', $event)" @unauthorized="emit('unauthorized')" />
         <ComposerDock v-if="showing" is-bot ref="dock" :composer="composer" :agent="active" :api="api" :busy="busy" :host-connected="host?.state === 'connected'"
           :background-work="backgroundWork" :context-compacted="contextCompacted" :has-gen-ui="() => conversation?.hasGenUiHistory() ?? false"
-          @model="({ agentKey: key, modelId, label }) => footerModel = { key, modelId, label }" />
+          @model="({ agentKey: key, modelId, label }) => footerModel = { key, modelId, label }"
+          @unauthorized="emit('unauthorized')" />
       </template>
       <div v-else class="empty">
         <button class="icon-btn back" aria-label="Back to threads" @click="emit('back')"><Icon name="back" :size="16" /></button>

@@ -16,6 +16,7 @@ type SuggestionSettings = {
   provider?: Provider;
   baseUrl: string;
   model: string;
+  btwModel?: string;
   keyHint: string;
   autoSuggestions?: boolean;
   autoTitle?: boolean;
@@ -37,7 +38,9 @@ const suggestionForm = ref({
   baseUrl: "",
   apiKey: "",
   openaiModel: "",
+  openaiBtwModel: "",
   piModel: "",
+  piBtwModel: "",
   customPiModel: false,
   autoSuggestions: true,
   autoTitle: true,
@@ -97,13 +100,12 @@ const canSave = computed(() => {
   if (suggestionBusy.value) return false;
   const f = suggestionForm.value;
   if (f.provider !== "pi") return true;
-  const wantsActive = f.autoSuggestions || f.autoTitle;
-  if (!wantsActive) return true;
   const saved = suggestion.value;
   const isOnlyDisabling =
     !!saved?.configured &&
     currentProvider.value === "pi" &&
     saved.model === f.piModel.trim() &&
+    (saved.btwModel ?? "") === f.piBtwModel.trim() &&
     (!f.autoSuggestions || autoSuggestionsOn.value) &&
     (!f.autoTitle || autoTitleOn.value);
   if (isOnlyDisabling) return true;
@@ -135,7 +137,9 @@ function syncFormFromSaved(settings: SuggestionSettings) {
     baseUrl: settings.baseUrl || "https://api.openai.com/v1",
     apiKey: "",
     openaiModel: provider === "openai" ? (settings.model || "gpt-4o-mini") : "gpt-4o-mini",
+    openaiBtwModel: provider === "openai" ? (settings.btwModel || "") : "",
     piModel: provider === "pi" ? settings.model : "",
+    piBtwModel: provider === "pi" ? (settings.btwModel || "") : "",
     customPiModel: false,
     autoSuggestions: settings.configured ? settings.autoSuggestions !== false : true,
     autoTitle: settings.configured ? settings.autoTitle !== false : true,
@@ -189,6 +193,7 @@ const saveSuggestion = () =>
       ? {
           provider: "pi",
           model: f.piModel.trim(),
+          btwModel: f.piBtwModel.trim(),
           autoSuggestions: f.autoSuggestions,
           autoTitle: f.autoTitle,
         }
@@ -197,6 +202,7 @@ const saveSuggestion = () =>
           baseUrl: f.baseUrl,
           apiKey: f.apiKey,
           model: f.openaiModel,
+          btwModel: f.openaiBtwModel.trim(),
           autoSuggestions: f.autoSuggestions,
           autoTitle: f.autoTitle,
         };
@@ -260,18 +266,19 @@ onMounted(() => { void runAction("loading", async () => showSuggestion(await pro
     <div class="card-row">
       <span class="setting-icon"><Icon name="sparkle" :size="16" /></span>
       <div class="grow">
-        <div class="row-title">Suggestions &amp; auto-title</div>
+        <div class="row-title">Suggestions, auto-title &amp; /btw</div>
         <div class="row-sub">
           <template v-if="suggestion?.configured && currentProvider === 'pi'">
             Local Pi CLI · {{ suggestion.model || "Pi default model" }}
-            <template v-if="!autoSuggestionsOn && !autoTitleOn"> · paused</template>
+            <template v-if="suggestion.btwModel"> · /btw {{ suggestion.btwModel }}</template>
+            <template v-if="!autoSuggestionsOn && !autoTitleOn"> · auto features paused</template>
           </template>
           <template v-else-if="suggestion?.configured">
-            OpenAI API · {{ suggestion.model }} · {{ suggestion.baseUrl.replace(/^https?:\/\//, "") }} · key {{ suggestion.keyHint }}
-            <template v-if="!autoSuggestionsOn && !autoTitleOn"> · paused</template>
+            OpenAI API · {{ suggestion.model }}<template v-if="suggestion.btwModel"> · /btw {{ suggestion.btwModel }}</template> · {{ suggestion.baseUrl.replace(/^https?:\/\//, "") }} · key {{ suggestion.keyHint }}
+            <template v-if="!autoSuggestionsOn && !autoTitleOn"> · auto features paused</template>
           </template>
           <template v-else>
-            Predicts an editable next message after replies and generates session titles. Use an OpenAI-compatible API or your local Pi CLI without an API key.
+            Powers next-message suggestions, session auto-titling, and ephemeral /btw side questions. Use an OpenAI-compatible API or your local Pi CLI without an API key.
           </template>
         </div>
       </div>
@@ -356,8 +363,16 @@ onMounted(() => { void runAction("loading", async () => showSuggestion(await pro
               <input v-model="suggestionForm.openaiModel" placeholder="gpt-4o-mini" autocomplete="off" spellcheck="false" />
             </label>
           </div>
+          <label class="field"><span>/btw model (optional)</span>
+            <input
+              v-model="suggestionForm.openaiBtwModel"
+              :placeholder="`Same as default (${suggestionForm.openaiModel || 'gpt-4o-mini'})`"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </label>
           <p class="row-sub">
-            The key stays on this server; browsers never see it. Only the visible recent user and assistant messages of the open conversation are sent on demand (no tool outputs, reasoning, or attachments).
+            The key stays on this server; browsers never see it. Suggestions and auto-title send recent messages; /btw also includes concise tool summaries to answer side questions without polluting the main agent's context.
           </p>
         </template>
 
@@ -396,6 +411,16 @@ onMounted(() => { void runAction("loading", async () => showSuggestion(await pro
             <input
               v-model="suggestionForm.piModel"
               placeholder="provider/model (leave blank for Pi default)"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </label>
+
+          <label v-if="piStatus?.available" class="field">
+            <span>/btw model (optional)</span>
+            <input
+              v-model="suggestionForm.piBtwModel"
+              :placeholder="suggestionForm.piModel ? `Same as default (${suggestionForm.piModel})` : 'Same as Pi default'"
               autocomplete="off"
               spellcheck="false"
             />

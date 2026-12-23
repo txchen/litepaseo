@@ -64,6 +64,10 @@ export async function restore(source: string, directory: string) {
         throw new Error("Backup database failed validation.");
       for (const table of ["hosts", "board", "settings", "sessions", "push_subscriptions"])
         db.prepare(`SELECT * FROM ${table} LIMIT 0`).all();
+      if (manifest.schema >= 4) {
+        db.prepare("SELECT * FROM bot_folders LIMIT 0").all();
+        db.prepare("SELECT folder_id FROM bot_threads LIMIT 0").all();
+      }
       if (manifest.schema >= 3) db.prepare("SELECT * FROM bot_dispatch_events LIMIT 0").all();
       if (manifest.schema >= 2) {
         for (const table of ["bot_threads", "bot_agent_tokens", "bot_bridge_requests", "bot_dispatches", "bot_schedules", "bot_schedule_runs"])

@@ -23,7 +23,7 @@ test("legacy migration backs up committed data and rolls back a failed migration
     old.close();
     const migrated = new Store(f.root);
     assert.equal(migrated.hosts()[0].connection, "secret");
-    assert.equal(migrated.db.prepare("PRAGMA user_version").get()!.user_version, 3);
+    assert.equal(migrated.db.prepare("PRAGMA user_version").get()!.user_version, 4);
     migrated.close();
     const backups = readdirSync(f.root).filter(n => n.startsWith("pre-migration"));
     assert.equal(backups.length, 1);
@@ -124,7 +124,7 @@ test("restore validates the advertised schema and leaves v1 migration to Store s
       manifest.files["litepaseo.sqlite"] = createHash("sha256").update(readFileSync(path)).digest("hex");
       writeFileSync(manifestPath, JSON.stringify(manifest));
     };
-    publish(3);
+    publish(4);
     await assert.rejects(restore(archive, target), /no such table/);
     publish(1);
     await assert.rejects(restore(archive, target), /failed validation/);
@@ -135,8 +135,8 @@ test("restore validates the advertised schema and leaves v1 migration to Store s
     await restore(archive, target);
     const restored = new Store(target);
     assert.equal(restored.hosts()[0].label, "v1");
-    assert.equal(restored.db.prepare("PRAGMA user_version").get()?.user_version, 3);
-    assert.equal(restored.db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name LIKE 'bot_%'").get()?.n, 7);
+    assert.equal(restored.db.prepare("PRAGMA user_version").get()?.user_version, 4);
+    assert.equal(restored.db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name LIKE 'bot_%'").get()?.n, 8);
     assert.ok(readdirSync(target).some(n => n.startsWith("pre-migration-v1-")));
     restored.close();
   } finally { f.cleanup(); }

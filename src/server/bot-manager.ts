@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { buildBotSystemPrompt } from "../shared/bot-prompt.ts";
-import { AGENT_STATE_PRIORITY, laneOf, type AgentState, type BotConfig, type BotLaunch, type BotSchedule, type BotState, type BotSummary, type BotThread, type ForkContextAttachment } from "../shared/wire.ts";
+import { AGENT_STATE_PRIORITY, laneOf, type AgentState, type BotConfig, type BotFolder, type BotLaunch, type BotSchedule, type BotState, type BotSummary, type BotThread, type ForkContextAttachment } from "../shared/wire.ts";
 import { BotBridge } from "./bot-bridge.ts";
 import { BotCommands, checkVersion } from "./bot-commands.ts";
 import { BotAutoCompactor, type BotAutoCompactorOptions } from "./bot-compactor.ts";
@@ -23,6 +23,7 @@ export class BotManager {
   readonly compactor: BotAutoCompactor;
   private readonly bridge: BotBridge;
   readonly threads = new VersionedCollection<BotThread>();
+  readonly folders = new VersionedCollection<BotFolder>();
   private config: BotConfig | null;
   private readonly store: Store;
   private readonly hosts: Hosts;
@@ -138,8 +139,12 @@ export class BotManager {
   private async activate(config: BotConfig) {
     this.config = config;
     for (const t of this.threads.snapshot()) this.threads.delete(t.workspaceId);
+    for (const f of this.folders.snapshot()) this.folders.delete(f.id);
     const records = this.store.botThreads(config.hostId);
-    if (config.enabled) for (const t of records) if (!t.archivedAt && !t.deletedAt) this.publishThread(t);
+    if (config.enabled) {
+      for (const f of this.store.botFolders(config.hostId)) this.folders.set(f.id, f);
+      for (const t of records) if (!t.archivedAt && !t.deletedAt) this.publishThread(t);
+    }
     if (!config.enabled) {
       this.compactor.configure();
       this.scheduler.configure();
@@ -277,11 +282,16 @@ export class BotManager {
     return { agent, cookie };
   }
   async newThread(title = "New thread", prompt?: string, options: {
-    attachments?: ForkContextAttachment[]; scheduled?: { schedule: BotSchedule; runId: string; messageId: string };
+    attachments?: ForkContextAttachment[]; folderId?: string | null; scheduled?: { schedule: BotSchedule; runId: string; messageId: string };
   } = {}) {
     const { attachments, scheduled } = options;
     const config = this.enabled();
     const { hostId, botCwd } = config;
+    const folderId = options.folderId ?? null;
+    if (folderId !== null) {
+      const folder = this.store.botFolder(folderId);
+      if (!folder || folder.hostId !== hostId) throw new HttpError(404, "Bot folder not found.");
+    }
     const workspaceId = `wks_${randomBytes(8).toString("hex")}`;
     const { agent, cookie } = this.launch(config, prompt, scheduled?.schedule);
     const scheduleId = scheduled?.schedule.targetMode === "dedicated" ? scheduled.schedule.id : null;
@@ -298,7 +308,8 @@ export class BotManager {
       if (result.error || result.workspace?.id !== workspaceId || result.agent?.id !== agent.agentId)
         throw new HttpError(409, result.error || "Bot thread creation failed.");
       const now = Date.now();
-      thread = { workspaceId, hostId, title, scheduleId, pinned: false, createdAt: now, updatedAt: now, archivedAt: null, deletedAt: null };
+      const verifiedFolderId = folderId && this.store.botFolder(folderId)?.hostId === hostId ? folderId : null;
+      thread = { workspaceId, hostId, title, scheduleId, folderId: verifiedFolderId, pinned: false, createdAt: now, updatedAt: now, archivedAt: null, deletedAt: null };
       this.store.transaction(() => {
         config.projectId = result.workspace!.projectId;
         this.store.setBotConfig(config);
@@ -365,6 +376,9 @@ export class BotManager {
     t.updatedAt = Date.now();
     const changedSchedules: string[] = [];
     this.store.transaction(() => {
+      const latest = this.store.botThread(id);
+      const currentFolderId = latest?.folderId ?? null;
+      t.folderId = currentFolderId && this.store.botFolder(currentFolderId)?.hostId === t.hostId ? currentFolderId : null;
       this.store.saveBotThread(t);
       if (t.archivedAt) {
         for (const schedule of this.store.boundBotSchedules(id)) {
@@ -388,5 +402,68 @@ export class BotManager {
     const result = t.archivedAt ? t : this.publishThread(t);
     this.changed();
     return result;
+  }
+  createFolder(rawName: string): BotFolder {
+    const { hostId } = this.enabled();
+    const name = rawName.trim();
+    if (!name) throw new HttpError(400, "Folder name is required.");
+    const existing = this.store.botFolders(hostId);
+    if (existing.some(f => f.name.toLowerCase() === name.toLowerCase()))
+      throw new HttpError(409, `Folder “${name}” already exists.`);
+    const now = Date.now();
+    const sortOrder = existing.reduce((max, f) => Math.max(max, f.sortOrder), -1) + 1;
+    const folder: BotFolder = { id: `fld_${randomBytes(8).toString("hex")}`, hostId, name, sortOrder, createdAt: now, updatedAt: now };
+    this.store.saveBotFolder(folder);
+    this.folders.set(folder.id, folder);
+    this.changed();
+    return folder;
+  }
+  updateFolder(id: string, patch: { name?: string; sortOrder?: number }): BotFolder {
+    const { hostId } = this.enabled();
+    const folder = this.store.botFolder(id);
+    if (!folder || folder.hostId !== hostId) throw new HttpError(404, "Bot folder not found.");
+    const nextName = patch.name !== undefined ? patch.name.trim() : folder.name;
+    if (!nextName) throw new HttpError(400, "Folder name is required.");
+    if (nextName.toLowerCase() !== folder.name.toLowerCase()) {
+      const existing = this.store.botFolders(hostId);
+      if (existing.some(f => f.id !== id && f.name.toLowerCase() === nextName.toLowerCase()))
+        throw new HttpError(409, `Folder “${nextName}” already exists.`);
+    }
+    const updated: BotFolder = {
+      ...folder,
+      name: nextName,
+      sortOrder: patch.sortOrder ?? folder.sortOrder,
+      updatedAt: Date.now(),
+    };
+    this.store.saveBotFolder(updated);
+    this.folders.set(updated.id, updated);
+    this.changed();
+    return updated;
+  }
+  deleteFolder(id: string) {
+    const { hostId } = this.enabled();
+    const folder = this.store.botFolder(id);
+    if (!folder || folder.hostId !== hostId) throw new HttpError(404, "Bot folder not found.");
+    const affected = this.store.deleteBotFolder(hostId, id);
+    this.folders.delete(id);
+    for (const t of affected) {
+      if (!t.archivedAt && !t.deletedAt) this.publishThread(t);
+    }
+    this.changed();
+    return { ok: true };
+  }
+  moveThreadToFolder(workspaceId: string, folderId: string | null): BotThread {
+    const { hostId } = this.enabled();
+    const t = this.thread(workspaceId);
+    if (folderId !== null) {
+      const folder = this.store.botFolder(folderId);
+      if (!folder || folder.hostId !== hostId) throw new HttpError(404, "Bot folder not found.");
+    }
+    if ((t.folderId ?? null) === folderId) return this.threads.get(workspaceId) ?? t;
+    const updated: BotThread = { ...t, folderId, updatedAt: Date.now() };
+    this.store.saveBotThread(updated);
+    const published = this.publishThread(updated);
+    this.changed();
+    return published;
   }
 }

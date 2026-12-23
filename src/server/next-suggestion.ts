@@ -31,6 +31,7 @@ export interface OpenAISuggestionConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  btwModel?: string;
   autoSuggestions: boolean;
   autoTitle: boolean;
 }
@@ -38,6 +39,7 @@ export interface OpenAISuggestionConfig {
 export interface PiSuggestionConfig {
   provider: "pi";
   model: string;
+  btwModel?: string;
   autoSuggestions: boolean;
   autoTitle: boolean;
 }
@@ -47,7 +49,7 @@ export type NextSuggestionConfig = OpenAISuggestionConfig | PiSuggestionConfig;
 /** Accepts either a full saved config or a legacy OpenAI-only config object. */
 export type CompletionConfig =
   | NextSuggestionConfig
-  | { provider?: "openai"; baseUrl: string; apiKey: string; model: string; autoSuggestions?: boolean; autoTitle?: boolean };
+  | { provider?: "openai"; baseUrl: string; apiKey: string; model: string; btwModel?: string; autoSuggestions?: boolean; autoTitle?: boolean };
 
 /** What the browser may see: never the key itself. */
 export interface NextSuggestionSettings {
@@ -55,6 +57,7 @@ export interface NextSuggestionSettings {
   provider: SuggestionProvider;
   baseUrl: string;
   model: string;
+  btwModel: string;
   keyHint: string;
   autoSuggestions: boolean;
   autoTitle: boolean;
@@ -75,6 +78,7 @@ const OpenAIUpdate = z.object({
   baseUrl: openaiBaseUrlSchema(DEFAULT_SUGGESTION_BASE_URL).optional().default(DEFAULT_SUGGESTION_BASE_URL),
   apiKey: z.string().trim().max(1000).optional(),
   model: z.string().trim().max(200).optional().transform((v) => v || DEFAULT_SUGGESTION_MODEL),
+  btwModel: z.string().trim().max(200).optional(),
   autoSuggestions: z.boolean().optional(),
   autoTitle: z.boolean().optional(),
 });
@@ -88,6 +92,12 @@ const PiUpdate = z.object({
     .optional()
     .default("")
     .refine(isValidPiModel, "Model name contains unsupported characters"),
+  btwModel: z
+    .string()
+    .trim()
+    .max(200)
+    .optional()
+    .refine((v) => v === undefined || isValidPiModel(v), "Model name contains unsupported characters"),
   autoSuggestions: z.boolean().optional(),
   autoTitle: z.boolean().optional(),
 });
@@ -100,15 +110,16 @@ export function nextSuggestionConfig(store: Store): NextSuggestionConfig | null 
     if (!value || typeof value !== "object") return null;
     const autoSuggestions = value.autoSuggestions !== false;
     const autoTitle = value.autoTitle !== false;
+    const rawBtw = typeof value.btwModel === "string" ? value.btwModel.trim() : "";
     if (value.provider === "pi") {
       const model = typeof value.model === "string" ? value.model.trim() : "";
-      if (!isValidPiModel(model)) return null;
-      return { provider: "pi", model, autoSuggestions, autoTitle };
+      if (!isValidPiModel(model) || !isValidPiModel(rawBtw)) return null;
+      return { provider: "pi", model, ...(rawBtw ? { btwModel: rawBtw } : {}), autoSuggestions, autoTitle };
     }
     if (typeof value.apiKey !== "string" || !value.apiKey || typeof value.baseUrl !== "string" || !value.baseUrl || typeof value.model !== "string" || !value.model) {
       return null;
     }
-    return { provider: "openai", baseUrl: value.baseUrl, apiKey: value.apiKey, model: value.model, autoSuggestions, autoTitle };
+    return { provider: "openai", baseUrl: value.baseUrl, apiKey: value.apiKey, model: value.model, ...(rawBtw ? { btwModel: rawBtw } : {}), autoSuggestions, autoTitle };
   } catch {
     return null;
   }
@@ -122,6 +133,7 @@ export function nextSuggestionSettings(store: Store): NextSuggestionSettings {
       provider: "openai",
       baseUrl: DEFAULT_SUGGESTION_BASE_URL,
       model: DEFAULT_SUGGESTION_MODEL,
+      btwModel: "",
       keyHint: "",
       autoSuggestions: false,
       autoTitle: false,
@@ -133,6 +145,7 @@ export function nextSuggestionSettings(store: Store): NextSuggestionSettings {
       provider: "pi",
       baseUrl: "",
       model: config.model,
+      btwModel: config.btwModel ?? "",
       keyHint: "",
       autoSuggestions: config.autoSuggestions,
       autoTitle: config.autoTitle,
@@ -143,6 +156,7 @@ export function nextSuggestionSettings(store: Store): NextSuggestionSettings {
     provider: "openai",
     baseUrl: config.baseUrl,
     model: config.model,
+    btwModel: config.btwModel ?? "",
     keyHint: "…" + config.apiKey.slice(-4),
     autoSuggestions: config.autoSuggestions,
     autoTitle: config.autoTitle,
@@ -154,9 +168,11 @@ export function resolveNextSuggestionUpdate(saved: NextSuggestionConfig | null, 
   if (provider === "pi") {
     const update = PiUpdate.parse(input);
     const sameProvider = saved?.provider === "pi";
+    const btwModel = update.btwModel !== undefined ? update.btwModel : (sameProvider ? (saved.btwModel ?? "") : "");
     return {
       provider: "pi",
       model: update.model,
+      ...(btwModel ? { btwModel } : {}),
       autoSuggestions: update.autoSuggestions ?? (sameProvider ? saved.autoSuggestions : true),
       autoTitle: update.autoTitle ?? (sameProvider ? saved.autoTitle : true),
     };
@@ -170,11 +186,13 @@ export function resolveNextSuggestionUpdate(saved: NextSuggestionConfig | null, 
   if (!apiKey) {
     throw new Error(sameProvider ? "An API key is required when changing the suggestion service" : "An API key is required");
   }
+  const btwModel = update.btwModel !== undefined ? update.btwModel : (sameProvider ? (saved.btwModel ?? "") : "");
   return {
     provider: "openai",
     baseUrl: update.baseUrl,
     apiKey,
     model: update.model,
+    ...(btwModel ? { btwModel } : {}),
     autoSuggestions: update.autoSuggestions ?? (sameProvider ? saved.autoSuggestions : true),
     autoTitle: update.autoTitle ?? (sameProvider ? saved.autoTitle : true),
   };

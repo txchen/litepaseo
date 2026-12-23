@@ -544,9 +544,9 @@ function openBotSettings() {
   openBot();
   bot.settings.value = !!bot.state.value?.config?.enabled;
 }
-function createBotThread() {
+function createBotThread(folderId?: string | null) {
   void action(async () => {
-    const result = await api("/bot/threads", "POST", {}, 180_000);
+    const result = await api("/bot/threads", "POST", folderId ? { folderId } : {}, 180_000);
     if (authenticated.value && mode.value === "bot") openBot(result.workspaceId, true);
   });
 }
@@ -1379,6 +1379,7 @@ onUnmounted(() => {
           :background-work="backgroundWork"
           :context-compacted="contextCompacted"
           @model="({ agentKey, modelId, label }) => (footerModel = { key: agentKey, modelId, label })"
+          @unauthorized="signOut('ended')"
         />
       </section>
       <SidePanel

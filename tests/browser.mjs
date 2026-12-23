@@ -1361,30 +1361,49 @@ try {
     return route.fulfill({ json: botSchedule });
   });
   const extraBotThreads = ["Review", "Discard", "Batch A", "Batch B", "Batch C"].map((title, i) => ({
-    ...botThread, workspaceId: `extra-${i}`, title, labels: i ? [] : ["Urgent"], unread: !i,
+    ...botThread, workspaceId: `extra-${i}`, title, labels: [], folderId: null, unread: !i,
   }));
-  const botLabels = [{ name: "Urgent", color: "amber" }], botArchived = [], botMutations = [];
+  const botFolders = [], botArchived = [], botMutations = [];
+  let folderSeq = 0;
   const latestReply = { ...summary("coordinator", []), key: "coordinator:newest", id: "newest", workspaceId: "extra-0", activityAt: Date.now() - 300_000 };
   await botPage.route("**/api/hosts/coordinator/agents/newest/result-preview", route => route.fulfill({ json: { reply: "Latest Bot reply" } }));
-  await botPage.route("**/api/bot/labels", route => route.fulfill({ json: { labels: botLabels } }));
-  await botPage.route("**/api/bot/labels/*", route => {
-    const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop());
-    assert.equal(route.request().method(), "DELETE");
-    botLabels.splice(botLabels.findIndex(l => l.name === name), 1);
-    for (const t of extraBotThreads) t.labels = t.labels.filter(l => l !== name);
-    return route.fulfill({ json: {} });
+  await botPage.route("**/api/bot/folders", route => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      const { name } = req.postDataJSON();
+      const folder = { id: `fld-${++folderSeq}`, hostId: "coordinator", name, sortOrder: botFolders.length, createdAt: Date.now(), updatedAt: Date.now() };
+      botFolders.push(folder);
+      return route.fulfill({ json: folder, status: 201 });
+    }
+    return route.fulfill({ json: { folders: botFolders } });
   });
-  await botPage.route("**/api/bot/threads/archived?*", route => route.fulfill({ json: { items: botArchived, nextOffset: null } }));
+  await botPage.route("**/api/bot/folders/*", route => {
+    const req = route.request();
+    const id = decodeURIComponent(new URL(req.url()).pathname.split("/").pop());
+    const idx = botFolders.findIndex(f => f.id === id);
+    if (req.method() === "PATCH" && idx >= 0) {
+      Object.assign(botFolders[idx], req.postDataJSON());
+      return route.fulfill({ json: botFolders[idx] });
+    }
+    if (req.method() === "DELETE" && idx >= 0) {
+      botFolders.splice(idx, 1);
+      for (const t of extraBotThreads) if (t.folderId === id) t.folderId = null;
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await botPage.route("**/api/bot/threads/archived?*", route => {
+    const q = (new URL(route.request().url()).searchParams.get("q") ?? "").trim().toLowerCase();
+    const items = q ? botArchived.filter(t => t.title.toLowerCase().includes(q)) : botArchived;
+    return route.fulfill({ json: { items, nextOffset: null } });
+  });
   await botPage.route("**/api/bot/threads/extra-**", route => {
     const req = route.request(), [, id, op] = new URL(req.url()).pathname.match(/threads\/(extra-\d+)(?:\/([\w-]+))?$/);
     if (op === "schedule-runs") return route.fulfill({ json: { items: [], compactions: [] } });
     const t = extraBotThreads.find(t => t.workspaceId === id), data = req.postDataJSON();
     botMutations.push([id, op ?? req.method(), data]);
-    if (op === "pin" || op === "title") Object.assign(t, data);
-    else if (op === "labels") {
-      if (!botLabels.some(l => l.name === data.name)) botLabels.push({ name: data.name, color: data.color });
-      t.labels = data.assigned ? [...t.labels, data.name] : t.labels.filter(l => l !== data.name);
-    } else if (op === "read" || op === "unread") t.unread = op === "unread";
+    if (op === "pin" || op === "title" || op === "folder") Object.assign(t, data);
+    else if (op === "read" || op === "unread") t.unread = op === "unread";
     else if (op === "archive" || req.method() === "DELETE") {
       extraBotThreads.splice(extraBotThreads.indexOf(t), 1);
       if (op === "archive") botArchived.push({ ...t, archivedAt: Date.now() });
@@ -1404,6 +1423,7 @@ try {
   await botPage.route("**/api/bot/stream**", route => route.fulfill(sse(
     { type: "schedules", generation: "schedules", seq: scheduleSeq, snapshot: botSchedule ? [botSchedule] : [] },
     { type: "state", state: { config: { enabled: true, hostId: "coordinator" }, hosts: [] } },
+    { type: "folders", generation: "folders", seq: folderSeq, snapshot: [...botFolders] },
     { type: "threads", generation: "threads", seq: 1, snapshot: [{ ...botThread, workspaceId: "other", title: "Other thread" }, botThread, ...ownThreads, ...extraBotThreads] },
     { type: "agents", generation: "agents", seq: 0, snapshot: ["other", "release", ...Object.keys(ownStates), "extra-0", ...(forkRequest ? ["from-fork"] : []), ...(startedThread ? ["from-card"] : [])].map(id => ({
       ...summary("coordinator", []), key: `coordinator:${id}`, id, workspaceId: id, unread: id === "other", state: ownStates[id] ? id : "done",
@@ -1505,7 +1525,6 @@ try {
   };
   await expect(botRows.locator(".session-age[title]")).toHaveCount(10);
   await expect(review.locator(".session-age")).toHaveText("5m");
-  await expect(review.locator(".thread-label.lc-amber")).toBeVisible();
   await review.hover();
   await expect(review.locator(".row-quick-archive")).toHaveCSS("opacity", "1");
   await expect(botPage.getByRole("group", { name: "Thread preview" })).toContainText("Latest Bot reply");
@@ -1515,40 +1534,64 @@ try {
   await expect(botSearch).toBeFocused();
   await botSearch.fill("rEView");
   await expect(botRows).toHaveCount(1);
-  await botSearch.fill("urgent");
-  await expect(botRows).toHaveCount(1);
   await botSearch.clear();
-  await review.locator(".thread-label").click();
-  await expect(botThreads.getByLabel("Active label filter")).toContainText("Urgent");
-  await expect(botRows).toHaveCount(1);
-  await botThreads.getByLabel("Clear label filter").click();
-  await botOptions.click();
-  await botThreads.getByRole("radio", { name: "Status" }).click();
-  await expect(botThreads.locator(".side-label")).toHaveText(["Needs you · 2", "Failed · 1", "Running · 1", "Waiting · 1", "Unread · 1", "Done · 4"]);
-  await botThreads.getByLabel("Hide done").check();
+
+  // Quick filter strip: All | Active
+  const quickFilter = botThreads.getByRole("tablist", { name: "Filter threads" });
+  await quickFilter.getByRole("tab", { name: /^Active/ }).click();
   await expect(botRows).toHaveCount(6);
   assert.equal(await botPage.evaluate(() => localStorage.getItem("litepaseo-bot-hide-done")), "true");
-  await botThreads.getByLabel("Hide done").uncheck();
-  await botThreads.getByRole("radio", { name: "Recent" }).click();
-  await botThreads.getByRole("radio", { name: "Urgent" }).click();
-  await expect(botRows).toHaveCount(1);
-  await botThreads.getByLabel("Clear label filter").click();
+  await quickFilter.getByRole("tab", { name: /^All/ }).click();
+  await expect(botRows).toHaveCount(10);
+
+  // Group mode: Status vs Folders
+  await botOptions.click();
+  await botThreads.getByRole("radio", { name: "Status" }).click();
+  await expect(botThreads.locator(".bot-group-toggle")).toHaveText(["Needs you2", "Failed1", "Running1", "Waiting1", "Unread1", "Done4"]);
+  await botThreads.getByRole("radio", { name: "Folders" }).click();
+  await botOptions.click();
+
+  // Create folder, move thread into it, collapse (shows status dot), rename, delete (unfiles thread)
+  await botThreads.getByRole("button", { name: "New folder" }).click();
+  const folderDialog = botPage.getByRole("dialog", { name: "New folder" });
+  await folderDialog.getByLabel("Folder name").fill("Games");
+  await folderDialog.getByRole("button", { name: "Create" }).click();
+  await expect(botThreads.locator(".bot-group-head.is-folder", { hasText: "Games" })).toBeVisible();
+
   await review.click({ button: "right" });
   const botMenu = botPage.getByRole("menu", { name: "Actions for Review" });
-  await expect(botMenu.getByRole("menuitem")).toHaveText(["Pin", "Rename…", "Auto-title", "Fork…", "Labels…", "Mark read", "Select multiple", "Archive", "Delete"]);
-  await botMenu.getByRole("menuitem", { name: "Pin" }).click();
+  await expect(botMenu.getByRole("menuitem")).toHaveText(["Pin", "Move to folder", "Rename…", "Auto-title", "Fork…", "Mark read", "Archive", "Delete"]);
+  await botMenu.getByRole("menuitem", { name: "Move to folder" }).click();
+  await botMenu.getByRole("menuitem", { name: "Games" }).click();
+  await expect(botThreads.locator(".bot-group-head.is-folder .group-count")).toHaveText("1");
+  await botSearch.fill("games");
+  await expect(botRows).toHaveCount(1);
+  await botSearch.clear();
+
+  // Collapse folder hides thread and shows unread status dot on collapsed folder header
+  const gamesHead = botThreads.locator(".bot-group-head.is-folder", { hasText: "Games" });
+  await gamesHead.locator(".bot-group-toggle").click();
+  await expect(review).toHaveCount(0);
+  await expect(gamesHead.locator(".status-dot.is-unread")).toBeVisible();
+  await gamesHead.locator(".bot-group-toggle").click();
+  await expect(review).toBeVisible();
+
+  // Rename and delete folder -> thread returns to Unfiled
+  await gamesHead.getByRole("button", { name: "Actions for folder Games" }).click();
+  await botPage.getByRole("menuitem", { name: "Rename…" }).click();
+  const renameFolder = botPage.getByRole("dialog", { name: "Rename folder" });
+  await renameFolder.getByLabel("Folder name").fill("Game Dev");
+  await renameFolder.getByRole("button", { name: "Save" }).click();
+  const renamedHead = botThreads.locator(".bot-group-head.is-folder", { hasText: "Game Dev" });
+  await expect(renamedHead).toBeVisible();
+  await renamedHead.getByRole("button", { name: "Actions for folder Game Dev" }).click();
+  await botPage.getByRole("menuitem", { name: "Delete folder" }).click();
+  await botPage.getByRole("alertdialog").getByRole("button", { name: "Delete folder" }).click();
+  await expect(renamedHead).toHaveCount(0);
+  await expect(review).toBeVisible();
+
+  await botAction("Review", "Pin");
   await expect(review.locator(".pin-mark")).toBeVisible();
-  await botAction("Review", "Labels…");
-  const botLabelDialog = botPage.getByRole("dialog", { name: "Thread labels" });
-  await expect(botLabelDialog.locator(".label-toggle.chosen")).toHaveText("Urgent");
-  await expect(botLabelDialog.getByRole("radio")).toHaveCount(10);
-  await botLabelDialog.getByPlaceholder("New label name…").fill("Test label");
-  await botLabelDialog.getByRole("radio", { name: "emerald" }).click();
-  await botLabelDialog.getByRole("button", { name: "Add" }).click();
-  await expect(review.locator(".thread-label.lc-emerald")).toBeVisible();
-  await botLabelDialog.locator(".label-item", { hasText: "Test label" }).getByLabel("Delete label").click();
-  await expect(review.locator(".thread-label")).toHaveCount(1);
-  await botLabelDialog.getByRole("button", { name: "Close" }).click();
   await botAction("Review", "Mark read");
   await expect(review).not.toHaveClass(/unread/);
   await review.getByRole("button", { name: "Review", exact: true }).click();
@@ -1576,27 +1619,43 @@ try {
   await botPage.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect(botRows.filter({ hasText: "Discard" })).toHaveCount(0);
   assert.equal(botMutations.at(-1)[1], "DELETE");
-  await botSearch.fill("batch");
-  const botBatch = botThreads.getByRole("region", { name: "Batch thread actions" });
-  await botAction("Batch A", "Select multiple");
-  await botBatch.getByRole("button", { name: "Select all" }).click();
-  await expect(botRows.getByRole("checkbox", { checked: true })).toHaveCount(3);
-  await botPage.keyboard.press("Escape");
-  await expect(botBatch).toBeHidden();
-  await botAction("Batch A", "Select multiple");
-  await botRows.getByRole("checkbox", { name: "Batch C" }).click({ modifiers: ["Shift"] });
-  await botBatch.getByRole("button", { name: "Archive (3)" }).click();
-  await botPage.getByRole("alertdialog", { name: "Archive 3 threads?" }).getByRole("button", { name: "Archive" }).click();
-  await expect(botRows).toHaveCount(0);
-  assert.deepEqual(botMutations.slice(-3).map(([id, op]) => [id, op]), [["extra-2", "archive"], ["extra-3", "archive"], ["extra-4", "archive"]]);
-  await botSearch.clear();
   const botArchiveButton = botThreads.getByRole("button", { name: "Archived", exact: true });
   await botArchiveButton.click();
-  await expect(botThreads.locator(".archive-row .session-age[title]")).toHaveCount(4);
+  await expect(botThreads.locator(".archive-row .session-age[title]")).toHaveCount(1);
   await botThreads.getByRole("searchbox", { name: "Search archived threads" }).fill("review");
   await expect(botThreads.locator(".archive-row")).toHaveCount(1);
   await expect(botThreads.locator(".archive-row")).toContainText("Review complete");
   await botArchiveButton.click();
+
+  // Ephemeral /btw side question: streams answer without touching the main agent
+  let btwMainMessages = 0;
+  await botPage.route("**/api/hosts/coordinator/agents/other/messages", route => {
+    btwMainMessages++;
+    return route.fulfill({ json: { status: "acknowledged" } });
+  });
+  await botPage.route("**/api/hosts/coordinator/agents/other/btw", route => route.fulfill({
+    status: 200,
+    headers: { "content-type": "text/event-stream; charset=utf-8" },
+    body: [
+      `event: meta\ndata: ${JSON.stringify({ model: "gpt-4.1", contextItems: 2 })}`,
+      `event: delta\ndata: ${JSON.stringify({ text: "Side answer: **nothing polluted**." })}`,
+      `event: done\ndata: ${JSON.stringify({ model: "gpt-4.1", text: "Side answer: **nothing polluted**." })}`,
+      "",
+    ].join("\n\n"),
+  }));
+  const botComposer = botPage.locator(".bot-page .composer textarea");
+  await botComposer.fill("/btw what happened?");
+  await botComposer.press("Enter");
+  const btwCard = botPage.getByRole("region", { name: "Side question" });
+  await expect(btwCard).toBeVisible();
+  await expect(btwCard).toContainText("Side answer: nothing polluted.");
+  await expect(btwCard).toContainText("gpt-4.1");
+  assert.equal(btwMainMessages, 0);
+  await btwCard.getByRole("button", { name: "To composer" }).click();
+  await expect(botComposer).toHaveValue("Side answer: **nothing polluted**.");
+  await botComposer.clear();
+  await botPage.keyboard.press("Escape");
+  await expect(btwCard).toBeHidden();
   const waitingBar = botPage.locator(".bot-waiting");
   await expect(waitingBar).toContainText("Waiting on 1 agent");
   await expect(waitingBar.getByRole("button", { name: /Beta · infra.*queued/ })).toBeVisible();
@@ -1731,13 +1790,10 @@ try {
   await expect(stopSchedule).toHaveCount(0);
   assert.equal(stoppedSchedule, true);
   const boundDialog = botPage.getByRole("dialog", { name: "Bound schedules" });
-  await botAction("Other thread", "Select multiple");
-  await botRows.getByRole("checkbox", { name: "Release checks" }).click();
-  await botBatch.getByRole("button", { name: "Archive (2)" }).click();
+  await botAction("Release checks", "Archive");
   await expect(boundDialog).toContainText("Morning checks");
-  await expect(boundDialog.getByRole("option", { name: /Other thread|Release checks/ })).toHaveCount(0);
+  await expect(boundDialog.getByRole("option", { name: /Release checks/ })).toHaveCount(0);
   await boundDialog.getByRole("button", { name: "Cancel" }).click();
-  await botBatch.getByLabel("Cancel selection").click();
   assert.equal(archiveChoice, undefined);
   await botAction("Release checks", "Archive");
   await expect(boundDialog).toContainText("Morning checks");

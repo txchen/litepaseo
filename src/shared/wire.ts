@@ -196,11 +196,20 @@ export interface BotConfig extends BotLaunch {
   botCwd: string;
   projectId?: string;
 }
+export interface BotFolder {
+  id: string;
+  hostId: string;
+  name: string;
+  sortOrder: number;
+  createdAt: number;
+  updatedAt: number;
+}
 export interface BotThread {
   /** Live Paseo workspace metadata, not persisted in bot_threads. */
   labels?: string[];
   unread?: boolean;
   scheduleId?: string | null;
+  folderId?: string | null;
   workspaceId: string;
   hostId: string;
   title: string;
@@ -351,6 +360,7 @@ export type BotMessage =
   | { type: "agents"; generation: string; seq: number; snapshot?: AgentSummary[]; changes?: Change<AgentSummary>[] }
   | { type: "schedules"; generation: string; seq: number; snapshot?: BotSchedule[]; changes?: Change<BotSchedule>[] }
   | { type: "dispatches"; generation: string; seq: number; snapshot?: BotDispatch[]; changes?: Change<BotDispatch>[] }
+  | { type: "folders"; generation: string; seq: number; snapshot?: BotFolder[]; changes?: Change<BotFolder>[] }
   | { type: "threads"; generation: string; seq: number; snapshot?: BotThread[]; changes?: Change<BotThread>[] };
 
 export type DirectoryMessage =

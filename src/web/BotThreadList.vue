@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
-import { AGENT_STATE_PRIORITY, scheduleAlert, type AgentState, type AgentSummary, type BotThread, type ForkContextResult, type WorkspaceLabelDef } from "../shared/wire.ts";
+import { AGENT_STATE_PRIORITY, scheduleAlert, type AgentState, type AgentSummary, type BotFolder, type BotThread, type ForkContextResult } from "../shared/wire.ts";
 import { AUTO_TITLE } from "./auto-title.ts";
-import ForkBotThread from "./ForkBotThread.vue";
 import BotBoundSchedules from "./BotBoundSchedules.vue";
+import BotFolderDialog from "./BotFolderDialog.vue";
+import BotFolderMenu, { type BotFolderAction } from "./BotFolderMenu.vue";
 import BotThreadMenu, { type BotThreadAction } from "./BotThreadMenu.vue";
+import ForkBotThread from "./ForkBotThread.vue";
 import { confirmAction } from "./confirm.ts";
 import Icon from "./Icon.vue";
-import LabelsDialog from "./LabelsDialog.vue";
 import RenameThread from "./RenameThread.vue";
 import ResultPreview from "./ResultPreview.vue";
 import { safeGetItem, safeSetItem } from "./safe-storage.ts";
@@ -20,63 +21,103 @@ const props = defineProps<{
   api: Api; busy: boolean; action: (fn: () => Promise<void>) => Promise<void>; session: BotSession;
 }>();
 const emit = defineEmits<{
-  select: [id: string, expectNew?: boolean]; new: []; showList: []; settings: []; schedules: []; error: [message: string];
+  select: [id: string, expectNew?: boolean];
+  new: [folderId?: string | null];
+  showList: [];
+  settings: [];
+  schedules: [];
+  error: [message: string];
 }>();
-const { state, live, threads, agents, waitingDispatches, schedules, threadId, menu, openMenu } = props.session;
+
+const { state, live, folders, threads, agents, waitingDispatches, schedules, threadId, menu, openMenu } = props.session;
 const scheduleAlerts = computed(() => schedules.value.filter(scheduleAlert).length);
 const now = ref(Date.now());
 const fullTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const search = ref<HTMLInputElement | null>(null);
-const query = ref(""), viewMenu = ref(false), byStatus = ref(false);
+const query = ref(""), viewMenu = ref(false);
+
+const groupMode = ref<"folders" | "status">(safeGetItem("litepaseo-bot-group-mode") === "status" ? "status" : "folders");
+watch(groupMode, mode => safeSetItem("litepaseo-bot-group-mode", mode));
 const hideDone = ref(safeGetItem("litepaseo-bot-hide-done") === "true");
 watch(hideDone, hide => safeSetItem("litepaseo-bot-hide-done", String(hide)));
+const separateScheduled = ref(safeGetItem("litepaseo-bot-separate-scheduled") !== "false");
+watch(separateScheduled, sep => safeSetItem("litepaseo-bot-separate-scheduled", String(sep)));
+
+function loadCollapsed(): Set<string> {
+  try {
+    const parsed = JSON.parse(safeGetItem("litepaseo-bot-collapsed") ?? "[]");
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+const collapsed = ref<Set<string>>(loadCollapsed());
+function saveCollapsed() {
+  safeSetItem("litepaseo-bot-collapsed", JSON.stringify([...collapsed.value]));
+}
+function isCollapsed(key: string) {
+  return !query.value.trim() && collapsed.value.has(key);
+}
+function toggleGroup(key: string) {
+  const next = new Set(collapsed.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  collapsed.value = next;
+  saveCollapsed();
+}
+function expandGroup(key: string) {
+  if (!collapsed.value.has(key)) return;
+  const next = new Set(collapsed.value);
+  next.delete(key);
+  collapsed.value = next;
+  saveCollapsed();
+}
+
 defineExpose({ focusSearch() { search.value?.focus(); search.value?.select(); } });
 
-const labelFilter = ref<string | null>(null);
-const definitions = shallowRef<WorkspaceLabelDef[]>([]);
 const hostId = computed(() => state.value?.config?.enabled ? state.value.config.hostId : null);
-const problem = computed(() => state.value?.hosts.find(h => h.id === hostId.value)?.problem);
-let labelRequest = 0;
-async function loadLabels() {
-  const request = ++labelRequest;
-  if (!hostId.value || problem.value) return;
-  try {
-    const { labels } = await props.api("/bot/labels");
-    if (request === labelRequest) definitions.value = labels;
-  } catch { /* Offline hosts can still show and filter cached label names. */ }
-}
-watch([hostId, problem, live], () => { if (live.value) void loadLabels(); }, { immediate: true });
-const colors = computed(() => new Map(definitions.value.map(l => [l.name, l.color])));
-const availableLabels = computed(() => {
-  const names = new Set(colors.value.keys());
-  for (const t of threads.value) for (const name of t.labels ?? []) names.add(name);
-  return [...names].sort((a, b) => a.localeCompare(b));
-});
-function filterLabel(name: string) {
-  labelFilter.value = labelFilter.value === name ? null : name;
-  viewMenu.value = false;
-}
 
+// Archived drawer with server-side search
 const archived = shallowRef<BotThread[] | null>(null);
 const archiveQuery = ref("");
+const loadedArchiveQuery = ref("");
 const offset = ref<number | null>(null), loading = ref(false);
-const archiveRows = computed(() => archived.value?.filter(t => matches(t, archiveQuery.value.trim().toLowerCase())) ?? []);
 let archiveRequest = 0;
-async function loadArchived(start = 0) {
+let archiveSearchTimer: ReturnType<typeof setTimeout> | undefined;
+function closeArchived() {
+  clearTimeout(archiveSearchTimer);
+  archiveRequest++;
+  archived.value = null;
+  archiveQuery.value = "";
+  loadedArchiveQuery.value = "";
+  offset.value = null;
+  loading.value = false;
+}
+async function loadArchived(start = 0, q = archiveQuery.value) {
+  clearTimeout(archiveSearchTimer);
   const id = ++archiveRequest;
+  const trimmed = q.trim();
   loading.value = true;
   try {
-    const result = await props.api(`/bot/threads/archived?offset=${start}`);
+    const params = new URLSearchParams({ offset: String(start) });
+    if (trimmed) params.set("q", trimmed);
+    const result = await props.api(`/bot/threads/archived?${params}`);
     if (id !== archiveRequest) return;
-    if (!start) archiveQuery.value = "";
+    if (!start) loadedArchiveQuery.value = trimmed;
     archived.value = [...(start ? archived.value ?? [] : []), ...result.items];
     offset.value = result.nextOffset;
   } catch (e) { if (id === archiveRequest) emit("error", (e as Error).message); }
   finally { if (id === archiveRequest) loading.value = false; }
 }
+watch(archiveQuery, value => {
+  clearTimeout(archiveSearchTimer);
+  if (archived.value === null) return;
+  archiveSearchTimer = setTimeout(() => { void loadArchived(0, value); }, 220);
+});
 
 const statusLabels: Record<AgentState, string> = { needs_input: "Needs you", failed: "Failed", running: "Running", waiting: "Waiting", unread: "Unread", done: "Done" };
-const dot = (state: AgentState) => state === "needs_input" ? "attention" : state === "failed" ? "error" : state;
+const dot = (status: AgentState) => status === "needs_input" ? "attention" : status === "failed" ? "error" : status;
+
 type Row = { thread: BotThread; latest?: AgentSummary; status: AgentState; unread: boolean; dispatches: number; attention: boolean };
 const rows = computed(() => {
   const result = new Map<string, Row>();
@@ -100,53 +141,216 @@ const rows = computed(() => {
   }
   return result;
 });
-const time = (row: Row) => row.latest?.activityAt || row.thread.createdAt;
-const matches = (t: BotThread, text: string) => !text || t.title.toLowerCase().includes(text) || t.labels?.some(l => l.toLowerCase().includes(text));
-const groups = computed(() => {
-  const text = query.value.trim().toLowerCase();
-  const filtered = [...rows.value.values()].filter(({ thread, status }) => (!hideDone.value || status !== "done") &&
-    (!labelFilter.value || thread.labels?.includes(labelFilter.value)) && matches(thread, text)).sort((a, b) => time(b) - time(a));
-  const groups = byStatus.value
-    ? Object.entries(statusLabels).map(([state, label]) => ({ label, items: filtered.filter(row => row.status === state) }))
-    : [true, false].map(pinned => ({ label: pinned ? "Pinned" : "Recent", items: filtered.filter(row => row.thread.pinned === pinned) }));
-  return groups.filter(g => g.items.length);
-});
-const visible = computed(() => groups.value.flatMap(g => g.items.map(row => row.thread)));
 
-const selected = ref(new Set<string>());
-const selecting = computed(() => selected.value.size > 0);
-let anchor: string | null = null;
-function selectItems(items: BotThread[]) {
-  anchor = items[0]?.workspaceId ?? null;
-  selected.value = new Set(items.map(t => t.workspaceId));
+const time = (row: Row) => row.latest?.activityAt || row.thread.createdAt;
+const folderMap = computed(() => new Map(folders.value.map(f => [f.id, f])));
+const activeCount = computed(() => [...rows.value.values()].filter(r => r.status !== "done").length);
+
+function matches(row: Row, text: string) {
+  if (!text) return true;
+  if (row.thread.title.toLowerCase().includes(text)) return true;
+  const folder = row.thread.folderId ? folderMap.value.get(row.thread.folderId) : null;
+  if (folder && folder.name.toLowerCase().includes(text)) return true;
+  return false;
 }
-watch(visible, items => {
-  if (!selecting.value) return;
-  const ids = new Set(items.map(t => t.workspaceId));
-  for (const id of selected.value) if (!ids.has(id)) selected.value.delete(id);
-});
-function open(t: BotThread, shift: boolean) {
-  dismissPreview();
-  if (!selecting.value && !shift) return emit("select", t.workspaceId);
-  if (shift) {
-    const from = visible.value.findIndex(item => item.workspaceId === (selecting.value ? anchor : threadId.value));
-    const to = visible.value.indexOf(t);
-    if (from >= 0 && to >= 0) {
-      anchor = visible.value[from].workspaceId;
-      for (const item of visible.value.slice(Math.min(from, to), Math.max(from, to) + 1)) selected.value.add(item.workspaceId);
-      return;
+
+function groupStatus(items: Row[]): AgentState {
+  let best: AgentState = "done";
+  for (const r of items) {
+    if (AGENT_STATE_PRIORITY[r.status] < AGENT_STATE_PRIORITY[best]) best = r.status;
+  }
+  return best;
+}
+
+interface ThreadGroup {
+  key: string;
+  label: string;
+  kind: "pinned" | "folder" | "unfiled" | "scheduled" | "status";
+  folder?: BotFolder;
+  items: Row[];
+  status: AgentState;
+}
+
+const groups = computed<ThreadGroup[]>(() => {
+  const text = query.value.trim().toLowerCase();
+  const searching = !!text;
+  const filtered = [...rows.value.values()]
+    .filter(r => (!hideDone.value || r.status !== "done") && matches(r, text))
+    .sort((a, b) => time(b) - time(a));
+
+  if (groupMode.value === "status") {
+    return Object.entries(statusLabels)
+      .map(([status, label]): ThreadGroup => {
+        const items = filtered.filter(r => r.status === status);
+        return { key: `status:${status}`, label, kind: "status", items, status: status as AgentState };
+      })
+      .filter(g => g.items.length > 0);
+  }
+
+  const out: ThreadGroup[] = [];
+  const pinned: Row[] = [];
+  const byFolder = new Map<string, Row[]>();
+  for (const f of folders.value) byFolder.set(f.id, []);
+  const scheduled: Row[] = [];
+  const unfiled: Row[] = [];
+
+  for (const row of filtered) {
+    if (row.thread.pinned) {
+      pinned.push(row);
+    } else if (row.thread.folderId && byFolder.has(row.thread.folderId)) {
+      byFolder.get(row.thread.folderId)!.push(row);
+    } else if (separateScheduled.value && row.thread.scheduleId) {
+      scheduled.push(row);
+    } else {
+      unfiled.push(row);
     }
   }
-  anchor = t.workspaceId;
-  if (!selected.value.delete(t.workspaceId)) selected.value.add(t.workspaceId);
+
+  if (pinned.length) {
+    out.push({ key: "pinned", label: "Pinned", kind: "pinned", items: pinned, status: groupStatus(pinned) });
+  }
+  for (const folder of folders.value) {
+    const items = byFolder.get(folder.id) ?? [];
+    if (items.length || !searching) {
+      out.push({ key: `folder:${folder.id}`, label: folder.name, kind: "folder", folder, items, status: groupStatus(items) });
+    }
+  }
+  if (unfiled.length || (!searching && folders.value.length > 0 && dragThreadId.value !== null)) {
+    out.push({
+      key: "unfiled",
+      label: folders.value.length ? "Unfiled" : "Recent",
+      kind: "unfiled",
+      items: unfiled,
+      status: groupStatus(unfiled),
+    });
+  }
+  if (scheduled.length) {
+    out.push({ key: "scheduled", label: "Scheduled", kind: "scheduled", items: scheduled, status: groupStatus(scheduled) });
+  }
+  return out;
+});
+
+const visibleCount = computed(() => groups.value.reduce((sum, g) => sum + g.items.length, 0));
+
+// Drag and drop threads into folders (or Unfiled)
+const dragThreadId = ref<string | null>(null);
+const dropTargetKey = ref<string | null>(null);
+function onDragStart(event: DragEvent, thread: BotThread) {
+  dismissPreview();
+  dragThreadId.value = thread.workspaceId;
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", thread.workspaceId);
+  }
+}
+function onDragEnd() {
+  dragThreadId.value = null;
+  dropTargetKey.value = null;
+}
+function canDropOn(group: ThreadGroup) {
+  return dragThreadId.value !== null && (group.kind === "folder" || group.kind === "unfiled");
+}
+function onGroupDragOver(event: DragEvent, group: ThreadGroup) {
+  if (!canDropOn(group)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  dropTargetKey.value = group.key;
+}
+function onGroupDragLeave(event: DragEvent, group: ThreadGroup) {
+  const el = event.currentTarget as HTMLElement | null;
+  if (el?.contains(event.relatedTarget as Node | null)) return;
+  if (dropTargetKey.value === group.key) dropTargetKey.value = null;
+}
+function onGroupDrop(event: DragEvent, group: ThreadGroup) {
+  if (!canDropOn(group)) return;
+  event.preventDefault();
+  const wsId = dragThreadId.value;
+  dragThreadId.value = null;
+  dropTargetKey.value = null;
+  if (!wsId) return;
+  const row = rows.value.get(wsId);
+  if (!row) return;
+  const targetFolderId = group.kind === "folder" ? group.folder!.id : null;
+  if ((row.thread.folderId ?? null) === targetFolderId) return;
+  void moveThread(row.thread, targetFolderId);
 }
 
+// Folder dialog & context menu
+const folderDialog = shallowRef<{ folder?: BotFolder | null; moveThread?: BotThread } | null>(null);
+const folderMenu = shallowRef<{ folder: BotFolder; x: number; y: number } | null>(null);
+function openFolderMenu(folder: BotFolder, event: MouseEvent) {
+  dismissPreview();
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const pointer = event.type === "contextmenu" && (event.clientX !== 0 || event.clientY !== 0);
+  folderMenu.value = { folder, x: pointer ? event.clientX : rect.left, y: pointer ? event.clientY : rect.bottom + 4 };
+}
+watch(folders, list => {
+  if (folderMenu.value && !list.some(f => f.id === folderMenu.value!.folder.id)) folderMenu.value = null;
+});
+function saveFolder(name: string) {
+  const dlg = folderDialog.value;
+  if (!dlg || props.busy) return;
+  void props.action(async () => {
+    if (dlg.folder) {
+      await props.api(`/bot/folders/${encodeURIComponent(dlg.folder.id)}`, "PATCH", { name });
+      folderDialog.value = null;
+    } else {
+      const created = (await props.api("/bot/folders", "POST", { name })) as BotFolder;
+      folderDialog.value = null;
+      expandGroup(`folder:${created.id}`);
+      if (dlg.moveThread) {
+        await props.api(`/bot/threads/${encodeURIComponent(dlg.moveThread.workspaceId)}/folder`, "POST", { folderId: created.id });
+      }
+    }
+  });
+}
+function pickFolderAction(op: BotFolderAction, folder: BotFolder) {
+  if (op === "new-thread") {
+    expandGroup(`folder:${folder.id}`);
+    emit("new", folder.id);
+    return;
+  }
+  if (op === "rename") {
+    folderDialog.value = { folder };
+    return;
+  }
+  if (op === "delete") {
+    void (async () => {
+      const count = threads.value.filter(t => t.folderId === folder.id).length;
+      const ok = await confirmAction({
+        title: `Delete folder “${folder.name}”?`,
+        message: count ? `${count} thread${count === 1 ? "" : "s"} inside will move back to Unfiled. No threads will be deleted.` : "This empty folder will be removed.",
+        confirmLabel: "Delete folder",
+        danger: true,
+      });
+      if (!ok) return;
+      void props.action(async () => {
+        await props.api(`/bot/folders/${encodeURIComponent(folder.id)}`, "DELETE");
+      });
+    })();
+  }
+}
+function moveThread(thread: BotThread, folderId: string | null) {
+  if (props.busy) return;
+  if (folderId) expandGroup(`folder:${folderId}`);
+  else expandGroup("unfiled");
+  void props.action(async () => {
+    await props.api(`/bot/threads/${encodeURIComponent(thread.workspaceId)}/folder`, "POST", { folderId });
+  });
+}
+
+// Thread actions
 const menuRow = computed(() => menu.value && rows.value.get(menu.value.workspaceId));
 watch(menuRow, row => { if (!row) menu.value = null; });
-const renaming = shallowRef<BotThread | null>(null), labeling = shallowRef<BotThread | null>(null);
+const renaming = shallowRef<BotThread | null>(null);
 const path = (t: BotThread) => `/bot/threads/${encodeURIComponent(t.workspaceId)}`;
 const autoTitle = inject(AUTO_TITLE, computed(() => null));
 const forking = shallowRef<{ thread: BotThread; context: ForkContextResult } | null>(null);
+
+function open(t: BotThread) {
+  dismissPreview();
+  emit("select", t.workspaceId);
+}
 function threadAgent(t: BotThread) {
   const selected = props.session.agentKey.value;
   return (threadId.value === t.workspaceId && agents.value.find(a => a.workspaceId === t.workspaceId && a.key === selected))
@@ -155,14 +359,22 @@ function threadAgent(t: BotThread) {
 function submitFork(title: string, prompt: string) {
   const fork = forking.value;
   if (!fork || props.busy) return;
+  const folderId = fork.thread.folderId && folderMap.value.has(fork.thread.folderId) ? fork.thread.folderId : null;
   void props.action(async () => {
-    const { workspaceId } = await props.api("/bot/threads", "POST", { title, prompt, attachments: [fork.context.attachment] }, 180_000);
+    const { workspaceId } = await props.api("/bot/threads", "POST", {
+      title, prompt, attachments: [fork.context.attachment],
+      ...(folderId ? { folderId } : {}),
+    }, 180_000);
     if (forking.value !== fork) return;
     forking.value = null;
     emit("select", workspaceId, true);
   });
 }
 function pick(op: BotThreadAction, t: BotThread) {
+  if (op === "new-folder") {
+    folderDialog.value = { moveThread: t };
+    return;
+  }
   if (op === "auto-title" || op === "fork") {
     const agent = threadAgent(t);
     if (!agent || props.busy) return;
@@ -177,18 +389,6 @@ function pick(op: BotThreadAction, t: BotThread) {
     });
   }
   if (op === "rename") { renaming.value = t; return; }
-  if (op === "labels") { labeling.value = t; return; }
-  if (op === "select") {
-    // The chat header can also open this menu, even while the thread is filtered out.
-    if (!visible.value.includes(t)) {
-      query.value = "";
-      labelFilter.value = null;
-      if (rows.value.get(t.workspaceId)?.status === "done") hideDone.value = false;
-    }
-    selectItems([t]);
-    emit("showList");
-    return;
-  }
   if (op === "archive" || op === "delete") return remove([t], op);
   void props.action(async () => {
     const leave = op === "unread" && t.workspaceId === threadId.value;
@@ -213,7 +413,7 @@ function rename(title: string | null) {
 function restore(t: BotThread) {
   void props.action(async () => {
     await props.api(`${path(t)}/restore`, "POST", {}, 120_000);
-    archived.value = null;
+    closeArchived();
     props.session.select(t.workspaceId, true);
     emit("select", t.workspaceId);
   });
@@ -222,16 +422,13 @@ function restore(t: BotThread) {
 type Removal = { items: BotThread[]; operation: "archive" | "delete"; title: string; ids: Set<string> };
 const removal = shallowRef<Removal | null>(null);
 watch(hostId, () => {
-  archiveRequest++;
-  definitions.value = [];
-  labelFilter.value = null;
+  closeArchived();
   menu.value = null;
-  archived.value = null;
-  loading.value = false;
-  renaming.value = labeling.value = null;
+  folderMenu.value = null;
+  folderDialog.value = null;
+  renaming.value = null;
   forking.value = null;
   removal.value = null;
-  selectItems([]);
 });
 const bound = (ids: Set<string>) => schedules.value.filter(s => s.status === "active" && s.targetMode === "thread" && s.targetWorkspaceId && ids.has(s.targetWorkspaceId));
 async function remove(items: BotThread[], operation: Removal["operation"]) {
@@ -241,9 +438,11 @@ async function remove(items: BotThread[], operation: Removal["operation"]) {
   const title = `${label} ${items.length === 1 ? `“${items[0].title}”` : `${items.length} threads`}?`;
   const request = { items, operation, title, ids: new Set(items.map(t => t.workspaceId)) };
   if (bound(request.ids).length) { removal.value = request; return; }
-  if (await confirmAction({ title, confirmLabel: label, danger: operation === "delete",
+  if (await confirmAction({
+    title, confirmLabel: label, danger: operation === "delete",
     message: operation === "delete" ? "This thread will also be hidden from Archived. The host keeps its history."
-      : `You can restore ${items.length === 1 ? 'it' : 'them'} from Archived.` })) void performRemoval(request);
+      : `You can restore ${items.length === 1 ? "it" : "them"} from Archived.`,
+  })) void performRemoval(request);
 }
 async function performRemoval(request: Removal, retarget?: string) {
   const affected = new Set(bound(request.ids).map(s => s.targetWorkspaceId));
@@ -251,22 +450,16 @@ async function performRemoval(request: Removal, retarget?: string) {
   await props.action(async () => {
     const deleting = request.operation === "delete";
     for (const t of request.items) {
-      // If a new binding appears after confirmation, let the server reject it rather than silently pausing it.
       const options = retarget === undefined || !affected.has(t.workspaceId) ? {}
         : retarget ? { scheduleAction: "retarget", retargetWorkspaceId: retarget } : { scheduleAction: "pause" };
-      try {
-        await props.api(deleting ? path(t) : `${path(t)}/archive`, deleting ? "DELETE" : "POST", options, 120_000);
-      } catch (error) {
-        if (request.items.length === 1) throw error;
-        throw new Error(`Archive stopped at “${t.title}”. ${(error as Error).message}`);
-      }
-      selected.value.delete(t.workspaceId);
-      archived.value = null;
+      await props.api(deleting ? path(t) : `${path(t)}/archive`, deleting ? "DELETE" : "POST", options, 120_000);
+      closeArchived();
       if (t.workspaceId === threadId.value) emit("showList");
     }
   });
 }
 
+// Hover preview card
 const hover = matchMedia("(min-width: 761px) and (hover: hover) and (pointer: fine)");
 const card = ref<{ id: string; left: number; top: number } | null>(null);
 const preview = computed(() => card.value && rows.value.get(card.value.id));
@@ -275,7 +468,7 @@ function holdPreview() { clearTimeout(cardTimer); }
 function dismissPreview() { holdPreview(); card.value = null; }
 function leavePreview() { holdPreview(); cardTimer = setTimeout(dismissPreview, 180); }
 function startPreview(event: PointerEvent, row: Row) {
-  if (!hover.matches || event.pointerType === "touch" || selecting.value || menu.value || !row.latest) return;
+  if (!hover.matches || event.pointerType === "touch" || menu.value || folderMenu.value || dragThreadId.value || !row.latest) return;
   dismissPreview();
   const el = event.currentTarget as HTMLElement;
   cardTimer = setTimeout(() => {
@@ -284,13 +477,15 @@ function startPreview(event: PointerEvent, row: Row) {
     card.value = { id: row.thread.workspaceId, top: Math.max(8, Math.min(rect.top - 4, innerHeight - 300)), left: Math.min(rect.right + 10, innerWidth - 308) };
   }, 420);
 }
-watch([menu, selecting], dismissPreview);
-watch(visible, list => { if (card.value && !list.some(t => t.workspaceId === card.value?.id)) dismissPreview(); });
+watch([menu, folderMenu], dismissPreview);
+watch(groups, list => {
+  if (card.value && !list.some(g => g.items.some(r => r.thread.workspaceId === card.value?.id))) dismissPreview();
+});
+
 function keydown(event: KeyboardEvent) {
   if (event.key !== "Escape" || event.defaultPrevented || dialogOpen()) return;
   dismissPreview();
-  if (selecting.value) { event.preventDefault(); selectItems([]); }
-  else if (viewMenu.value) viewMenu.value = false;
+  if (viewMenu.value) viewMenu.value = false;
   else if (event.target === search.value && query.value) { event.preventDefault(); query.value = ""; }
 }
 let ageTimer: ReturnType<typeof setInterval>;
@@ -307,6 +502,7 @@ onMounted(() => {
   window.addEventListener("resize", dismissPreview);
 });
 onUnmounted(() => {
+  clearTimeout(archiveSearchTimer);
   clearInterval(ageTimer);
   document.removeEventListener("visibilitychange", syncAge);
   dismissPreview();
@@ -322,8 +518,15 @@ onUnmounted(() => {
   </section>
   <section v-else class="bot-threads">
     <header>
-      <strong>Bot</strong><span class="grow"></span>
-      <button class="btn btn-sm" :disabled="busy" @click="emit('new')"><Icon name="plus" :size="14" />New thread</button>
+      <strong>Bot</strong>
+      <span v-if="threads.length" class="list-summary" :title="`${visibleCount} shown of ${threads.length} threads`">
+        {{ visibleCount === threads.length ? threads.length : `${visibleCount}/${threads.length}` }}
+      </span>
+      <span class="grow"></span>
+      <button class="icon-btn" aria-label="New folder" title="New folder" :disabled="busy" @click="folderDialog = {}">
+        <Icon name="folder" :size="15" />
+      </button>
+      <button class="btn btn-sm" :disabled="busy" @click="emit('new')"><Icon name="plus" :size="14" />New</button>
       <button class="icon-btn" aria-label="Bot settings" title="Bot settings" @click="emit('settings')"><Icon name="gear" :size="15" /></button>
     </header>
     <div class="search-tools">
@@ -332,71 +535,141 @@ onUnmounted(() => {
         <input ref="search" v-model="query" type="search" placeholder="Search threads…" aria-label="Search threads" aria-keyshortcuts="/" />
       </label>
       <button class="icon-btn side-tool" aria-label="View options" title="Group and filter" :aria-expanded="viewMenu"
-        :class="{ chosen: viewMenu || hideDone || byStatus || labelFilter }" @click="viewMenu = !viewMenu"><Icon name="sliders" :size="15" /></button>
+        :class="{ chosen: viewMenu || groupMode === 'status' || !separateScheduled }" @click="viewMenu = !viewMenu">
+        <Icon name="sliders" :size="15" />
+      </button>
     </div>
-    <div v-if="labelFilter" class="active-host-filter" role="group" aria-label="Active label filter">
-      <button class="active-host-label" @click="viewMenu = true"><Icon name="layers" :size="13" /><span>Label: {{ labelFilter }}</span></button>
-      <button class="icon-btn" aria-label="Clear label filter" title="Show all labels" @click="labelFilter = null"><Icon name="close" :size="13" /></button>
+    <div class="quick-filter" role="tablist" aria-label="Filter threads">
+      <button role="tab" :aria-selected="!hideDone" :class="{ chosen: !hideDone }" @click="hideDone = false">
+        All<span v-if="threads.length" class="qf-count">{{ threads.length }}</span>
+      </button>
+      <button role="tab" :aria-selected="hideDone" :class="{ chosen: hideDone }" @click="hideDone = true">
+        Active<span v-if="activeCount" class="qf-count">{{ activeCount }}</span>
+      </button>
     </div>
     <div v-if="viewMenu" class="view-menu">
       <div class="segmented segmented-sm" role="radiogroup" aria-label="Group threads">
-        <button role="radio" :aria-checked="!byStatus" :class="{ chosen: !byStatus }" @click="byStatus = false">Recent</button>
-        <button role="radio" :aria-checked="byStatus" :class="{ chosen: byStatus }" @click="byStatus = true">Status</button>
+        <button role="radio" :aria-checked="groupMode === 'folders'" :class="{ chosen: groupMode === 'folders' }" @click="groupMode = 'folders'">Folders</button>
+        <button role="radio" :aria-checked="groupMode === 'status'" :class="{ chosen: groupMode === 'status' }" @click="groupMode = 'status'">Status</button>
       </div>
-      <label class="host-filter"><input v-model="hideDone" type="checkbox" /> Hide done</label>
-      <div v-if="availableLabels.length" class="host-filter" role="radiogroup" aria-label="Filter by label">
-        <button role="radio" :aria-checked="!labelFilter" :class="{ chosen: !labelFilter }" @click="labelFilter = null">All labels</button>
-        <button v-for="name in availableLabels" :key="name" role="radio" :aria-checked="labelFilter === name" :class="{ chosen: labelFilter === name }" @click="filterLabel(name)">
-          <span class="label-dot" :class="'lc-' + (colors.get(name) ?? 'blue')"></span><span class="truncate">{{ name }}</span>
-        </button>
-      </div>
+      <label v-if="groupMode === 'folders'" class="host-filter">
+        <input v-model="separateScheduled" type="checkbox" /> Separate scheduled
+      </label>
     </div>
     <button v-if="scheduleAlerts" class="side-row attention" aria-live="polite" @click="emit('schedules')">⏰ {{ scheduleAlerts }} paused · Review schedules</button>
     <nav aria-label="Bot threads" @scroll.passive="dismissPreview">
-      <template v-for="group in groups" :key="group.label">
-        <p class="side-label">{{ group.label }}<span v-if="byStatus"> · {{ group.items.length }}</span></p>
-        <div v-for="row in group.items" :key="row.thread.workspaceId" class="bot-row"
-          :class="{ chosen: !selecting && threadId === row.thread.workspaceId, 'is-selected': selected.has(row.thread.workspaceId), unread: row.unread }"
-          @contextmenu.prevent="!selecting && openMenu(row.thread, $event)" @pointerenter="startPreview($event, row)" @pointerleave="leavePreview">
-          <button class="bot-open" :aria-label="row.thread.title" :title="fullTime.format(time(row))" :role="selecting ? 'checkbox' : undefined"
-            :aria-checked="selecting ? selected.has(row.thread.workspaceId) : undefined" @click="open(row.thread, $event.shiftKey)">
-            <span v-if="selecting" class="session-check" :class="{ checked: selected.has(row.thread.workspaceId) }" aria-hidden="true">
-              <Icon v-if="selected.has(row.thread.workspaceId)" name="check" :size="11" />
-            </span>
-            <span v-else class="session-dot"><span v-if="row.status !== 'done'" class="status-dot" :class="'is-' + dot(row.status)" :title="statusLabels[row.status]"></span></span>
-            <span class="session-title"><Icon v-if="row.thread.pinned" name="pin" :size="11" class="pin-mark" /><span v-if="row.thread.scheduleId" title="Dedicated schedule thread">⏰ </span>{{ row.thread.title }}</span>
+      <div
+        v-for="group in groups"
+        :key="group.key"
+        class="bot-group"
+        :class="{ 'is-drop-target': dropTargetKey === group.key }"
+        @dragover="onGroupDragOver($event, group)"
+        @dragleave="onGroupDragLeave($event, group)"
+        @drop="onGroupDrop($event, group)"
+      >
+        <div
+          class="bot-group-head"
+          :class="{
+            'is-collapsed': isCollapsed(group.key),
+            'is-folder': group.kind === 'folder',
+          }"
+          @contextmenu.prevent="group.folder && openFolderMenu(group.folder, $event)"
+        >
+          <button
+            type="button"
+            class="bot-group-toggle"
+            :aria-expanded="!isCollapsed(group.key)"
+            @click="toggleGroup(group.key)"
+          >
+            <Icon name="chevron" :size="12" class="group-chevron" />
+            <Icon v-if="group.kind === 'folder'" name="folder" :size="13" class="group-icon" />
+            <span v-else-if="group.kind === 'scheduled'" class="group-emoji" aria-hidden="true">⏰</span>
+            <span class="group-name truncate">{{ group.label }}</span>
+            <span class="group-count">{{ group.items.length }}</span>
+            <span
+              v-if="isCollapsed(group.key) && group.status !== 'done'"
+              class="status-dot group-dot"
+              :class="'is-' + dot(group.status)"
+              :title="statusLabels[group.status]"
+            ></span>
           </button>
-          <div v-if="row.thread.labels?.length && !selecting" class="thread-labels">
-            <button v-for="name in row.thread.labels.slice(0, 2)" :key="name" class="thread-label ws-label-pill" :class="'lc-' + (colors.get(name) ?? 'blue')" :title="'Filter by ' + name" @click="filterLabel(name)">
-              <span class="label-dot"></span><span class="truncate">{{ name }}</span>
+          <template v-if="group.folder">
+            <button
+              type="button"
+              class="group-action"
+              :aria-label="'New thread in ' + group.folder.name"
+              title="New thread here"
+              :disabled="busy"
+              @click.stop="expandGroup(group.key); emit('new', group.folder.id)"
+            >
+              <Icon name="plus" :size="13" />
             </button>
-          </div>
-          <span v-if="row.dispatches" class="badge" :class="{ attention: row.attention }" title="Active dispatches">{{ row.attention ? '!' : '↗' }} {{ row.dispatches }}</span>
-          <span class="session-age" :title="fullTime.format(time(row))">{{ relativeAge(time(row), now) }}</span>
-          <template v-if="!selecting">
-            <button class="row-quick-archive" :aria-label="'Archive ' + row.thread.title" title="Archive thread" :disabled="busy" @click="remove([row.thread], 'archive')"><Icon name="archive" :size="14" /></button>
-            <button class="row-more" :aria-label="'Actions for ' + row.thread.title" title="Thread actions" aria-haspopup="menu" @click="openMenu(row.thread, $event)"><Icon name="more" :size="16" /></button>
+            <button
+              type="button"
+              class="group-action"
+              :aria-label="'Actions for folder ' + group.folder.name"
+              title="Folder actions"
+              aria-haspopup="menu"
+              @click.stop="openFolderMenu(group.folder, $event)"
+            >
+              <Icon name="more" :size="14" />
+            </button>
           </template>
         </div>
-      </template>
+        <template v-if="!isCollapsed(group.key)">
+          <div
+            v-for="row in group.items"
+            :key="row.thread.workspaceId"
+            class="bot-row"
+            :class="{
+              chosen: threadId === row.thread.workspaceId,
+              unread: row.unread,
+              'in-folder': group.kind === 'folder',
+              'is-dragging': dragThreadId === row.thread.workspaceId,
+            }"
+            draggable="true"
+            @dragstart="onDragStart($event, row.thread)"
+            @dragend="onDragEnd"
+            @contextmenu.prevent="openMenu(row.thread, $event)"
+            @pointerenter="startPreview($event, row)"
+            @pointerleave="leavePreview"
+          >
+            <button class="bot-open" :aria-label="row.thread.title" :title="fullTime.format(time(row))" @click="open(row.thread)">
+              <span class="session-dot"><span v-if="row.status !== 'done'" class="status-dot" :class="'is-' + dot(row.status)" :title="statusLabels[row.status]"></span></span>
+              <span class="session-title">
+                <Icon v-if="row.thread.pinned" name="pin" :size="11" class="pin-mark" />
+                <span v-if="row.thread.scheduleId && group.kind !== 'scheduled'" title="Dedicated schedule thread">⏰ </span>{{ row.thread.title }}
+              </span>
+            </button>
+            <span
+              v-if="group.kind === 'pinned' && row.thread.folderId && folderMap.get(row.thread.folderId)"
+              class="pinned-folder truncate"
+              :title="'Folder: ' + folderMap.get(row.thread.folderId)!.name"
+            >{{ folderMap.get(row.thread.folderId)!.name }}</span>
+            <span v-if="row.dispatches" class="badge" :class="{ attention: row.attention }" title="Active dispatches">{{ row.attention ? '!' : '↗' }} {{ row.dispatches }}</span>
+            <span class="session-age" :title="fullTime.format(time(row))">{{ relativeAge(time(row), now) }}</span>
+            <button class="row-quick-archive" :aria-label="'Archive ' + row.thread.title" title="Archive thread" :disabled="busy" @click="remove([row.thread], 'archive')"><Icon name="archive" :size="14" /></button>
+            <button class="row-more" :aria-label="'Actions for ' + row.thread.title" title="Thread actions" aria-haspopup="menu" @click="openMenu(row.thread, $event)"><Icon name="more" :size="16" /></button>
+          </div>
+          <p v-if="group.kind === 'folder' && !group.items.length" class="folder-empty">Drag threads here or click +</p>
+        </template>
+      </div>
       <div v-if="!groups.length" class="list-empty">{{ threads.length ? 'No threads match.' : 'No threads yet.' }}</div>
     </nav>
-    <div v-if="selecting" class="select-bar" role="region" aria-label="Batch thread actions">
-      <button class="link-btn" @click="selectItems(visible)">Select all</button>
-      <button class="btn btn-sm btn-danger" :disabled="busy" @click="remove(visible.filter(t => selected.has(t.workspaceId)), 'archive')">Archive ({{ selected.size }})</button>
-      <button class="icon-btn" aria-label="Cancel selection" title="Cancel (Esc)" @click="selectItems([])"><Icon name="close" :size="14" /></button>
-    </div>
-    <button v-else class="side-row" :disabled="loading" :aria-expanded="!!archived" @click="archived ? archived = null : loadArchived()"><Icon name="archive" :size="15" />Archived</button>
-    <section v-if="archived && !selecting" class="archive-drawer">
-      <label v-if="archived.length > 1" class="side-row side-search"><Icon name="search" :size="15" />
+    <button class="side-row" :disabled="loading" :aria-expanded="!!archived" @click="archived ? closeArchived() : loadArchived(0, '')">
+      <Icon name="archive" :size="15" />Archived
+    </button>
+    <section v-if="archived" class="archive-drawer">
+      <label class="side-row side-search"><Icon name="search" :size="15" />
         <input v-model="archiveQuery" type="search" placeholder="Search archived threads…" aria-label="Search archived threads" />
       </label>
-      <p v-if="!archiveRows.length" class="row-sub">{{ archived.length ? 'No threads match.' : 'No archived threads' }}</p>
-      <div v-for="t in archiveRows" :key="t.workspaceId" class="archive-row"><span class="session-title" :title="t.title">{{ t.title }}</span>
+      <p v-if="!archived.length" class="row-sub">{{ archiveQuery.trim() ? 'No archived threads match.' : 'No archived threads' }}</p>
+      <div v-for="t in archived" :key="t.workspaceId" class="archive-row">
+        <span class="session-title" :title="t.title">{{ t.title }}</span>
         <span v-if="t.archivedAt" class="session-age" :title="fullTime.format(t.archivedAt)">{{ relativeAge(t.archivedAt, now) }}</span>
         <button class="btn btn-sm btn-outline" :disabled="busy" @click="restore(t)">Restore</button>
       </div>
-      <button v-if="offset !== null" class="btn btn-sm" :disabled="loading" @click="loadArchived(offset)">More</button>
+      <button v-if="offset !== null" class="btn btn-sm" :disabled="loading" @click="loadArchived(offset, loadedArchiveQuery)">More</button>
     </section>
   </section>
   <Teleport to="body">
@@ -405,13 +678,16 @@ onUnmounted(() => {
       <p class="thread-card-title">{{ preview.thread.title }}</p>
       <ResultPreview :agent="preview.latest" />
     </div>
-    <BotThreadMenu v-if="menu && menuRow" :key="`${menu.workspaceId}:${menu.x}:${menu.y}`" :at="menu" :thread="menuRow.thread" :unread="menuRow.unread"
-      :has-agent="!!threadAgent(menuRow.thread)" :auto-title-ready="!!autoTitle" @close="menu = null" @pick="pick" />
+    <BotThreadMenu v-if="menu && menuRow" :key="`${menu.workspaceId}:${menu.x}:${menu.y}`" :at="menu" :thread="menuRow.thread" :folders="folders"
+      :unread="menuRow.unread" :has-agent="!!threadAgent(menuRow.thread)" :auto-title-ready="!!autoTitle"
+      @close="menu = null" @pick="pick" @move="moveThread" />
+    <BotFolderMenu v-if="folderMenu" :key="`${folderMenu.folder.id}:${folderMenu.x}:${folderMenu.y}`" :at="folderMenu"
+      :folder="folderMenu.folder" @close="folderMenu = null" @pick="pickFolderAction" />
+    <BotFolderDialog v-if="folderDialog" :folder="folderDialog.folder" :busy="busy" @close="folderDialog = null" @save="saveFolder" />
     <RenameThread v-if="renaming" :thread="renaming" :busy="busy" :auto-title-ready="!!autoTitle && !!threadAgent(renaming)"
       @auto-title="pick('auto-title', renaming)" @close="renaming = null" @save="rename" />
     <ForkBotThread v-if="forking" :thread="forking.thread" :item-count="forking.context.itemCount" :busy="busy"
       @close="forking = null" @submit="submitFork" />
-    <LabelsDialog v-if="labeling" :thread="labeling" :api="api" @close="labeling = null" @changed="loadLabels" />
     <BotBoundSchedules v-if="removal" :title="removal.title" :operation="removal.operation" :bound="bound(removal.ids)" :busy="busy"
       :targets="threads.filter(t => !removal!.ids.has(t.workspaceId))" @close="removal = null" @confirm="performRemoval(removal!, $event)" />
   </Teleport>
@@ -419,40 +695,83 @@ onUnmounted(() => {
 
 <style scoped>
 .bot-threads { display: flex; flex-direction: column; flex: 1; min-height: 0; padding-bottom: 8px; }
-.bot-threads > header, .search-tools, .bot-row, .archive-row, .bot-open, .thread-labels, .thread-label { display: flex; align-items: center; gap: 4px; }
+.bot-threads > header, .search-tools, .bot-row, .archive-row, .bot-open, .bot-group-head, .bot-group-toggle, .quick-filter { display: flex; align-items: center; gap: 4px; }
 .bot-threads > header { min-height: 40px; padding-inline: 8px 2px; font-size: 15px; }
 .bot-hint { align-items: center; gap: 8px; padding-top: 16px; }
-.search-tools { padding: 0 4px 6px 0; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.search-tools { padding: 0 4px 4px 0; }
 .search-tools label, .bot-open { flex: 1; min-width: 0; }
+.quick-filter { padding: 0 4px 6px; border-bottom: 1px solid var(--border); margin-bottom: 4px; gap: 4px; }
+.quick-filter button {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  min-height: 26px; padding: 2px 8px; border-radius: 7px; font-size: 12px; font-weight: 500;
+  color: var(--fg-muted); background: transparent; transition: background 0.12s, color 0.12s;
+}
+.quick-filter button:hover { background: var(--hover); color: var(--fg); }
+.quick-filter button.chosen { background: var(--selected); color: var(--fg); font-weight: 600; }
+.qf-count { font-size: 11px; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .view-menu { max-height: 40%; overflow: auto; grid-template-columns: minmax(0, 1fr); }
 .view-menu button { max-width: 100%; }
 .view-menu input { width: auto; }
 .segmented button { flex: 1; }
 .truncate { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 nav { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.bot-threads p { margin: 0; padding: 8px 8px 4px; font-size: 12px; color: var(--fg-muted); }
+
+.bot-group {
+  border-radius: 8px;
+  transition: background 0.12s, box-shadow 0.12s;
+}
+.bot-group.is-drop-target {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.bot-group-head {
+  position: relative; margin: 6px 0 2px; padding: 0 4px; border-radius: 7px; min-height: 26px;
+  transition: background 0.12s;
+}
+.bot-group:first-child .bot-group-head { margin-top: 2px; }
+.pinned-folder {
+  max-width: 72px; padding: 1px 6px; border-radius: 999px;
+  font-size: 10.5px; color: var(--fg-muted); background: var(--surface-2);
+}
+.bot-group-toggle {
+  flex: 1; min-width: 0; padding: 4px; text-align: left; gap: 5px;
+  font-size: 12px; font-weight: 600; color: var(--fg-muted); border-radius: 6px;
+}
+.bot-group-head.is-folder .bot-group-toggle { color: var(--fg); font-weight: 550; }
+.bot-group-toggle:hover { color: var(--fg); }
+.group-chevron { flex: none; transition: transform 0.14s ease; transform: rotate(90deg); opacity: 0.7; }
+.bot-group-head.is-collapsed .group-chevron { transform: rotate(0deg); }
+.group-icon { flex: none; color: var(--fg-muted); }
+.group-emoji { flex: none; font-size: 12px; line-height: 1; }
+.group-name { min-width: 0; }
+.group-count { flex: none; font-size: 11px; font-weight: 500; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.group-dot { flex: none; margin-left: 2px; }
+.group-action {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 5px; color: var(--fg-muted); opacity: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+.group-action:hover { background: var(--hover); color: var(--fg); }
+.bot-group-head:is(:hover, :focus-within) .group-action { opacity: 1; }
+.folder-empty { margin: 0; padding: 3px 8px 6px 26px; font-size: 11.5px; color: var(--fg-muted); opacity: 0.8; }
+
 .bot-row, .archive-row { position: relative; min-height: 32px; padding: 0 8px 0 6px; margin-bottom: 2px; border-radius: 8px; gap: 6px; }
+.bot-row.in-folder { padding-left: 16px; }
+.bot-row.is-dragging { opacity: 0.45; }
 .bot-open { align-self: stretch; text-align: left; gap: 6px; }
 .bot-open::after { content: ''; position: absolute; inset: 0; border-radius: 8px; }
 .bot-row.chosen { background: var(--selected); }
-.bot-row.is-selected { background: var(--accent-soft); }
 .bot-row.unread .session-title { font-weight: 600; }
-.bot-row:is(.chosen, .is-selected, .unread, :hover) .session-title { color: var(--fg); }
-.thread-labels { max-width: 32%; min-width: 0; }
-.thread-label {
-  position: relative; min-width: 0; margin: 0;
-  background: color-mix(in srgb, var(--label-color) 12%, transparent);
-  color: color-mix(in srgb, var(--label-color) 32%, var(--fg));
-}
-.thread-label:hover { background: color-mix(in srgb, var(--label-color) 22%, transparent); }
-.label-dot { width: 7px; height: 7px; }
+.bot-row:is(.chosen, .unread, :hover) .session-title { color: var(--fg); }
 .badge { padding-inline: 5px; white-space: nowrap; }
 .attention { color: var(--warn); }
-.select-bar { position: static; margin: 4px 0 0; padding: 4px 6px; flex-wrap: wrap; justify-content: space-between; }
 .archive-drawer { max-height: 45%; overflow: auto; border-top: 1px solid var(--border); }
 .archive-row { padding-block: 4px; }
+.archive-drawer > p { margin: 0; padding: 8px 8px 4px; font-size: 12px; color: var(--fg-muted); }
+
 @media (min-width: 761px) and (hover: hover) and (pointer: fine) {
-  .bot-row:hover:not(.chosen, .is-selected) { background: var(--hover); }
+  .bot-row:hover:not(.chosen) { background: var(--hover); }
+  .bot-group-head:hover { background: var(--hover); }
   .bot-row .session-age { min-width: 48px; }
   .bot-row:is(:hover, :has(.row-more:focus-visible, .row-quick-archive:focus-visible)) .session-age:has(~ .row-more) { visibility: hidden; }
   .bot-row:hover :is(.row-more, .row-quick-archive) { opacity: 1; }
@@ -462,7 +781,7 @@ nav { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
   .bot-row:has(.row-more) { padding-right: 44px; }
   .bot-row .row-more { opacity: 0.7; width: 36px; height: 36px; }
   .row-quick-archive { display: none; }
-  .thread-label { min-height: 22px; font-size: 11.5px; }
+  .group-action { opacity: 0.75; width: 30px; height: 30px; }
   .side-tool { width: 36px; height: 36px; }
 }
 </style>

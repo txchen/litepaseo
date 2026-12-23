@@ -4,10 +4,11 @@ import type { AgentBackgroundWorkItem, AgentSummary, SlashCommandOption } from "
 import AgentControls from "./AgentControls.vue";
 import AttachmentPanel from "./AttachmentPanel.vue";
 import BackgroundWorkBar from "./BackgroundWorkBar.vue";
+import BtwCard from "./BtwCard.vue";
 import ComposerAutocomplete, { type AutocompleteTrigger } from "./ComposerAutocomplete.vue";
 import DictationButton from "./DictationButton.vue";
 import { prefs } from "./preferences.ts";
-import { expandComposerSlashPrompt, extractClipboardFiles, insertDictatedText, insertTextAtSelection, shouldSubmitOnEnter } from "./composer-input.ts";
+import { expandComposerSlashPrompt, extractClipboardFiles, insertDictatedText, insertTextAtSelection, parseBtwSlashPrompt, shouldSubmitOnEnter } from "./composer-input.ts";
 import Icon from "./Icon.vue";
 import PermissionForm from "./PermissionForm.vue";
 import { agentPath as path, type Api } from "./use-api.ts";
@@ -29,6 +30,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** The open agent's current model, as the composer chip names it ("" when unknown). */
   model: [value: { agentKey: string; modelId: AgentSummary["model"]; label: string }];
+  unauthorized: [];
 }>();
 const {
   pendingProviderSwitch, setProviderSwitch, configRevision,
@@ -46,6 +48,7 @@ const coarsePointer = matchMedia("(pointer: coarse)").matches;
 const attachmentPanel = ref<InstanceType<typeof AttachmentPanel> | null>(null);
 const agentControls = ref<InstanceType<typeof AgentControls> | null>(null);
 const autocomplete = ref<InstanceType<typeof ComposerAutocomplete> | null>(null);
+const btwCard = ref<InstanceType<typeof BtwCard> | null>(null);
 
 const stoppingBg = ref<string | null>(null);
 async function stopBackgroundWork(item: AgentBackgroundWorkItem) {
@@ -61,6 +64,12 @@ async function stopBackgroundWork(item: AgentBackgroundWorkItem) {
 
 const acTrigger = ref<AutocompleteTrigger | null>(null);
 const acCommands = ref<SlashCommandOption[]>([]);
+const LOCAL_BTW_COMMAND: SlashCommandOption = {
+  name: "btw",
+  description: "Ask an ephemeral side question without polluting context",
+  argumentHint: "<question>",
+  kind: "command",
+};
 const LOCAL_UI_COMMAND: SlashCommandOption = {
   name: "ui",
   description: "Ask for an interactive HTML/SVG view in chat",
@@ -74,8 +83,9 @@ const LOCAL_LEARN_COMMAND: SlashCommandOption = {
   kind: "command",
 };
 const allCommands = computed(() => {
-  const commands = props.isBot ? [LOCAL_LEARN_COMMAND, ...acCommands.value.filter(cmd => cmd.name !== "learn")] : acCommands.value;
-  return commands.some(cmd => cmd.name === "ui") ? commands : [LOCAL_UI_COMMAND, ...commands];
+  let commands = props.isBot ? [LOCAL_LEARN_COMMAND, ...acCommands.value.filter(cmd => cmd.name !== "learn")] : acCommands.value;
+  if (!commands.some(cmd => cmd.name === "ui")) commands = [LOCAL_UI_COMMAND, ...commands];
+  return [LOCAL_BTW_COMMAND, ...commands.filter(cmd => cmd.name !== "btw")];
 });
 const acFiles = ref<string[]>([]);
 const acLoading = ref(false);
@@ -207,6 +217,17 @@ let historyIndex = -1;
 let historyDraft = "";
 
 const hasSubmittable = computed(() => composerHasContent.value || pastedBlocks.value.length > 0);
+const isBtwPrompt = computed(() => parseBtwSlashPrompt(prompt.value).matched);
+
+function insertFromBtw(text: string) {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  prompt.value = prompt.value.trim() ? `${prompt.value.trim()}\n\n${trimmed}` : trimmed;
+  void nextTick(() => {
+    autosize();
+    element.value?.focus();
+  });
+}
 
 function recordHistory(text: string) {
   const trimmed = text.trim();
@@ -222,6 +243,20 @@ async function submitComposer() {
   const rawPrompt = blocks.length
     ? [prompt.value.trim(), ...blocks].filter(Boolean).join("\n\n")
     : prompt.value;
+  const btw = parseBtwSlashPrompt(rawPrompt);
+  if (btw.matched) {
+    if (selectedAttachments.value.length) {
+      showNotice("/btw is text-only and does not send attachments.");
+      return;
+    }
+    recordHistory(rawPrompt);
+    prompt.value = "";
+    clearPastedBlocks();
+    await nextTick();
+    autosize();
+    void btwCard.value?.ask(btw.question);
+    return;
+  }
   if (blocks.length) {
     recordHistory(prompt.value.trim() || rawPrompt.slice(0, 500));
     prompt.value = rawPrompt;
@@ -388,6 +423,8 @@ defineExpose({
         </div>
       </div>
 
+      <BtwCard ref="btwCard" :agent="agent" @to-composer="insertFromBtw" @unauthorized="emit('unauthorized')" />
+
       <form
         class="composer"
         :class="{ 'is-dragging': dragging }"
@@ -502,9 +539,9 @@ defineExpose({
             <button
               v-if="!running || hasSubmittable"
               class="disc disc-send"
-              aria-label="Send"
-              title="Send (Enter) · Shift+Enter for a new line"
-              :disabled="busy || !!uncertain || !attachmentsReady || !hasSubmittable"
+              :aria-label="isBtwPrompt ? 'Ask /btw' : 'Send'"
+              :title="isBtwPrompt ? 'Ask ephemeral /btw side question (Enter)' : 'Send (Enter) · Shift+Enter for a new line'"
+              :disabled="isBtwPrompt ? !hasSubmittable : (busy || !!uncertain || !attachmentsReady || !hasSubmittable)"
             >
               <Icon name="send" :size="17" />
             </button>

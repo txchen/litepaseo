@@ -13,7 +13,8 @@ const launch = z.object({
   autoCompactTokens: z.number().int().min(MIN_BOT_AUTO_COMPACT_TOKENS).max(MAX_BOT_AUTO_COMPACT_TOKENS).nullable().optional(),
 });
 const promptText = z.string().max(100_000).optional();
-const create = z.object({ title: name.optional(), initialPrompt: promptText, prompt: promptText, attachments: contextAttachments.optional() });
+const create = z.object({ title: name.optional(), initialPrompt: promptText, prompt: promptText, attachments: contextAttachments.optional(), folderId: name.nullable().optional() });
+const folderName = z.string().trim().min(1).max(80);
 
 function optionalJson(text: string): unknown {
   try { return JSON.parse(text || "{}"); }
@@ -60,12 +61,32 @@ export function registerBotRoutes(app: App, ctx: RouteContext, bot: BotManager) 
     return c.json({ ok: true });
   });
   app.post("/api/bot/threads", async c => {
-    const { title, initialPrompt, prompt, attachments } = create.parse(optionalJson(await c.req.text()));
-    return c.json(await bot.newThread(title, prompt ?? initialPrompt, { attachments }), 201);
+    const { title, initialPrompt, prompt, attachments, folderId } = create.parse(optionalJson(await c.req.text()));
+    return c.json(await bot.newThread(title, prompt ?? initialPrompt, { attachments, folderId }), 201);
   });
   app.get("/api/bot/threads/archived", c => {
-    const { limit, offset } = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().nonnegative().default(0) }).parse(c.req.query());
-    return c.json(store.archivedBotThreads(bot.enabled().hostId, limit, offset));
+    const { limit, offset, q } = z.object({
+      limit: z.coerce.number().int().min(1).max(100).default(30),
+      offset: z.coerce.number().int().nonnegative().default(0),
+      q: z.string().max(200).optional(),
+    }).parse(c.req.query());
+    return c.json(store.archivedBotThreads(bot.enabled().hostId, limit, offset, q ?? ""));
+  });
+  app.get("/api/bot/folders", c => c.json({ folders: store.botFolders(bot.enabled().hostId) }));
+  app.post("/api/bot/folders", async c => {
+    const { name } = z.object({ name: folderName }).strict().parse(optionalJson(await c.req.text()));
+    return c.json(bot.createFolder(name), 201);
+  });
+  app.patch("/api/bot/folders/:id", async c => {
+    const patch = z.object({ name: folderName.optional(), sortOrder: z.number().int().min(0).max(100_000).optional() })
+      .strict().refine(p => p.name !== undefined || p.sortOrder !== undefined, "Provide name or sortOrder.")
+      .parse(optionalJson(await c.req.text()));
+    return c.json(bot.updateFolder(c.req.param("id"), patch));
+  });
+  app.delete("/api/bot/folders/:id", c => c.json(bot.deleteFolder(c.req.param("id"))));
+  app.post("/api/bot/threads/:ws/folder", async c => {
+    const { folderId } = z.object({ folderId: name.nullable() }).strict().parse(optionalJson(await c.req.text()));
+    return c.json(bot.moveThreadToFolder(c.req.param("ws"), folderId));
   });
   app.get("/api/bot/labels", async c => {
     const driver = bot.workspaceDriver();
@@ -182,6 +203,7 @@ export function registerBotRoutes(app: App, ctx: RouteContext, bot: BotManager) 
   app.get("/api/bot/stream", c => eventStream(c.req.raw.signal, send => {
     const dispatches = cursor(bot.dispatcher.views, c.req.query("dgeneration"), c.req.query("dsince"));
     const schedules = cursor(bot.scheduler.views, c.req.query("sgeneration"), c.req.query("ssince"));
+    const folders = cursor(bot.folders, c.req.query("fgeneration"), c.req.query("fsince"));
     const threads = cursor(bot.threads, c.req.query("tgeneration"), c.req.query("tsince"));
     const agents = cursor(hosts.botAgents, c.req.query("generation"), c.req.query("since"));
     let stateJson = "";
@@ -191,9 +213,10 @@ export function registerBotRoutes(app: App, ctx: RouteContext, bot: BotManager) 
       const state = bot.state(), json = JSON.stringify(state);
       if (json !== stateJson) send({ type: "state", state } satisfies BotMessage);
       stateJson = json;
-      const t = threads(), a = agents(), d = dispatches(), s = schedules();
+      const f = folders(), t = threads(), a = agents(), d = dispatches(), s = schedules();
       if (s) send({ type: "schedules", ...s } satisfies BotMessage);
       if (d) send({ type: "dispatches", ...d } satisfies BotMessage);
+      if (f) send({ type: "folders", ...f } satisfies BotMessage);
       if (t) send({ type: "threads", ...t } satisfies BotMessage);
       if (a) send({ type: "agents", ...a } satisfies BotMessage);
     };

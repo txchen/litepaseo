@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { BOT_SCHEDULE_MESSAGE_PREFIX, type Board, type BoardCard as Card, type CardComment, type BotConfig, type BotThread, type BotSchedule, type BotScheduleRun, type BotThreadScheduleRun, type BotCompactionRecord, type BotDispatchEvent, type DispatchAttempt } from "../shared/wire.ts";
+import { BOT_SCHEDULE_MESSAGE_PREFIX, type Board, type BoardCard as Card, type CardComment, type BotConfig, type BotFolder, type BotThread, type BotSchedule, type BotScheduleRun, type BotThreadScheduleRun, type BotCompactionRecord, type BotDispatchEvent, type DispatchAttempt } from "../shared/wire.ts";
 export type { Card, CardComment };
 export interface Host {
   id: string;
@@ -49,8 +49,17 @@ export interface BotAgentToken {
   createdAt: number;
   revokedAt: number | null;
 }
+const toBotFolder = (row: Record<string, unknown>): BotFolder => ({
+  id: String(row.id),
+  hostId: String(row.host_id),
+  name: String(row.name),
+  sortOrder: Number(row.sort_order),
+  createdAt: Number(row.created_at),
+  updatedAt: Number(row.updated_at),
+});
 const toBotThread = (row: Record<string, unknown>): BotThread => ({
   scheduleId: row.schedule_id === null ? null : String(row.schedule_id),
+  folderId: row.folder_id == null ? null : String(row.folder_id),
   workspaceId: String(row.workspace_id), hostId: String(row.host_id), title: String(row.title), pinned: !!row.pinned,
   createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
   archivedAt: row.archived_at === null ? null : Number(row.archived_at),
@@ -223,16 +232,40 @@ export class Store {
   botThreads(hostId: string) {
     return this.db.prepare("SELECT * FROM bot_threads WHERE host_id=?").all(hostId).map(toBotThread);
   }
-  archivedBotThreads(hostId: string, limit: number, offset: number) {
-    const rows = this.db.prepare(`SELECT * FROM bot_threads WHERE host_id=? AND archived_at IS NOT NULL AND deleted_at IS NULL
-      ORDER BY archived_at DESC,workspace_id LIMIT ? OFFSET ?`).all(hostId, limit + 1, offset);
+  archivedBotThreads(hostId: string, limit: number, offset: number, query = "") {
+    const q = query.trim().toLowerCase();
+    const rows = q
+      ? this.db.prepare(`SELECT * FROM bot_threads WHERE host_id=? AND archived_at IS NOT NULL AND deleted_at IS NULL
+          AND LOWER(title) LIKE ? ESCAPE '\\' ORDER BY archived_at DESC,workspace_id LIMIT ? OFFSET ?`)
+          .all(hostId, `%${q.replace(/[\\%_]/g, "\\$&")}%`, limit + 1, offset)
+      : this.db.prepare(`SELECT * FROM bot_threads WHERE host_id=? AND archived_at IS NOT NULL AND deleted_at IS NULL
+          ORDER BY archived_at DESC,workspace_id LIMIT ? OFFSET ?`).all(hostId, limit + 1, offset);
     return { items: rows.slice(0, limit).map(toBotThread), nextOffset: rows.length > limit ? offset + limit : null };
   }
   saveBotThread(t: BotThread) {
-    this.db.prepare(`INSERT INTO bot_threads(workspace_id,host_id,title,pinned,created_at,updated_at,archived_at,deleted_at,schedule_id)
-      VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET title=excluded.title,pinned=excluded.pinned,schedule_id=excluded.schedule_id,
-      updated_at=excluded.updated_at,archived_at=excluded.archived_at,deleted_at=excluded.deleted_at`)
-      .run(t.workspaceId, t.hostId, t.title, Number(t.pinned), t.createdAt, t.updatedAt, t.archivedAt, t.deletedAt, t.scheduleId ?? null);
+    this.db.prepare(`INSERT INTO bot_threads(workspace_id,host_id,title,pinned,created_at,updated_at,archived_at,deleted_at,schedule_id,folder_id)
+      VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET title=excluded.title,pinned=excluded.pinned,schedule_id=excluded.schedule_id,
+      folder_id=excluded.folder_id,updated_at=excluded.updated_at,archived_at=excluded.archived_at,deleted_at=excluded.deleted_at`)
+      .run(t.workspaceId, t.hostId, t.title, Number(t.pinned), t.createdAt, t.updatedAt, t.archivedAt, t.deletedAt, t.scheduleId ?? null, t.folderId ?? null);
+  }
+  botFolders(hostId: string): BotFolder[] {
+    return this.db.prepare("SELECT * FROM bot_folders WHERE host_id=? ORDER BY sort_order ASC, created_at ASC, id ASC").all(hostId).map(toBotFolder);
+  }
+  botFolder(id: string): BotFolder | null {
+    const row = this.db.prepare("SELECT * FROM bot_folders WHERE id=?").get(id);
+    return row ? toBotFolder(row) : null;
+  }
+  saveBotFolder(f: BotFolder) {
+    this.db.prepare(`INSERT INTO bot_folders(id,host_id,name,sort_order,created_at,updated_at)
+      VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,sort_order=excluded.sort_order,updated_at=excluded.updated_at`)
+      .run(f.id, f.hostId, f.name, f.sortOrder, f.createdAt, f.updatedAt);
+  }
+  deleteBotFolder(hostId: string, id: string): BotThread[] {
+    return this.transaction(() => {
+      const threads = this.db.prepare("UPDATE bot_threads SET folder_id=NULL WHERE host_id=? AND folder_id=? RETURNING *").all(hostId, id);
+      this.db.prepare("DELETE FROM bot_folders WHERE host_id=? AND id=?").run(hostId, id);
+      return threads.map(toBotThread);
+    });
   }
   botSchedules() {
     return this.db.prepare(`${scheduleSelect} ORDER BY created_at,rowid`).all() as unknown as BotSchedule[];

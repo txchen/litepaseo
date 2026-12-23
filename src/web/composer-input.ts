@@ -2,6 +2,14 @@ import { nextTick } from "vue";
 import { expandBotLearnSlashPrompt } from "../shared/bot-prompt.ts";
 import { expandGenUiSlashPrompt } from "../shared/genui-prompt.ts";
 
+const BTW_SLASH = /^\/btw(?:\s+([\s\S]*))?$/;
+
+export function parseBtwSlashPrompt(input: string): { matched: boolean; question: string } {
+  const match = BTW_SLASH.exec(input.trim());
+  if (!match) return { matched: false, question: "" };
+  return { matched: true, question: (match[1] ?? "").trim() };
+}
+
 export function expandComposerSlashPrompt(input: string, isBot: boolean, hasGenUi: boolean) {
   const ui = expandGenUiSlashPrompt(input, hasGenUi);
   return isBot && !ui.expanded ? expandBotLearnSlashPrompt(input) : ui;

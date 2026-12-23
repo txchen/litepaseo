@@ -41,10 +41,10 @@ const compactTokens = computed(() => {
     };
   }
   return {
-    text: max ? `${formatTokenCount(before)} / ${formatTokenCount(max)}` : formatTokenCount(before),
+    text: `from ${formatTokenCount(before)}`,
     saved: "",
     limit: limit ? `limit ${formatTokenCount(limit)}` : "",
-    title: `Triggered at ${before.toLocaleString()}${max ? ` / ${max.toLocaleString()}` : ""} tokens${limit ? ` (limit ${formatTokenCount(limit)})` : ""} · post-compaction size updates on next reply`,
+    title: `Compacted from ${before.toLocaleString()}${max ? ` / ${max.toLocaleString()}` : ""} tokens${limit ? ` (limit ${formatTokenCount(limit)})` : ""} · post-compaction size updates on next reply`,
   };
 });
 

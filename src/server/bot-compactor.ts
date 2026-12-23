@@ -136,6 +136,13 @@ export class BotAutoCompactor {
         if (pendingAfter && next.contextUsed != null && next.contextUsed < pendingAfter.contextBefore) {
           this.store.updateBotCompaction(pendingAfter.workspaceId, pendingAfter.messageId, { contextAfter: next.contextUsed });
           this.awaitingAfter.delete(key);
+        } else if (!pendingAfter && next.workspaceId && next.contextUsed != null && prev?.contextUsed != null && next.contextUsed < prev.contextUsed) {
+          const unresolved = this.store.botThreadCompactions(next.workspaceId).find(
+            r => r.agentId === next.id && r.contextAfter === null && next.contextUsed! < r.contextBefore,
+          );
+          if (unresolved) {
+            this.store.updateBotCompaction(next.workspaceId, unresolved.messageId, { contextAfter: next.contextUsed });
+          }
         }
         if (hosts.botAgents.get(key)) this.evaluate(next);
       }),

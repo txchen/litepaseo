@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.5
+
+- Clarified pre-reply auto-compact cards (`BotEventCard.vue`) to show **`from 165k`** instead of `165k / 1.0M` before the next model reply reports the post-compaction size (`165k → 38k · −77%`), and made `BotAutoCompactor`'s `contextAfter` backfill survive server restarts.
+
 ## 0.27.4
 
 - **Scrollable mobile permission / question cards**: Wrapped `PermissionForm` question/detail content in a touch-scrollable `.permission-body` (`max-height: 56dvh` on mobile, `min(60dvh, 520px)` on desktop, with `.permission-stack` bounding multiple pending permissions) so multi-question prompts never clip offscreen and the **Deny** / **Allow / submit** buttons stay pinned and reachable at the bottom.

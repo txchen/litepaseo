@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.27.2
+
+- **Distinct system event cards for Bot auto-compact and scheduled runs (`BotEventCard.vue`)**:
+  - Replaced plain right-aligned user bubbles for `/compact` (auto and manual) with a compact full-width maintenance bar (`System · Auto-compacted context` / `Auto-compacting context…`) with collapsible `Details`, absorbing the immediately following Paseo `compaction` divider row to eliminate duplicate lines.
+  - Added `GET /api/bot/threads/:ws/schedule-runs` and `lp-schedule:` message ID tagging so both historical and new `BotScheduler` runs/check-ins render as full-width **Scheduled** event cards showing schedule name, cadence (`One-time` / `Every 30m` / cron), outcome status pill, and a 1-line collapsible prompt preview—clearly separated from human user chat bubbles.
+  - Tightened `DispatchCard` check-in spacing and simplified `/compact` entries in `ChatOutline.vue` (`Auto-compact` / `Compact context`).
+
 ## 0.27.1
 
 - Updated the composer context-window gauge (`AgentControls.vue`, `ConversationView.vue`, `isContextCompacted`) to display an empty ring with **Compacted** (and a tooltip noting the prior usage until the next reply refreshes live metrics) whenever a conversation's latest timeline tail completed a context compaction with no subsequent model step yet, eliminating stale high-percentage readings on adapters such as Paseo's Pi provider.

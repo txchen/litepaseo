@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.28.1
+
+- **Live remote worker penetration for `/btw` (`src/server/btw.ts`, `src/server/suggestion-routes.ts`, `src/web/BtwCard.vue`)**:
+  - `/btw` now fetches live runtime telemetry in parallel with the conversation timeline: current agent status/elapsed time/context/pending permissions, plus live status and recent tail activity (preserving the tail of shell/sub-agent logs where latest test progress and errors appear) for active/unresolved dispatched remote Bot workers and delegated child agents across all connected Paseo hosts.
+  - Strictly bounds settled dispatches to a 15-minute recency window (never scraping old reused sessions), gates live telemetry on `hostState === "connected"` so offline hosts report clearly as offline/stale, and displays a subtle **`N live worker(s)`** indicator in `BtwCard`.
+- **Unified single-dimension preset thread markers (`src/web/thread-markers.ts`, `ThreadMenu.vue`, `BotThreadMenu.vue`, `SessionList.vue`, `Sidebar.vue`, `BotThreadList.vue`)**:
+  - Replaced multi-label modals (`LabelsDialog.vue`) across **both Project threads and Bot threads** with a unified, single-click **`Mark as ▸`** submenu offering built-in presets (**Pending**, **Urgent**, **Review**, **Blocked**, **Later**, and **None**) while preserving existing host label names and colors.
+  - Each thread renders at most one crisp color-coded marker pill; Bot threads also surface a **`Marked`** quick-filter tab alongside **`All`** and **`Active`**, and Command Center (`⌘K`) supports quick **`Mark workspace`** actions.
+
 ## 0.28.0
 
 - **Single-level Bot Thread Folders (`BotThreadList.vue`, SQLite schema v4)**:

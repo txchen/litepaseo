@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.28.0
+
+- **Single-level Bot Thread Folders (`BotThreadList.vue`, SQLite schema v4)**:
+  - Added collapsible single-level **Folders** for organizing Bot threads (`bot_folders` table + `bot_threads.folder_id`, with live SSE sync on `/api/bot/stream` and v4 backup validation): create, rename, and delete folders (deleting a folder safely unfiles its threads without deleting them), create new threads directly inside a folder (`+`), move threads via the **`Move to folder ▸`** context submenu or desktop **drag-and-drop**, and see collapsed status dots when any thread inside a folded folder needs attention, is running, or has unread replies.
+  - Decluttered the Bot thread sidebar by replacing inline multi-label pills and batch-select chrome with a clean **`All | Active`** quick filter strip, persisted **`Folders | Status`** grouping, an optional collapsible **`⏰ Scheduled`** section, and server-side SQL search (`?q=`) in the **Archived** drawer.
+- **Ephemeral `/btw` side questions (`BtwCard.vue`, `src/server/btw.ts`)**:
+  - Added `/btw <question>` slash command across ordinary and Bot conversations (including while the main agent is actively running) to ask quick side questions without interrupting the turn or polluting the main agent's context.
+  - Streams Markdown answers via SSE from the configured **AI helper** (OpenAI-compatible API or local Pi CLI, with an optional **`/btw model`** override in **Settings → AI helper**), reading recent timeline messages plus concise tool summaries, with in-card ephemeral follow-ups, **Stop**, **Copy**, **To composer**, and `Esc` dismissal.
+
 ## 0.27.5
 
 - Clarified pre-reply auto-compact cards (`BotEventCard.vue`) to show **`from 165k`** instead of `165k / 1.0M` before the next model reply reports the post-compaction size (`165k → 38k · −77%`), and made `BotAutoCompactor`'s `contextAfter` backfill survive server restarts.

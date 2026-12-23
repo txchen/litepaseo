@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.27.4
+
+- **Scrollable mobile permission / question cards**: Wrapped `PermissionForm` question/detail content in a touch-scrollable `.permission-body` (`max-height: 56dvh` on mobile, `min(60dvh, 520px)` on desktop, with `.permission-stack` bounding multiple pending permissions) so multi-question prompts never clip offscreen and the **Deny** / **Allow / submit** buttons stay pinned and reachable at the bottom.
+- **Fixed mobile Text size scaling**: Added `-webkit-text-size-adjust: 100%` to prevent iOS Safari text inflation, removed the mobile `+1.5px` floor that prevented **Small** from shrinking on phones, and wired mobile body, permission/question forms, tool summaries, and reasoning lines to `--chat-font-size` (`13px` / `14.5px` / `16px`) while preserving `16px` form inputs to prevent iOS focus zoom.
+
 ## 0.27.3
 
 - **Actionable telemetry on Bot auto-compact & scheduled cards**:

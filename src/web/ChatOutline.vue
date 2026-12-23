@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
 import type { PromptMarker } from "../shared/wire.ts";
-import { summarizeDispatchPreview } from "./dispatch-updates.ts";
+import { summarizeOutlinePreview } from "./bot-event-cards.ts";
 
 /**
  * Paseo's chat outline: one tick per user prompt along the left edge. Resting on the rail for a
@@ -67,7 +67,7 @@ function jump(index: number) {
   emit("jump", visiblePrompts.value[index].seq);
 }
 function labelOf(preview: string) {
-  return summarizeDispatchPreview(preview) || preview || "(no text)";
+  return summarizeOutlinePreview(preview) || preview || "(no text)";
 }
 </script>
 

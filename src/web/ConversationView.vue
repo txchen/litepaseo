@@ -23,6 +23,7 @@ import Icon from "./Icon.vue";
 import { prefs } from "./preferences.ts";
 import { plainUserMessageText } from "./structured-content.ts";
 import { splitAssistantDispatch } from "../shared/dispatch-protocol.ts";
+import { linkCompactionRows } from "./bot-event-cards.ts";
 import { compactRows } from "./turn-work.ts";
 import { groupDisplayRows } from "./tool-grouping.ts";
 import { todoContent } from "./block-content.ts";
@@ -134,12 +135,15 @@ const turnsWithNativeMetrics = computed(() => {
   }
   return set;
 });
+const compactionLinks = computed(() => linkCompactionRows(visibleRows.value));
 const densityRows = computed(() => {
   const density = prefs.chatDensity;
   const nativeTurns = turnsWithNativeMetrics.value;
+  const absorbedCompactions = compactionLinks.value.absorbed;
   return visibleRows.value.filter((r) => {
     const row = r.row.value;
     const item = row.item as Record<string, unknown>;
+    if (item.type === "compaction" && absorbedCompactions.has(row.seqStart)) return false;
     // Avoid duplicating legacy turn-speed plugin rows when native turnMetrics exist.
     if (item.type === "plugin" && item.pluginId === "turn-speed" && row.turnId && nativeTurns.has(row.turnId)) return false;
     if (density !== "collapse-turns") return true;
@@ -1099,6 +1103,7 @@ defineExpose({
             <span>{{ dateDividers.get(r.seqStart) }}</span>
           </div>
           <TimelineRowView :work="r.work" :entry="r.row" :members="r.members" :final="r.work ? settledBlock(r) : r.seqStart !== lastTimelineSeq || settled"
+            :compaction-status="compactionLinks.states.get(r.seqStart)"
             :disclosure-scope="agent.key + ':' + store.epoch" :data-seq-start="r.seqStart"
             :class="{ 'is-details-active': activeBlock?.seqStart === r.seqStart }"
             :on-open-details="openBlock" :pinned="pinned" :on-toggle-pin="togglePin"

@@ -1,5 +1,5 @@
 import type { InjectionKey, Ref, ShallowRef } from "vue";
-import type { BotDispatch, BotDispatchEvent, ProviderSubagent, RewindMode } from "../shared/wire.ts";
+import type { BotDispatch, BotDispatchEvent, BotThreadScheduleRun, ProviderSubagent, RewindMode } from "../shared/wire.ts";
 
 export interface TimelineContext {
   base: string;
@@ -13,6 +13,7 @@ export interface TimelineContext {
   subagents?: ShallowRef<ProviderSubagent[]>;
   openSubagent?: (id: string) => void;
   dispatches?: ShallowRef<BotDispatch[]>;
+  scheduleRuns?: ShallowRef<ReadonlyMap<string, BotThreadScheduleRun>>;
   loadDispatchEvent?: (id: string, messageId: string, reports: boolean) => Promise<BotDispatchEvent>;
   openDispatch?: (key: string) => void;
 }

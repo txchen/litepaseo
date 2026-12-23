@@ -167,6 +167,7 @@ export const DEFAULT_BOT_AUTO_COMPACT_TOKENS = 160_000;
 export const MIN_BOT_AUTO_COMPACT_TOKENS = 40_000;
 export const MAX_BOT_AUTO_COMPACT_TOKENS = 1_000_000;
 export const BOT_AUTO_COMPACT_MESSAGE_PREFIX = "lp-autocompact:";
+export const BOT_SCHEDULE_MESSAGE_PREFIX = "lp-schedule:";
 
 export function effectiveBotAutoCompactThreshold(
   configured: number | null | undefined,
@@ -241,6 +242,17 @@ export interface BotScheduleRun {
   messageId: string | null;
   outcome: "running" | "completed" | "skipped_offline" | "skipped_running" | "failed" | "uncertain";
   error: string | null;
+  startedAt: number;
+  endedAt: number | null;
+}
+export interface BotThreadScheduleRun {
+  id: string;
+  scheduleId: string;
+  scheduleName: string;
+  cron: string;
+  messageId: string;
+  outcome: BotScheduleRun["outcome"];
+  scheduledFor: number | null;
   startedAt: number;
   endedAt: number | null;
 }

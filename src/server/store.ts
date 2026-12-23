@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { Board, BoardCard as Card, CardComment, BotConfig, BotThread, BotSchedule, BotScheduleRun, BotDispatchEvent, DispatchAttempt } from "../shared/wire.ts";
+import { BOT_SCHEDULE_MESSAGE_PREFIX, type Board, type BoardCard as Card, type CardComment, type BotConfig, type BotThread, type BotSchedule, type BotScheduleRun, type BotThreadScheduleRun, type BotDispatchEvent, type DispatchAttempt } from "../shared/wire.ts";
 export type { Card, CardComment };
 export interface Host {
   id: string;
@@ -270,6 +270,14 @@ export class Store {
     return this.db.prepare(`${scheduleRunSelect} WHERE schedule_id=? ORDER BY started_at DESC,rowid DESC LIMIT 200`)
       .all(id) as unknown as BotScheduleRun[];
   }
+  botThreadScheduleRuns(workspaceId: string): BotThreadScheduleRun[] {
+    return this.db.prepare(`SELECT r.id, r.schedule_id AS scheduleId, COALESCE(s.name, '') AS scheduleName, COALESCE(s.cron, '') AS cron,
+      r.message_id AS messageId, r.outcome, r.scheduled_for AS scheduledFor, r.started_at AS startedAt, r.ended_at AS endedAt
+      FROM bot_schedule_runs r LEFT JOIN bot_schedules s ON s.id = r.schedule_id
+      WHERE r.bot_workspace_id=? AND r.message_id IS NOT NULL
+      ORDER BY r.started_at DESC, r.rowid DESC LIMIT 200`)
+      .all(workspaceId) as unknown as BotThreadScheduleRun[];
+  }
   runningBotSchedules() {
     return this.db.prepare(`${scheduleRunSelect} WHERE outcome='running'`).all() as unknown as BotScheduleRun[];
   }
@@ -288,7 +296,7 @@ export class Store {
           if (s.runCount + Number(active.n) >= s.maxRuns) return;
         }
       }
-      const runId = randomUUID(), messageId = randomUUID();
+      const runId = randomUUID(), messageId = `${BOT_SCHEDULE_MESSAGE_PREFIX}${randomUUID()}`;
       const { changes } = this.db.prepare(`INSERT INTO bot_schedule_runs(id,schedule_id,scheduled_for,message_id,outcome,started_at)
         VALUES(?,?,?,?,'running',?) ON CONFLICT(schedule_id,scheduled_for) DO NOTHING`).run(runId, id, scheduledFor, messageId, now);
       // An automatic slot with no successor is a one-time schedule. Consume it atomically with the claim.

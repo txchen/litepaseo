@@ -7,6 +7,7 @@ import {
   type Board,
   type BoardCard,
   type BotLaunch,
+  type BotThreadScheduleRun,
   type HostState,
   type RewindMode,
   type WorkspaceSummary,
@@ -170,11 +171,26 @@ function rewind(messageId: string, text: string, mode: RewindMode) {
   });
 }
 const openDispatch = (key: string) => emit("open", key);
+const scheduleRuns = shallowRef<ReadonlyMap<string, BotThreadScheduleRun>>(new Map());
+let scheduleRunsSeq = 0;
+watch([() => thread.value?.workspaceId ?? null, schedules], ([ws]) => {
+  const seq = ++scheduleRunsSeq;
+  if (!ws || !config.value?.enabled) {
+    if (scheduleRuns.value.size) scheduleRuns.value = new Map();
+    return;
+  }
+  void props.api(`/bot/threads/${encodeURIComponent(ws)}/schedule-runs`).then((data: { items?: BotThreadScheduleRun[] }) => {
+    if (disposed || seq !== scheduleRunsSeq) return;
+    const map = new Map<string, BotThreadScheduleRun>();
+    for (const item of data.items ?? []) map.set(item.messageId, item);
+    scheduleRuns.value = map;
+  }).catch(() => {});
+}, { immediate: true });
 const context = computed<TimelineContext>(() => {
   const a = active.value;
   return { base: a ? "/api" + agentPath(a) : "", cwd: a?.cwd ?? "", workspace: config.value?.botCwd,
     session: a?.key, localHost: !!host.value?.local, rewindModes: a?.rewind, rewinding, rewind,
-    dispatches, openDispatch,
+    dispatches, scheduleRuns, openDispatch,
     loadDispatchEvent: a?.workspaceId ? (id, messageId, reports) => {
       const query = new URLSearchParams({ botHostId: a.hostId, botWorkspaceId: a.workspaceId!, botAgentId: a.id, messageId });
       if (reports) query.set("reports", "1");

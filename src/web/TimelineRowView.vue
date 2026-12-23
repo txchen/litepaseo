@@ -30,8 +30,10 @@ import StepPager from "./StepPager.vue";
 import TodoChecklist from "./TodoChecklist.vue";
 import ReasoningSectionBody from "./ReasoningSectionBody.vue";
 import SystemNoticeCard from "./SystemNoticeCard.vue";
+import BotEventCard from "./BotEventCard.vue";
 import DispatchCard from "./DispatchCard.vue";
 import DispatchEventCard from "./DispatchEventCard.vue";
+import { parseBotEventCard } from "./bot-event-cards.ts";
 import { prefs } from "./preferences.ts";
 import type { RewindMode } from "../shared/wire.ts";
 
@@ -42,6 +44,7 @@ const props = defineProps<{
   members?: ShallowRef<TimelineRow>[];
   work?: boolean;
   final: boolean;
+  compactionStatus?: "loading" | "completed";
   disclosureScope?: string;
   pinned?: boolean;
   onOpenDetails?: (seq: number, step: number, trigger: HTMLElement, file?: string) => void;
@@ -110,11 +113,15 @@ const dispatchCard = computed(() => {
   // A truncated legacy callback has no event ID but still needs an unverified label.
   return eventId || splitAssistantDispatch(source).embeddedProtocol === source ? { kind: "event" as const, eventId } : null;
 });
+const botEventCard = computed(() =>
+  !dispatchCard.value ? parseBotEventCard(item.value, context?.value.scheduleRuns?.value) : null,
+);
+const isSystemCard = computed(() => !!dispatchCard.value || !!botEventCard.value);
 const userSegments = computed(() =>
-  item.value.type === "user_message" && !dispatchCard.value ? splitUserSystemEnvelopes(String(item.value.text ?? "")) : null,
+  item.value.type === "user_message" && !isSystemCard.value ? splitUserSystemEnvelopes(String(item.value.text ?? "")) : null,
 );
 const workSummary = computed(() => props.work ? turnWork(members.value, context?.value.cwd ?? "") : null);
-const foldable = computed(() => dispatchCard.value
+const foldable = computed(() => isSystemCard.value
   ? false
   : userSegments.value
     ? userSegments.value.some(segment => segment.type === "text" && longPrompt(segment.text))
@@ -291,10 +298,11 @@ async function copyMessage() {
       </template>
     </template>
   </div>
-  <div v-else-if="item.type === 'user_message'" class="row row-user" :class="{ 'is-dispatch': !!dispatchCard }" @reveal-prompt="(foldable || !!dispatchCard) && expand(true)">
+  <div v-else-if="item.type === 'user_message'" class="row row-user" :class="{ 'is-dispatch': isSystemCard, 'is-compact-event': botEventCard?.kind === 'compact' }" @reveal-prompt="(foldable || isSystemCard) && expand(true)">
     <DispatchEventCard v-if="dispatchCard?.kind === 'event'" :event-id="dispatchCard.eventId" :message-id="item.clientMessageId ?? item.messageId"
       :source="item.text" :expanded="expanded" :render-body="renderDispatchBody" @toggle="expand" />
     <DispatchCard v-else-if="dispatchCard" :card="dispatchCard" :images="userImages" :expanded="expanded" :render-body="renderDispatchBody" @toggle="expand" />
+    <BotEventCard v-else-if="botEventCard" :card="botEventCard" :compaction-status="compactionStatus" :expanded="expanded" @toggle="expand" />
     <template v-else-if="userSegments">
       <div class="assistant-segments">
         <div v-if="userImages.length" class="bubble" tabindex="-1"><div class="user-images">

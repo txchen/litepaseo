@@ -14,9 +14,11 @@ import { Store } from "../src/server/store.ts";
 import { dispatchEventId, suggestionConversation } from "../src/shared/dispatch-protocol.ts";
 import {
   BOT_AUTO_COMPACT_MESSAGE_PREFIX,
+  BOT_SCHEDULE_MESSAGE_PREFIX,
   DEFAULT_BOT_AUTO_COMPACT_TOKENS,
   effectiveBotAutoCompactThreshold,
 } from "../src/shared/wire.ts";
+import { formatScheduleCadence, linkCompactionRows, parseBotEventCard, summarizeOutlinePreview } from "../src/web/bot-event-cards.ts";
 import { dispatchSnapshotCard } from "../src/web/dispatch-updates.ts";
 import { daemon } from "./bot-daemon.ts";
 
@@ -388,4 +390,82 @@ test("Notifier preserves preceding turn-done push across auto-compact, suppresse
   for (const tmr of timers) if (!tmr.cancelled && tmr.at <= clock) tmr.run();
   await until(() => sent.length === 1);
   assert.match(sent[0], /Real summary ready/);
+});
+
+test("parseBotEventCard, linkCompactionRows and summarizeOutlinePreview classify compact and scheduled turns", () => {
+  const autoCard = parseBotEventCard({
+    type: "user_message",
+    clientMessageId: `${BOT_AUTO_COMPACT_MESSAGE_PREFIX}1`,
+    text: BOT_AUTO_COMPACT_PROMPT,
+  });
+  assert.ok(autoCard?.kind === "compact" && autoCard.auto);
+  assert.match(autoCard.instructions, /Preserve active dispatch IDs/);
+
+  const manualCard = parseBotEventCard({ type: "user_message", text: "/compact Keep test notes" });
+  assert.deepEqual(manualCard, { kind: "compact", auto: false, instructions: "Keep test notes" });
+
+  const runs = new Map([
+    ["legacy-uuid", {
+      id: "r1", scheduleId: "s1", scheduleName: "sync-cpp2cs", cron: "@once 2026-12-22T21:58:00Z",
+      messageId: "legacy-uuid", outcome: "completed" as const, scheduledFor: 1, startedAt: 1, endedAt: 2,
+    }],
+  ]);
+  const schedCard = parseBotEventCard({ type: "user_message", clientMessageId: "legacy-uuid", text: "8-minute check-in:\ncheck CI" }, runs);
+  assert.deepEqual(schedCard, {
+    kind: "schedule",
+    name: "sync-cpp2cs",
+    cadence: "One-time",
+    outcome: "completed",
+    prompt: "8-minute check-in:\ncheck CI",
+    preview: "8-minute check-in: check CI",
+  });
+  assert.equal(formatScheduleCadence("@every 30m"), "Every 30m");
+
+  const prefixOnly = parseBotEventCard({ type: "user_message", clientMessageId: `${BOT_SCHEDULE_MESSAGE_PREFIX}abc`, text: "Run check" });
+  assert.equal(prefixOnly?.kind, "schedule");
+  assert.equal(parseBotEventCard({ type: "user_message", text: "Normal human question" }), null);
+
+  const row = (seqStart: number, item: { type: string; [key: string]: unknown }) => ({
+    seqStart, seqEnd: seqStart, timestamp: "2026-12-22T00:00:00.000Z", provider: "pi", item,
+  });
+  const linked = linkCompactionRows([
+    row(1, { type: "compaction", status: "completed" }), // standalone overflow compaction: NOT absorbed
+    row(2, { type: "user_message", clientMessageId: `${BOT_AUTO_COMPACT_MESSAGE_PREFIX}2`, text: BOT_AUTO_COMPACT_PROMPT }),
+    row(3, { type: "compaction", status: "loading" }),
+    row(4, { type: "compaction", status: "completed" }),
+    row(5, { type: "assistant_message", text: "next reply" }),
+    row(6, { type: "compaction", status: "completed" }), // standalone after assistant: NOT absorbed
+  ]);
+  assert.equal(linked.absorbed.has(1), false);
+  assert.equal(linked.absorbed.has(3), true);
+  assert.equal(linked.absorbed.has(4), true);
+  assert.equal(linked.absorbed.has(6), false);
+  assert.equal(linked.states.get(2), "completed");
+
+  assert.equal(summarizeOutlinePreview(BOT_AUTO_COMPACT_PROMPT), "Auto-compact");
+  assert.equal(summarizeOutlinePreview("/compact focus"), "Compact context");
+});
+
+test("GET /api/bot/threads/:ws/schedule-runs exposes thread schedule runs with lp-schedule messageId prefix", async t => {
+  const { http, store } = await fixture(t);
+  const now = Date.now();
+  store.saveBotSchedule({
+    id: "sched-1", name: "ci-check", cron: "@every 15m", timezone: "UTC", prompt: "Check CI",
+    targetMode: "thread", targetWorkspaceId: workspaceId, provider: null, model: null, thinkingOptionId: null,
+    modeId: null, maxRuns: null, runCount: 0, expiresAt: null, status: "active", pauseReason: null,
+    lastRunAt: null, nextRunAt: now, createdAt: now, updatedAt: now,
+  });
+  const claim = store.claimBotSchedule("sched-1", now, now + 900_000, now)!;
+  assert.match(claim.messageId, new RegExp(`^${BOT_SCHEDULE_MESSAGE_PREFIX}`));
+  store.bindBotScheduleRun(claim.id, workspaceId, agentId);
+
+  const res = await http(`/bot/threads/${workspaceId}/schedule-runs`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.items.length, 1);
+  assert.equal(body.items[0].messageId, claim.messageId);
+  assert.equal(body.items[0].scheduleName, "ci-check");
+  assert.equal(body.items[0].cron, "@every 15m");
+
+  assert.equal((await http("/bot/threads/wks_missing/schedule-runs")).status, 404);
 });

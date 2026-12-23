@@ -137,6 +137,12 @@ export function registerBotRoutes(app: App, ctx: RouteContext, bot: BotManager) 
     if (!store.botSchedule(id)) throw new HttpError(404, "Schedule not found.");
     return c.json(store.botScheduleLogs(id));
   });
+  app.get("/api/bot/threads/:ws/schedule-runs", c => {
+    const ws = c.req.param("ws");
+    const thread = store.botThread(ws);
+    if (!thread || thread.hostId !== bot.enabled().hostId || thread.deletedAt) throw new HttpError(404, "Bot thread not found.");
+    return c.json({ items: store.botThreadScheduleRuns(ws) });
+  });
   app.get("/api/bot/dispatches", c => {
     const { botWorkspaceId, activeOnly, limit, offset } = z.object({ botWorkspaceId: name.optional(),
       activeOnly: z.enum(["0", "1", "true", "false"]).optional(), limit: z.coerce.number().int().min(1).max(100).default(30),

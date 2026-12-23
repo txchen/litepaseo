@@ -25,6 +25,7 @@ const emit = defineEmits<{
 const visible = ref(false);
 const turns = ref<BtwTurn[]>([]);
 const model = ref("");
+const liveWorkers = ref(0);
 const followUp = ref("");
 const copied = ref(false);
 const cardEl = ref<HTMLElement | null>(null);
@@ -65,6 +66,7 @@ function dismiss() {
   visible.value = false;
   turns.value = [];
   model.value = "";
+  liveWorkers.value = 0;
   followUp.value = "";
   copied.value = false;
 }
@@ -160,6 +162,7 @@ async function ask(rawQuestion: string) {
       if (!isCurrent()) return;
       if (event === "meta") {
         if (typeof payload.model === "string") model.value = payload.model;
+        if (typeof payload.liveWorkers === "number") liveWorkers.value = payload.liveWorkers;
       } else if (event === "delta") {
         if (typeof payload.text === "string" && payload.text) {
           updateTurn({ answer: turn.answer + payload.text });
@@ -277,6 +280,9 @@ defineExpose({ ask, openEmpty, dismiss, visible });
     <header class="btw-head">
       <span class="btw-pill">/btw</span>
       <span class="btw-note">Ephemeral · not added to context</span>
+      <span v-if="liveWorkers > 0" class="btw-workers" :title="`Included live status from ${liveWorkers} remote/child agent${liveWorkers === 1 ? '' : 's'}`">
+        {{ liveWorkers }} live {{ liveWorkers === 1 ? "worker" : "workers" }}
+      </span>
       <span v-if="model" class="btw-model truncate" :title="model">{{ model }}</span>
       <span class="grow"></span>
       <button v-if="streaming" type="button" class="btn btn-sm btn-ghost" @click="stopStream">
@@ -366,6 +372,19 @@ defineExpose({ ask, openEmpty, dismiss, visible });
 .btw-note {
   color: var(--fg-muted);
   white-space: nowrap;
+}
+.btw-workers {
+  flex: none;
+  color: var(--accent);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.btw-note + .btw-workers::before {
+  content: "· ";
+  color: var(--fg-muted);
+}
+@media (max-width: 600px) {
+  .btw-note + .btw-workers::before { content: ""; }
 }
 .btw-model {
   max-width: 180px;

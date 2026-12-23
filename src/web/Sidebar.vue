@@ -5,6 +5,7 @@ import type { DirectoryStore, ProjectGroup } from "./directory-store.ts";
 import type { StreamState } from "./event-stream.ts";
 import Icon from "./Icon.vue";
 import SessionList from "./SessionList.vue";
+import { resolveMarkerColor } from "./thread-markers.ts";
 import { cycleTheme, theme } from "./theme.ts";
 import UsagePanel, { type UsageReport } from "./UsagePanel.vue";
 
@@ -23,6 +24,7 @@ const props = defineProps<{
   counts: Record<"needs_input" | "running" | "review", number>;
   hostLabels: Map<string, string>;
   hostStates: Map<string, string>;
+  labelColors?: Record<string, Map<string, string>>;
   queues: Record<string, { count: number; paused: boolean }>;
   selectedThread: string | null;
   usage: UsageReport | null;
@@ -80,12 +82,22 @@ const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 /** The sidebar count spelled out, e.g. "45 workspaces in 23 projects". */
 const listSummary = computed(() => `${plural(viewSize.value, "workspace")} in ${plural(projectCount.value, "project")}`);
 const connectedHosts = computed(() => props.hosts.filter((h) => h.state === "connected").length);
+const markerColor = (name: string) => {
+  const key = name.toLowerCase();
+  if (props.labelColors) {
+    for (const map of Object.values(props.labelColors)) {
+      const hit = map.get(key);
+      if (hit) return hit;
+    }
+  }
+  return resolveMarkerColor(name);
+};
 const availableLabels = computed(() => {
   if (!viewMenu.value) return [];
   props.store.version.value;
   const set = new Set<string>();
   for (const w of props.store.range(0, props.store.total)) {
-    for (const l of w.labels ?? []) set.add(l);
+    if (w.labels?.[0]) set.add(w.labels[0]);
   }
   return [...set].sort((a, b) => a.localeCompare(b));
 });
@@ -194,12 +206,12 @@ defineExpose({
         <Icon name="sliders" :size="15" />
       </button>
     </div>
-    <div v-if="labelFilter" class="active-host-filter" role="group" aria-label="Active label filter">
+    <div v-if="labelFilter" class="active-host-filter" role="group" aria-label="Active marker filter">
       <button class="active-host-label" @click="viewMenu = true">
         <Icon name="layers" :size="13" />
-        <span>Label: {{ labelFilter }}</span>
+        <span>Mark: {{ labelFilter }}</span>
       </button>
-      <button class="icon-btn" aria-label="Clear label filter" title="Show all labels" @click="labelFilter = null"><Icon name="close" :size="13" /></button>
+      <button class="icon-btn" aria-label="Clear marker filter" title="Show all" @click="labelFilter = null"><Icon name="close" :size="13" /></button>
     </div>
     <div v-if="hostFilter" class="active-host-filter" role="group" aria-label="Active host filter">
       <button class="active-host-label" :title="'Filtered by host: ' + (hostLabels.get(hostFilter) ?? hostFilter)" @click="viewMenu = true">
@@ -217,9 +229,11 @@ defineExpose({
         <button role="radio" :aria-checked="listMode === 'status'" :class="{ chosen: listMode === 'status' }" @click="listMode = 'status'">Status</button>
       </div>
       <label class="host-filter"><input v-model="hideDone" type="checkbox" /> Hide done</label>
-      <div v-if="availableLabels?.length" class="host-filter" role="radiogroup" aria-label="Filter by label">
-        <button role="radio" :aria-checked="labelFilter === null" :class="{ chosen: labelFilter === null }" @click="labelFilter = null">All labels</button>
-        <button v-for="lbl in availableLabels" :key="lbl" role="radio" :aria-checked="labelFilter === lbl" :class="{ chosen: labelFilter === lbl }" @click="labelFilter = labelFilter === lbl ? null : lbl">{{ lbl }}</button>
+      <div v-if="availableLabels?.length" class="host-filter" role="radiogroup" aria-label="Filter by marker">
+        <button role="radio" :aria-checked="labelFilter === null" :class="{ chosen: labelFilter === null }" @click="labelFilter = null">All marks</button>
+        <button v-for="lbl in availableLabels" :key="lbl" role="radio" :aria-checked="labelFilter === lbl" :class="{ chosen: labelFilter === lbl }" @click="labelFilter = labelFilter === lbl ? null : lbl">
+          <span class="label-dot" :class="'lc-' + markerColor(lbl)"></span>{{ lbl }}
+        </button>
       </div>
       <div v-if="hosts.length > 1" class="host-filter" role="radiogroup" aria-label="Filter by host">
         <button role="radio" :aria-checked="hostFilter === null" :class="{ chosen: hostFilter === null }" @click="hostFilter = null">
@@ -247,6 +261,7 @@ defineExpose({
       :store="store"
       :host-labels="hostLabels"
       :host-states="hostStates"
+      :label-colors="labelColors"
       :selected-key="selectedThread"
       :searching="!!query.trim()"
       @select="(key) => emit('select', key)"

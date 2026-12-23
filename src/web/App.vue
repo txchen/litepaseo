@@ -3,8 +3,9 @@ import { AUTO_TITLE } from "./auto-title.ts";
 import { trackViewingPresence } from "./viewing-presence.ts";
 import { safeGetItem, safeRemoveItem, safeSetItem } from "./safe-storage.ts";
 import { computed, defineAsyncComponent, nextTick, onUnmounted, provide, ref, shallowRef, watch } from "vue";
-import type { AgentBackgroundWorkItem, AgentSummary, BoardCard, BotThread, ForkContextResult, HostState, ProviderSubagent, RewindMode, WorkspaceSummary } from "../shared/wire.ts";
+import type { AgentBackgroundWorkItem, AgentSummary, BoardCard, BotThread, ForkContextResult, HostState, ProviderSubagent, RewindMode, WorkspaceLabelDef, WorkspaceSummary } from "../shared/wire.ts";
 import { comparePinnedFirst, type ProjectGroup } from "./directory-store.ts";
+import { applyThreadMarker, buildMarkerChoices, resolveMarkerColor, type MarkerChoice } from "./thread-markers.ts";
 import { useBotSession } from "./use-bot-session.ts";
 import { useAppSession } from "./use-app-session.ts";
 import { useDirectoryStream } from "./use-directory-stream.ts";
@@ -57,7 +58,6 @@ const CommandCenter = defineAsyncComponent(() => import("./CommandCenter.vue"));
 const ArchivedWorkspaces = defineAsyncComponent(() => import("./ArchivedWorkspaces.vue"));
 const AddProjectDialog = defineAsyncComponent(() => import("./AddProjectDialog.vue"));
 const ImportSessionDialog = defineAsyncComponent(() => import("./ImportSessionDialog.vue"));
-const LabelsDialog = defineAsyncComponent(() => import("./LabelsDialog.vue"));
 
 // Compact layouts: the detail pane is a history entry, so the system back button or gesture
 // returns to the list instead of leaving the app.
@@ -418,7 +418,7 @@ function applyDirectoryFilter() {
   directory.setFilter(
     (w) => {
       if (hide && w.state === "done") return false;
-      if (lbl && !(w.labels ?? []).includes(lbl)) return false;
+      if (lbl && !(w.labels ?? []).some(l => l.toLowerCase() === lbl.toLowerCase())) return false;
       if (!needle) return true;
       return `${w.name}\n${w.project}\n${w.branch ?? ""}\n${w.directory}\n${(w.labels ?? []).join(" ")}\n${labels.get(w.hostId) ?? ""}`
         .toLowerCase()
@@ -617,7 +617,11 @@ const newSession = ref<{
 } | null>(null);
 
 const commandCenterOpen = ref(false), startRecent = ref(false);
-watch(commandCenterOpen, open => { if (!open) startRecent.value = false; });
+watch(commandCenterOpen, open => {
+  if (!open) { startRecent.value = false; return; }
+  const hid = activeThread.value?.hostId;
+  if (hid && !hostLabelDefs.value[hid]) void loadHostLabels(hid);
+});
 const commandControls = computed(() => tab.value === "bot" ? botPage.value?.dock : newSession.value ? newSessionRef.value : composerDock.value);
 const commandPicker = computed(() => commandControls.value?.pickerContext());
 function previewAgent(key: string) {
@@ -628,7 +632,42 @@ const archivedOpen = ref(false);
 const agentArchive = ref<{ hostId: string; workspaceId: string }>();
 const addProjectOpen = ref(false);
 const importSessionOpen = ref(false);
-const labelingThread = shallowRef<WorkspaceSummary | null>(null);
+const hostLabelDefs = shallowRef<Record<string, WorkspaceLabelDef[]>>({});
+const hostLabelColors = computed<Record<string, Map<string, string>>>(() => {
+  const out: Record<string, Map<string, string>> = {};
+  for (const [hid, defs] of Object.entries(hostLabelDefs.value)) {
+    out[hid] = new Map(defs.map(d => [d.name.toLowerCase(), d.color]));
+  }
+  return out;
+});
+const hostLabelRequests = new Map<string, number>();
+async function loadHostLabels(hostId: string) {
+  const req = (hostLabelRequests.get(hostId) ?? 0) + 1;
+  hostLabelRequests.set(hostId, req);
+  try {
+    const res = await api(`/hosts/${encodeURIComponent(hostId)}/labels`);
+    if (hostLabelRequests.get(hostId) === req && Array.isArray(res.labels)) {
+      hostLabelDefs.value = { ...hostLabelDefs.value, [hostId]: res.labels };
+    }
+  } catch { /* Offline or legacy host falls back to built-in preset markers. */ }
+}
+function markThread(thread: WorkspaceSummary, marker: MarkerChoice | null) {
+  if (busy.value) return;
+  const existing = thread.labels ?? [];
+  if (!marker && !existing.length) return;
+  if (marker && existing.length === 1 && existing[0].toLowerCase() === marker.name.toLowerCase()) return;
+  const colorMap = new Map((hostLabelDefs.value[thread.hostId] ?? []).map(d => [d.name.toLowerCase(), d.color]));
+  void action(async () => {
+    const changed = await applyThreadMarker({
+      api,
+      labelsEndpoint: `/hosts/${encodeURIComponent(thread.hostId)}/workspaces/${encodeURIComponent(thread.id)}/labels`,
+      existingLabels: existing,
+      marker,
+      colorOf: (name) => resolveMarkerColor(name, colorMap),
+    });
+    if (changed) void loadHostLabels(thread.hostId);
+  });
+}
 
 async function rewindLatestFromCommandCenter() {
   const a = active.value;
@@ -726,8 +765,18 @@ const commandActions = computed<CommandAction[]>(() => {
       { id: "terminal", label: "Open Terminal", icon: "terminal", run: () => tabs.openTerminal() },
     );
     if (t) {
+      const markerItems = buildMarkerChoices(hostLabelDefs.value[t.hostId]);
       list.push(
-        { id: "labels", label: "Manage workspace labels", sub: t.name, icon: "layers", run: () => { labelingThread.value = t; } },
+        {
+          id: "mark",
+          label: "Mark workspace",
+          sub: t.labels?.[0] ?? "None",
+          icon: "layers",
+          children: [
+            { id: "mark-none", label: "None", icon: "close", run: () => markThread(t, null) },
+            ...markerItems.map(m => ({ id: `mark-${m.name}`, label: m.name, icon: "layers", run: () => markThread(t, m) })),
+          ],
+        },
         { id: "fork", label: "Fork conversation", sub: t.name, icon: "branch", run: () => void forkThread(t) },
         { id: "rename", label: "Rename workspace", sub: t.name, icon: "edit", run: () => { renaming.value = t; } },
         { id: "archive", label: "Archive workspace", sub: t.name, icon: "archive", run: () => void archiveThread(t) },
@@ -1035,6 +1084,10 @@ const {
   projectPinned, applyProjectPins, pinProject, projectMenu, projectSettings, settingsProject, openProjectMenu, removeProject,
 } = useThreadActions({ api, action, directory, selectedThread, selectedKey, activeThread, readyKey, viewingConversation, hostLabels, closeDetail });
 
+watch(menu, (m) => {
+  if (m && !hostLabelDefs.value[m.thread.hostId]) void loadHostLabels(m.thread.hostId);
+});
+
 const visibleBot = computed(() => tab.value === "bot" && (!isCompact.value || detailOpen.value) ? botAgent.value : null);
 let readSent = "";
 watch(
@@ -1170,6 +1223,7 @@ onUnmounted(() => {
       :counts="counts"
       :host-labels="hostLabels"
       :host-states="hostStates"
+      :label-colors="hostLabelColors"
       :queues="queueSummary"
       :selected-thread="selectedThread"
       :usage="usage"
@@ -1490,7 +1544,9 @@ onUnmounted(() => {
     </main>
     <ThreadMenu
       v-if="menu"
+      :key="`${menu.thread.key}:${menu.x}:${menu.y}`"
       :thread="menu.thread"
+      :host-labels="hostLabelDefs[menu.thread.hostId]"
       :preview-agent="isCompact ? previewAgent(menu.thread.key) : undefined"
       :can-reopen="hosts.some(h => h.id === menu?.thread.hostId && h.archivedAgentsFilter)"
       @archived-agents="t => { agentArchive = { hostId: t.hostId, workspaceId: t.id }; }"
@@ -1503,7 +1559,7 @@ onUnmounted(() => {
       @pin="pinThread"
       @unread="markThreadUnread"
       @read="markThreadRead"
-      @labels="(t) => (labelingThread = t)"
+      @mark="markThread"
       @fork="forkThread"
       @select-multiple="(t) => sidebar?.enterSelect(t)"
       @archive="archiveThread"
@@ -1594,12 +1650,6 @@ onUnmounted(() => {
       :api="api"
       @close="importSessionOpen = false"
       @imported="(key) => select(key)"
-    />
-    <LabelsDialog
-      v-if="labelingThread"
-      :thread="labelingThread"
-      :api="api"
-      @close="labelingThread = null"
     />
     <div v-if="archiveNotice" class="toast" role="status" aria-live="polite">
       <span>{{ archiveNotice }}</span>

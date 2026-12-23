@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
-import { AGENT_STATE_PRIORITY, scheduleAlert, type AgentState, type AgentSummary, type BotFolder, type BotThread, type ForkContextResult } from "../shared/wire.ts";
+import { AGENT_STATE_PRIORITY, scheduleAlert, type AgentState, type AgentSummary, type BotFolder, type BotThread, type ForkContextResult, type WorkspaceLabelDef } from "../shared/wire.ts";
 import { AUTO_TITLE } from "./auto-title.ts";
 import BotBoundSchedules from "./BotBoundSchedules.vue";
 import BotFolderDialog from "./BotFolderDialog.vue";
@@ -12,6 +12,7 @@ import Icon from "./Icon.vue";
 import RenameThread from "./RenameThread.vue";
 import ResultPreview from "./ResultPreview.vue";
 import { safeGetItem, safeSetItem } from "./safe-storage.ts";
+import { applyThreadMarker, resolveMarkerColor, type MarkerChoice } from "./thread-markers.ts";
 import { relativeAge } from "./timeline-display.ts";
 import { agentPath, type Api } from "./use-api.ts";
 import type { BotSession } from "./use-bot-session.ts";
@@ -38,8 +39,8 @@ const query = ref(""), viewMenu = ref(false);
 
 const groupMode = ref<"folders" | "status">(safeGetItem("litepaseo-bot-group-mode") === "status" ? "status" : "folders");
 watch(groupMode, mode => safeSetItem("litepaseo-bot-group-mode", mode));
-const hideDone = ref(safeGetItem("litepaseo-bot-hide-done") === "true");
-watch(hideDone, hide => safeSetItem("litepaseo-bot-hide-done", String(hide)));
+const quickTab = ref<"all" | "active" | "marked">(safeGetItem("litepaseo-bot-hide-done") === "true" ? "active" : "all");
+watch(quickTab, tab => safeSetItem("litepaseo-bot-hide-done", String(tab === "active")));
 const separateScheduled = ref(safeGetItem("litepaseo-bot-separate-scheduled") !== "false");
 watch(separateScheduled, sep => safeSetItem("litepaseo-bot-separate-scheduled", String(sep)));
 
@@ -56,7 +57,7 @@ function saveCollapsed() {
   safeSetItem("litepaseo-bot-collapsed", JSON.stringify([...collapsed.value]));
 }
 function isCollapsed(key: string) {
-  return !query.value.trim() && collapsed.value.has(key);
+  return !query.value.trim() && !labelFilter.value && quickTab.value !== "marked" && collapsed.value.has(key);
 }
 function toggleGroup(key: string) {
   const next = new Set(collapsed.value);
@@ -76,6 +77,58 @@ function expandGroup(key: string) {
 defineExpose({ focusSearch() { search.value?.focus(); search.value?.select(); } });
 
 const hostId = computed(() => state.value?.config?.enabled ? state.value.config.hostId : null);
+const problem = computed(() => state.value?.hosts.find(h => h.id === hostId.value)?.problem);
+
+const labelFilter = ref<string | null>(null);
+const definitions = shallowRef<WorkspaceLabelDef[]>([]);
+let labelRequest = 0;
+async function loadLabels() {
+  const request = ++labelRequest;
+  if (!hostId.value || problem.value) return;
+  try {
+    const { labels } = await props.api("/bot/labels");
+    if (request === labelRequest) definitions.value = labels;
+  } catch { /* Offline hosts can still show and filter cached label names. */ }
+}
+watch([hostId, problem, live], ([nextHost], prev) => {
+  if (prev && nextHost !== prev[0]) {
+    labelRequest++;
+    definitions.value = [];
+    labelFilter.value = null;
+  }
+  if (live.value) void loadLabels();
+}, { immediate: true });
+const colors = computed(() => {
+  const map = new Map<string, string>();
+  for (const def of definitions.value) map.set(def.name.toLowerCase(), def.color);
+  return map;
+});
+const markerColor = (name: string) => resolveMarkerColor(name, colors.value);
+const availableLabels = computed(() => {
+  const names = new Set<string>();
+  for (const t of threads.value) if (t.labels?.[0]) names.add(t.labels[0]);
+  return [...names].sort((a, b) => a.localeCompare(b));
+});
+function filterLabel(name: string) {
+  labelFilter.value = labelFilter.value === name ? null : name;
+  viewMenu.value = false;
+}
+function setMarker(thread: BotThread, marker: MarkerChoice | null) {
+  if (props.busy) return;
+  const existing = thread.labels ?? [];
+  if (!marker && !existing.length) return;
+  if (marker && existing.length === 1 && existing[0].toLowerCase() === marker.name.toLowerCase()) return;
+  void props.action(async () => {
+    const changed = await applyThreadMarker({
+      api: props.api,
+      labelsEndpoint: `${path(thread)}/labels`,
+      existingLabels: existing,
+      marker,
+      colorOf: markerColor,
+    });
+    if (changed) void loadLabels();
+  });
+}
 
 // Archived drawer with server-side search
 const archived = shallowRef<BotThread[] | null>(null);
@@ -145,10 +198,12 @@ const rows = computed(() => {
 const time = (row: Row) => row.latest?.activityAt || row.thread.createdAt;
 const folderMap = computed(() => new Map(folders.value.map(f => [f.id, f])));
 const activeCount = computed(() => [...rows.value.values()].filter(r => r.status !== "done").length);
+const markedCount = computed(() => [...rows.value.values()].filter(r => !!r.thread.labels?.length).length);
 
 function matches(row: Row, text: string) {
   if (!text) return true;
   if (row.thread.title.toLowerCase().includes(text)) return true;
+  if (row.thread.labels?.some(l => l.toLowerCase().includes(text))) return true;
   const folder = row.thread.folderId ? folderMap.value.get(row.thread.folderId) : null;
   if (folder && folder.name.toLowerCase().includes(text)) return true;
   return false;
@@ -173,9 +228,12 @@ interface ThreadGroup {
 
 const groups = computed<ThreadGroup[]>(() => {
   const text = query.value.trim().toLowerCase();
-  const searching = !!text;
+  const searching = !!text || !!labelFilter.value || quickTab.value === "marked";
   const filtered = [...rows.value.values()]
-    .filter(r => (!hideDone.value || r.status !== "done") && matches(r, text))
+    .filter(r => (quickTab.value !== "active" || r.status !== "done")
+      && (quickTab.value !== "marked" || !!r.thread.labels?.length)
+      && (!labelFilter.value || r.thread.labels?.some(l => l.toLowerCase() === labelFilter.value!.toLowerCase()))
+      && matches(r, text))
     .sort((a, b) => time(b) - time(a));
 
   if (groupMode.value === "status") {
@@ -535,16 +593,23 @@ onUnmounted(() => {
         <input ref="search" v-model="query" type="search" placeholder="Search threads…" aria-label="Search threads" aria-keyshortcuts="/" />
       </label>
       <button class="icon-btn side-tool" aria-label="View options" title="Group and filter" :aria-expanded="viewMenu"
-        :class="{ chosen: viewMenu || groupMode === 'status' || !separateScheduled }" @click="viewMenu = !viewMenu">
+        :class="{ chosen: viewMenu || groupMode === 'status' || !separateScheduled || labelFilter }" @click="viewMenu = !viewMenu">
         <Icon name="sliders" :size="15" />
       </button>
     </div>
+    <div v-if="labelFilter" class="active-host-filter" role="group" aria-label="Active marker filter">
+      <button class="active-host-label" @click="viewMenu = true"><Icon name="layers" :size="13" /><span>Mark: {{ labelFilter }}</span></button>
+      <button class="icon-btn" aria-label="Clear marker filter" title="Show all" @click="labelFilter = null"><Icon name="close" :size="13" /></button>
+    </div>
     <div class="quick-filter" role="tablist" aria-label="Filter threads">
-      <button role="tab" :aria-selected="!hideDone" :class="{ chosen: !hideDone }" @click="hideDone = false">
+      <button role="tab" :aria-selected="quickTab === 'all'" :class="{ chosen: quickTab === 'all' }" @click="quickTab = 'all'">
         All<span v-if="threads.length" class="qf-count">{{ threads.length }}</span>
       </button>
-      <button role="tab" :aria-selected="hideDone" :class="{ chosen: hideDone }" @click="hideDone = true">
+      <button role="tab" :aria-selected="quickTab === 'active'" :class="{ chosen: quickTab === 'active' }" @click="quickTab = 'active'">
         Active<span v-if="activeCount" class="qf-count">{{ activeCount }}</span>
+      </button>
+      <button v-if="markedCount || quickTab === 'marked'" role="tab" :aria-selected="quickTab === 'marked'" :class="{ chosen: quickTab === 'marked' }" @click="quickTab = 'marked'">
+        Marked<span v-if="markedCount" class="qf-count">{{ markedCount }}</span>
       </button>
     </div>
     <div v-if="viewMenu" class="view-menu">
@@ -555,6 +620,12 @@ onUnmounted(() => {
       <label v-if="groupMode === 'folders'" class="host-filter">
         <input v-model="separateScheduled" type="checkbox" /> Separate scheduled
       </label>
+      <div v-if="availableLabels.length" class="host-filter" role="radiogroup" aria-label="Filter by marker">
+        <button role="radio" :aria-checked="!labelFilter" :class="{ chosen: !labelFilter }" @click="labelFilter = null">All marks</button>
+        <button v-for="name in availableLabels" :key="name" role="radio" :aria-checked="labelFilter === name" :class="{ chosen: labelFilter === name }" @click="filterLabel(name)">
+          <span class="label-dot" :class="'lc-' + markerColor(name)"></span><span class="truncate">{{ name }}</span>
+        </button>
+      </div>
     </div>
     <button v-if="scheduleAlerts" class="side-row attention" aria-live="polite" @click="emit('schedules')">⏰ {{ scheduleAlerts }} paused · Review schedules</button>
     <nav aria-label="Bot threads" @scroll.passive="dismissPreview">
@@ -641,6 +712,16 @@ onUnmounted(() => {
                 <span v-if="row.thread.scheduleId && group.kind !== 'scheduled'" title="Dedicated schedule thread">⏰ </span>{{ row.thread.title }}
               </span>
             </button>
+            <button
+              v-if="row.thread.labels?.[0]"
+              type="button"
+              class="thread-label ws-label-pill"
+              :class="'lc-' + markerColor(row.thread.labels[0])"
+              :title="'Filter by ' + row.thread.labels[0]"
+              @click="filterLabel(row.thread.labels[0])"
+            >
+              <span class="label-dot"></span><span class="truncate">{{ row.thread.labels[0] }}</span>
+            </button>
             <span
               v-if="group.kind === 'pinned' && row.thread.folderId && folderMap.get(row.thread.folderId)"
               class="pinned-folder truncate"
@@ -679,8 +760,8 @@ onUnmounted(() => {
       <ResultPreview :agent="preview.latest" />
     </div>
     <BotThreadMenu v-if="menu && menuRow" :key="`${menu.workspaceId}:${menu.x}:${menu.y}`" :at="menu" :thread="menuRow.thread" :folders="folders"
-      :unread="menuRow.unread" :has-agent="!!threadAgent(menuRow.thread)" :auto-title-ready="!!autoTitle"
-      @close="menu = null" @pick="pick" @move="moveThread" />
+      :host-labels="definitions" :unread="menuRow.unread" :has-agent="!!threadAgent(menuRow.thread)" :auto-title-ready="!!autoTitle"
+      @close="menu = null" @pick="pick" @move="moveThread" @mark="setMarker" />
     <BotFolderMenu v-if="folderMenu" :key="`${folderMenu.folder.id}:${folderMenu.x}:${folderMenu.y}`" :at="folderMenu"
       :folder="folderMenu.folder" @close="folderMenu = null" @pick="pickFolderAction" />
     <BotFolderDialog v-if="folderDialog" :folder="folderDialog.folder" :busy="busy" @close="folderDialog = null" @save="saveFolder" />
@@ -695,7 +776,7 @@ onUnmounted(() => {
 
 <style scoped>
 .bot-threads { display: flex; flex-direction: column; flex: 1; min-height: 0; padding-bottom: 8px; }
-.bot-threads > header, .search-tools, .bot-row, .archive-row, .bot-open, .bot-group-head, .bot-group-toggle, .quick-filter { display: flex; align-items: center; gap: 4px; }
+.bot-threads > header, .search-tools, .bot-row, .archive-row, .bot-open, .bot-group-head, .bot-group-toggle, .quick-filter, .thread-label { display: flex; align-items: center; gap: 4px; }
 .bot-threads > header { min-height: 40px; padding-inline: 8px 2px; font-size: 15px; }
 .bot-hint { align-items: center; gap: 8px; padding-top: 16px; }
 .search-tools { padding: 0 4px 4px 0; }
@@ -733,6 +814,13 @@ nav { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
   max-width: 72px; padding: 1px 6px; border-radius: 999px;
   font-size: 10.5px; color: var(--fg-muted); background: var(--surface-2);
 }
+.thread-label {
+  position: relative; max-width: 28%; min-width: 0; margin: 0;
+  background: color-mix(in srgb, var(--label-color) 12%, transparent);
+  color: color-mix(in srgb, var(--label-color) 32%, var(--fg));
+}
+.thread-label:hover { background: color-mix(in srgb, var(--label-color) 22%, transparent); }
+.label-dot { width: 7px; height: 7px; }
 .bot-group-toggle {
   flex: 1; min-width: 0; padding: 4px; text-align: left; gap: 5px;
   font-size: 12px; font-weight: 600; color: var(--fg-muted); border-radius: 6px;

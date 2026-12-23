@@ -1259,15 +1259,21 @@
 .usage-account.is-hidden-source {
   opacity: 0.5;
 }
+.host-filter .label-dot {
+  width: 7px;
+  height: 7px;
+}
 .ws-label-pill {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   margin-left: 5px;
-  padding: 0 5px;
+  padding: 0 6px;
   border-radius: 999px;
   font-size: 10.5px;
-  line-height: 1.5;
-  background: var(--accent-soft);
-  color: var(--accent);
+  line-height: 1.55;
+  background: color-mix(in srgb, var(--label-color, var(--accent)) 14%, transparent);
+  color: color-mix(in srgb, var(--label-color, var(--accent)) 35%, var(--fg));
   vertical-align: middle;
 }
 .file-binary-note {

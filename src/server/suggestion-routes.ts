@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BtwError, extractBtwContext, streamBtwAnswer } from "./btw.ts";
+import { BtwError, buildBtwLiveStatus, extractBtwContext, streamBtwAnswer } from "./btw.ts";
 import {
   NextSuggestionCache,
   NextSuggestionError,
@@ -165,13 +165,19 @@ export function registerSuggestionRoutes(app: App, ctx: RouteContext) {
     const { driver } = hosts.get(host);
     const { signal } = c.req.raw;
     let entries;
+    let liveStatus: { liveContext: string; workerCount: number } = { liveContext: "", workerCount: 0 };
     try {
-      ({ entries } = await driver.fetchAgentTimeline(agent, {
-        direction: "tail",
-        limit: 200,
-        projection: "projected",
-        wholeTurns: false,
-      }));
+      const [page, live] = await Promise.all([
+        driver.fetchAgentTimeline(agent, {
+          direction: "tail",
+          limit: 200,
+          projection: "projected",
+          wholeTurns: false,
+        }),
+        buildBtwLiveStatus({ store, hosts, hostId: host, agentId: agent, signal }).catch(() => ({ liveContext: "", workerCount: 0 })),
+      ]);
+      entries = page.entries;
+      liveStatus = live;
     } catch (error) {
       if (signal.aborted) return new Response(null, { status: 499 });
       return c.json({ error: errorMessage(error, "Could not load conversation context.") }, 502);
@@ -223,12 +229,13 @@ export function registerSuggestionRoutes(app: App, ctx: RouteContext) {
         heartbeat.unref?.();
 
         const effectiveModel = config.btwModel?.trim() || config.model || (config.provider === "pi" ? "pi" : "");
-        sendEvent("meta", { model: effectiveModel, contextItems: count });
+        sendEvent("meta", { model: effectiveModel, contextItems: count, liveWorkers: liveStatus.workerCount });
 
         try {
           const result = await streamBtwAnswer({
             config,
             transcript,
+            liveContext: liveStatus.liveContext,
             history: input.history,
             question: input.question,
             fetchImpl: fetch,

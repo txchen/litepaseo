@@ -1,13 +1,18 @@
+<script lang="ts">
+export type BotThreadAction = "pin" | "rename" | "auto-title" | "fork" | "read" | "unread" | "archive" | "delete" | "new-folder";
+</script>
+
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
-import type { BotFolder, BotThread } from "../shared/wire.ts";
+import { computed, nextTick, ref, watch } from "vue";
+import type { BotFolder, BotThread, WorkspaceLabelDef } from "../shared/wire.ts";
 import Icon from "./Icon.vue";
+import { buildMarkerChoices, type MarkerChoice } from "./thread-markers.ts";
 import { useMenu } from "./use-menu.ts";
 
-export type BotThreadAction = "pin" | "rename" | "auto-title" | "fork" | "read" | "unread" | "archive" | "delete" | "new-folder";
 const props = defineProps<{
   thread: BotThread;
   folders: BotFolder[];
+  hostLabels: WorkspaceLabelDef[];
   autoTitleReady: boolean;
   hasAgent: boolean;
   unread: boolean;
@@ -17,12 +22,19 @@ const emit = defineEmits<{
   close: [];
   pick: [action: BotThreadAction, thread: BotThread];
   move: [thread: BotThread, folderId: string | null];
+  mark: [thread: BotThread, marker: MarkerChoice | null];
 }>();
+
 const element = ref<HTMLElement | null>(null);
-const pickingFolder = ref(false);
+const subview = ref<"main" | "folder" | "mark">("main");
 const { position } = useMenu(element, props.at, () => emit("close"));
 
-watch(pickingFolder, () => {
+const currentMarker = computed(() => props.thread.labels?.[0] ?? null);
+
+/** Preset markers (reusing existing host label casing/color if already defined) plus any extra host labels. */
+const markerChoices = computed<MarkerChoice[]>(() => buildMarkerChoices(props.hostLabels));
+
+watch(subview, () => {
   void nextTick(() => {
     const el = element.value;
     if (!el) return;
@@ -43,13 +55,17 @@ function moveTo(folderId: string | null) {
   emit("close");
   emit("move", props.thread, folderId);
 }
+function chooseMarker(marker: MarkerChoice | null) {
+  emit("close");
+  emit("mark", props.thread, marker);
+}
 </script>
 
 <template>
   <div ref="element" class="menu" role="menu" :aria-label="'Actions for ' + thread.title"
     :style="{ left: position.left + 'px', top: position.top + 'px' }">
-    <template v-if="pickingFolder">
-      <button role="menuitem" class="menu-back" @click="pickingFolder = false">
+    <template v-if="subview === 'folder'">
+      <button role="menuitem" class="menu-back" @click="subview = 'main'">
         <Icon name="back" :size="14" />Move to folder
       </button>
       <div class="menu-sep"></div>
@@ -65,12 +81,32 @@ function moveTo(folderId: string | null) {
         <Icon name="plus" :size="14" />New folder…
       </button>
     </template>
+    <template v-else-if="subview === 'mark'">
+      <button role="menuitem" class="menu-back" @click="subview = 'main'">
+        <Icon name="back" :size="14" />Mark as
+      </button>
+      <div class="menu-sep"></div>
+      <button role="menuitem" @click="chooseMarker(null)">
+        <Icon :name="!currentMarker ? 'check' : 'close'" :size="14" />None
+      </button>
+      <button v-for="m in markerChoices" :key="m.name" role="menuitem" @click="chooseMarker(m)">
+        <span class="label-dot" :class="'lc-' + m.color"></span>
+        <span class="truncate">{{ m.name }}</span>
+        <Icon v-if="currentMarker?.toLowerCase() === m.name.toLowerCase()" name="check" :size="14" />
+      </button>
+    </template>
     <template v-else>
       <div class="menu-title">{{ thread.title }}</div>
       <button role="menuitem" @click="pick('pin')"><Icon name="pin" :size="14" />{{ thread.pinned ? 'Unpin' : 'Pin' }}</button>
-      <button role="menuitem" @click="pickingFolder = true">
+      <button role="menuitem" @click="subview = 'folder'">
         <Icon name="folder" :size="14" />
         <span class="grow">Move to folder</span>
+        <Icon name="chevron" :size="13" />
+      </button>
+      <button role="menuitem" @click="subview = 'mark'">
+        <Icon name="layers" :size="14" />
+        <span class="grow">Mark as</span>
+        <span v-if="currentMarker" class="menu-current truncate">{{ currentMarker }}</span>
         <Icon name="chevron" :size="13" />
       </button>
       <button role="menuitem" @click="pick('rename')"><Icon name="edit" :size="14" />Rename…</button>
@@ -90,4 +126,6 @@ function moveTo(folderId: string | null) {
 .menu-back { font-weight: 600; color: var(--fg-muted); }
 .grow { flex: 1; text-align: left; }
 .truncate { flex: 1; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; text-align: left; }
+.menu-current { max-width: 72px; font-size: 11px; color: var(--fg-muted); text-align: right; flex: none; }
+.label-dot { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--label-color, var(--accent)); }
 </style>

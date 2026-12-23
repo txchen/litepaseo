@@ -13,6 +13,7 @@ import Icon from "./Icon.vue";
 import ResultPreview from "./ResultPreview.vue";
 import ProjectIcon from "./ProjectIcon.vue";
 import { tildeHome } from "./format.ts";
+import { resolveMarkerColor } from "./thread-markers.ts";
 import { relativeAge } from "./timeline-display.ts";
 
 // The sidebar: projects, then their threads (Paseo workspaces), windowed.
@@ -22,6 +23,7 @@ const props = defineProps<{
   previewAgent: (workspace: string) => import("../shared/wire.ts").AgentSummary | undefined;
   hostLabels: Map<string, string>;
   hostStates: Map<string, string>;
+  labelColors?: Record<string, Map<string, string>>;
   selectedKey: string | null;
   searching: boolean;
   queues?: Record<string, { count: number; paused: boolean }>;
@@ -392,7 +394,7 @@ onUnmounted(() => {
             <span v-else class="session-dot"><span v-if="dot(row.item)" class="status-dot" :class="dot(row.item)"></span></span>
             <span class="session-title">
               <Icon v-if="row.item.pinnedAt" name="pin" :size="11" class="pin-mark" />{{ row.item.name }}
-              <span v-for="lbl in (row.item.labels ?? []).slice(0, 2)" :key="lbl" class="ws-label-pill">{{ lbl }}</span>
+              <span v-if="row.item.labels?.[0]" class="ws-label-pill" :class="'lc-' + resolveMarkerColor(row.item.labels[0], labelColors?.[row.item.hostId])">{{ row.item.labels[0] }}</span>
               <small v-if="queues?.[row.item.key]" :title="queues[row.item.key].paused ? 'Queue paused' : 'Queued messages'"> · {{ queues[row.item.key].paused ? 'Paused' : 'Queued' }} {{ queues[row.item.key].count }}</small>
             </span>
             <span v-if="mode !== 'projects'" class="session-project">{{ row.item.project }}</span>

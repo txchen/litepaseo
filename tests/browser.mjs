@@ -1363,10 +1363,11 @@ try {
   const extraBotThreads = ["Review", "Discard", "Batch A", "Batch B", "Batch C"].map((title, i) => ({
     ...botThread, workspaceId: `extra-${i}`, title, labels: [], folderId: null, unread: !i,
   }));
-  const botFolders = [], botArchived = [], botMutations = [];
+  const botFolders = [], botLabels = [], botArchived = [], botMutations = [];
   let folderSeq = 0;
   const latestReply = { ...summary("coordinator", []), key: "coordinator:newest", id: "newest", workspaceId: "extra-0", activityAt: Date.now() - 300_000 };
   await botPage.route("**/api/hosts/coordinator/agents/newest/result-preview", route => route.fulfill({ json: { reply: "Latest Bot reply" } }));
+  await botPage.route("**/api/bot/labels", route => route.fulfill({ json: { labels: botLabels } }));
   await botPage.route("**/api/bot/folders", route => {
     const req = route.request();
     if (req.method() === "POST") {
@@ -1403,6 +1404,10 @@ try {
     const t = extraBotThreads.find(t => t.workspaceId === id), data = req.postDataJSON();
     botMutations.push([id, op ?? req.method(), data]);
     if (op === "pin" || op === "title" || op === "folder") Object.assign(t, data);
+    else if (op === "labels") {
+      if (data.assigned && !botLabels.some(l => l.name === data.name)) botLabels.push({ name: data.name, color: data.color });
+      t.labels = data.assigned ? [...t.labels.filter(l => l !== data.name), data.name] : t.labels.filter(l => l !== data.name);
+    }
     else if (op === "read" || op === "unread") t.unread = op === "unread";
     else if (op === "archive" || req.method() === "DELETE") {
       extraBotThreads.splice(extraBotThreads.indexOf(t), 1);
@@ -1560,13 +1565,31 @@ try {
 
   await review.click({ button: "right" });
   const botMenu = botPage.getByRole("menu", { name: "Actions for Review" });
-  await expect(botMenu.getByRole("menuitem")).toHaveText(["Pin", "Move to folder", "Rename…", "Auto-title", "Fork…", "Mark read", "Archive", "Delete"]);
+  await expect(botMenu.getByRole("menuitem")).toHaveText(["Pin", "Move to folder", "Mark as", "Rename…", "Auto-title", "Fork…", "Mark read", "Archive", "Delete"]);
   await botMenu.getByRole("menuitem", { name: "Move to folder" }).click();
   await botMenu.getByRole("menuitem", { name: "Games" }).click();
   await expect(botThreads.locator(".bot-group-head.is-folder .group-count")).toHaveText("1");
   await botSearch.fill("games");
   await expect(botRows).toHaveCount(1);
   await botSearch.clear();
+
+  // Single-dimension preset marker: Mark as -> Pending -> Marked tab -> replace with Urgent -> clear with None
+  await review.click({ button: "right" });
+  await botMenu.getByRole("menuitem", { name: "Mark as" }).click();
+  await botMenu.getByRole("menuitem", { name: "Pending" }).click();
+  await expect(review.locator(".thread-label.lc-amber")).toHaveText("Pending");
+  await quickFilter.getByRole("tab", { name: /^Marked/ }).click();
+  await expect(botRows).toHaveCount(1);
+  await quickFilter.getByRole("tab", { name: /^All/ }).click();
+  await review.click({ button: "right" });
+  await botMenu.getByRole("menuitem", { name: /Mark as/ }).click();
+  await botMenu.getByRole("menuitem", { name: "Urgent" }).click();
+  await expect(review.locator(".thread-label.lc-red")).toHaveText("Urgent");
+  await expect(review.locator(".thread-label")).toHaveCount(1);
+  await review.click({ button: "right" });
+  await botMenu.getByRole("menuitem", { name: /Mark as/ }).click();
+  await botMenu.getByRole("menuitem", { name: "None" }).click();
+  await expect(review.locator(".thread-label")).toHaveCount(0);
 
   // Collapse folder hides thread and shows unread status dot on collapsed folder header
   const gamesHead = botThreads.locator(".bot-group-head.is-folder", { hasText: "Games" });
@@ -1637,7 +1660,7 @@ try {
     status: 200,
     headers: { "content-type": "text/event-stream; charset=utf-8" },
     body: [
-      `event: meta\ndata: ${JSON.stringify({ model: "gpt-4.1", contextItems: 2 })}`,
+      `event: meta\ndata: ${JSON.stringify({ model: "gpt-4.1", contextItems: 2, liveWorkers: 1 })}`,
       `event: delta\ndata: ${JSON.stringify({ text: "Side answer: **nothing polluted**." })}`,
       `event: done\ndata: ${JSON.stringify({ model: "gpt-4.1", text: "Side answer: **nothing polluted**." })}`,
       "",
@@ -1649,6 +1672,7 @@ try {
   const btwCard = botPage.getByRole("region", { name: "Side question" });
   await expect(btwCard).toBeVisible();
   await expect(btwCard).toContainText("Side answer: nothing polluted.");
+  await expect(btwCard).toContainText("1 live worker");
   await expect(btwCard).toContainText("gpt-4.1");
   assert.equal(btwMainMessages, 0);
   await btwCard.getByRole("button", { name: "To composer" }).click();

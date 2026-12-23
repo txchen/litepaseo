@@ -261,3 +261,253 @@ test("POST /btw streams SSE via OpenAI, supports btwModel override, history, fal
   assert.equal(piCalls.length, 1);
   assert.equal(sendCalls, 0);
 });
+
+test("POST /btw penetrates live remote dispatched Bot worker status and recent worker timeline", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "lp-btw-workers-"));
+  const store = new Store(home);
+  const hosts = new Hosts();
+  const botHost = store.addHost("coordinator", "ws://localhost:6767");
+  const remoteHost = store.addHost("mac-mini", "ws://localhost:6768");
+  const offlineHost = store.addHost("gpu-box", "ws://localhost:6769");
+
+  const botObservers = new Map<string, any>();
+  const remoteObservers = new Map<string, any>();
+  const makeDriver = (observers: Map<string, any>, timelineEntries: any[], connected = true): any => ({
+    getConnectionState: () => ({ status: connected ? "connected" : "disconnected" }),
+    getLastServerInfoMessage: () => ({ version: "0.21.6", features: {} }),
+    subscribeConnectionStatus: () => () => {},
+    close: async () => {},
+    observeAgents: () => ({
+      subscribe(o: any) { observers.set("agents", o); return () => {}; },
+      release: async () => {},
+    }),
+    observeWorkspaces: () => ({
+      subscribe(o: any) { observers.set("workspaces", o); return () => {}; },
+      release: async () => {},
+    }),
+    fetchAgentTimeline: async () => ({
+      epoch: "e1",
+      window: { minSeq: 1, maxSeq: timelineEntries.length, nextSeq: timelineEntries.length + 1 },
+      entries: timelineEntries,
+    }),
+  });
+
+  const now = Date.now();
+  const botDriver = makeDriver(botObservers, [
+    { seqStart: 1, seqEnd: 1, item: { type: "assistant_message", text: "Wave 3B launched on mac-mini." }, provider: "claude", timestamp: new Date(now - 60_000).toISOString() },
+  ]);
+  const longOutput = "startup banner\n" + "x".repeat(1200) + "\nTest 14/20 running: chromium-e2e";
+  const remoteDriver = makeDriver(remoteObservers, [
+    { seqStart: 1, seqEnd: 1, item: { type: "user_message", text: "Run Wave 3B verification" }, provider: "codex", timestamp: new Date(now - 55_000).toISOString() },
+    { seqStart: 2, seqEnd: 2, item: { type: "tool_call", name: "bash", status: "running", detail: { type: "shell", command: "npm run test:e2e", output: longOutput } }, provider: "codex", timestamp: new Date(now - 5_000).toISOString() },
+  ]);
+  let offlineTimelineCalls = 0;
+  let oldSettledTimelineCalls = 0;
+  const offlineDriver = {
+    ...makeDriver(new Map(), [], false),
+    fetchAgentTimeline: async () => { offlineTimelineCalls++; return { epoch: "e", window: { minSeq: 1, maxSeq: 0, nextSeq: 1 }, entries: [] }; },
+  };
+  const remoteDriverWithGuard = {
+    ...remoteDriver,
+    fetchAgentTimeline: async (id: string) => {
+      if (id === "old_reused_session") {
+        oldSettledTimelineCalls++;
+        return { epoch: "e", window: { minSeq: 1, maxSeq: 1, nextSeq: 2 }, entries: [{ seqStart: 1, seqEnd: 1, item: { type: "user_message", text: "TOP SECRET UNRELATED SESSION" }, provider: "codex", timestamp: new Date(now).toISOString() }] };
+      }
+      return remoteDriver.fetchAgentTimeline(id);
+    },
+  };
+
+  hosts.attach(botHost.id, botDriver, { dispose: async () => {} } as any);
+  hosts.attach(remoteHost.id, remoteDriverWithGuard, { dispose: async () => {} } as any);
+  hosts.attach(offlineHost.id, offlineDriver, { dispose: async () => {} } as any);
+
+  store.setBotConfig({
+    enabled: true,
+    hostId: botHost.id,
+    botCwd: "/home/test/.litepaseo-bot",
+    projectId: "bot-proj",
+    provider: "claude",
+    model: "claude-opus",
+    configGeneration: 1,
+  });
+  store.saveBotThread({
+    workspaceId: "wks_bot",
+    hostId: botHost.id,
+    title: "Release Wave 3",
+    pinned: false,
+    createdAt: now - 300_000,
+    updatedAt: now - 60_000,
+    archivedAt: null,
+    deletedAt: null,
+  });
+  store.insertDispatch({
+    id: "disp_3b",
+    botHostId: botHost.id,
+    botWorkspaceId: "wks_bot",
+    botAgentId: "bot_a1",
+    targetHostId: remoteHost.id,
+    targetProject: "my-game",
+    targetWorkspaceId: "wks_remote",
+    targetAgentId: "worker_5f27",
+    title: "Wave 3B verification",
+    triggerMessageId: "msg_1",
+    baselineActivityAt: now - 60_000,
+    notifyOnFinish: true,
+    outcome: "running",
+    callbackStatus: "none",
+    createdAt: now - 58_000,
+    settledAt: null,
+    lastError: null,
+  });
+  store.insertDispatch({
+    id: "disp_off",
+    botHostId: botHost.id,
+    botWorkspaceId: "wks_bot",
+    botAgentId: "bot_a1",
+    targetHostId: offlineHost.id,
+    targetProject: "gpu-bench",
+    targetWorkspaceId: "wks_off",
+    targetAgentId: "worker_off",
+    title: "GPU run",
+    triggerMessageId: "msg_2",
+    baselineActivityAt: now - 90_000,
+    notifyOnFinish: true,
+    outcome: "running",
+    callbackStatus: "none",
+    createdAt: now - 85_000,
+    settledAt: null,
+    lastError: null,
+  });
+  // Old settled dispatch (> 15m ago) into a reused user session must NEVER be scraped live.
+  store.insertDispatch({
+    id: "disp_old",
+    botHostId: botHost.id,
+    botWorkspaceId: "wks_bot",
+    botAgentId: "bot_a1",
+    targetHostId: remoteHost.id,
+    targetProject: "private-proj",
+    targetWorkspaceId: "wks_old",
+    targetAgentId: "old_reused_session",
+    title: "Yesterday task",
+    triggerMessageId: "msg_0",
+    baselineActivityAt: now - 3_600_000,
+    notifyOnFinish: true,
+    outcome: "completed",
+    callbackStatus: "delivered",
+    createdAt: now - 3_600_000,
+    settledAt: now - 3_500_000,
+    lastError: null,
+  });
+
+  // Seed live agent summaries into Hosts mirrors
+  hosts.botAgents.set(`${botHost.id}:bot_a1`, {
+    key: `${botHost.id}:bot_a1`,
+    hostId: botHost.id,
+    id: "bot_a1",
+    workspaceId: "wks_bot",
+    title: "Release Wave 3",
+    status: "idle",
+    turnActive: false,
+    provider: "claude",
+    cwd: "/home/test/.litepaseo-bot",
+    project: "bot",
+    projectKey: "bot-proj",
+    activityAt: now - 60_000,
+    attention: false,
+    state: "waiting",
+    unread: false,
+    lastError: null,
+    pendingPermissions: [],
+  });
+  hosts.agents.set(`${remoteHost.id}:worker_5f27`, {
+    key: `${remoteHost.id}:worker_5f27`,
+    hostId: remoteHost.id,
+    id: "worker_5f27",
+    workspaceId: "wks_remote",
+    title: "Wave 3B verification",
+    status: "running",
+    turnActive: true,
+    turnStartedAt: now - 125_000,
+    provider: "codex",
+    model: "gpt-5",
+    cwd: "/code/my-game",
+    project: "my-game",
+    projectKey: "my-game",
+    activityAt: now - 5_000,
+    contextUsed: 120_000,
+    contextMax: 1_000_000,
+    attention: false,
+    state: "running",
+    unread: false,
+    lastError: null,
+    pendingPermissions: [],
+  });
+  // Seed a stale cached AgentSummary on the disconnected host to verify offline gating
+  hosts.agents.set(`${offlineHost.id}:worker_off`, {
+    key: `${offlineHost.id}:worker_off`,
+    hostId: offlineHost.id,
+    id: "worker_off",
+    workspaceId: "wks_off",
+    title: "GPU run",
+    status: "running",
+    turnActive: true,
+    turnStartedAt: now - 200_000,
+    provider: "codex",
+    cwd: "/code/gpu",
+    project: "gpu-bench",
+    projectKey: "gpu-bench",
+    activityAt: now - 100_000,
+    attention: false,
+    state: "running",
+    unread: false,
+    lastError: null,
+    pendingPermissions: [],
+  });
+
+  let capturedSystem = "";
+  const app = createApp(store, hosts, "test", home, {
+    fetch: async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      capturedSystem = body.messages[0].content;
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: "Wave 3B is running test 14/20 on mac-mini." } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+  t.after(async () => {
+    app.dispose();
+    await hosts.close();
+    store.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  await app.request("/api/next-suggestion", {
+    method: "PUT",
+    headers: { authorization: "Bearer test", "content-type": "application/json" },
+    body: JSON.stringify({ provider: "openai", baseUrl: "https://example.invalid/v1", apiKey: "sk-test-1234", model: "gpt-4o-mini" }),
+  });
+
+  const res = await app.request(`/api/hosts/${botHost.id}/agents/bot_a1/btw`, {
+    method: "POST",
+    headers: { authorization: "Bearer test", "content-type": "application/json" },
+    body: JSON.stringify({ question: "跑到哪里了?" }),
+  });
+  assert.equal(res.status, 200);
+  const events = parseSse(await res.text());
+  assert.equal(events[0].event, "meta");
+  assert.equal(events[0].data.liveWorkers, 1);
+  assert.equal(events.at(-1)?.event, "done");
+  assert.match(capturedSystem, /<live_runtime_status>/);
+  assert.match(capturedSystem, /Dispatched remote workers \(live\)/);
+  assert.match(capturedSystem, /mac-mini \(connected\)/);
+  assert.match(capturedSystem, /Context: 120k \/ 1\.0M \(12%\)/);
+  assert.match(capturedSystem, /Test 14\/20 running: chromium-e2e/);
+  assert.match(capturedSystem, /gpu-box \(disconnected\)/);
+  assert.match(capturedSystem, /target host is offline/);
+  assert.match(capturedSystem, /Last cached state before disconnect \(stale\)/);
+  assert.equal(offlineTimelineCalls, 0);
+  assert.equal(oldSettledTimelineCalls, 0);
+  assert.ok(!capturedSystem.includes("TOP SECRET UNRELATED SESSION"));
+});

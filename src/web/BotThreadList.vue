@@ -290,11 +290,16 @@ const groups = computed<ThreadGroup[]>(() => {
 
 const visibleCount = computed(() => groups.value.reduce((sum, g) => sum + g.items.length, 0));
 
-// Drag and drop threads into folders (or Unfiled)
+// Drag and drop: threads into folders/Unfiled, OR folders onto folders to reorder
 const dragThreadId = ref<string | null>(null);
 const dropTargetKey = ref<string | null>(null);
+const dragFolderId = ref<string | null>(null);
+const folderDropTarget = ref<{ id: string; position: "before" | "after" } | null>(null);
+
 function onDragStart(event: DragEvent, thread: BotThread) {
   dismissPreview();
+  dragFolderId.value = null;
+  folderDropTarget.value = null;
   dragThreadId.value = thread.workspaceId;
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = "move";
@@ -305,11 +310,37 @@ function onDragEnd() {
   dragThreadId.value = null;
   dropTargetKey.value = null;
 }
-function canDropOn(group: ThreadGroup) {
+function onFolderDragStart(event: DragEvent, folder: BotFolder) {
+  dismissPreview();
+  dragThreadId.value = null;
+  dropTargetKey.value = null;
+  dragFolderId.value = folder.id;
+  folderDropTarget.value = null;
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", `folder:${folder.id}`);
+  }
+}
+function onFolderDragEnd() {
+  dragFolderId.value = null;
+  folderDropTarget.value = null;
+}
+function canDropThreadOn(group: ThreadGroup) {
   return dragThreadId.value !== null && (group.kind === "folder" || group.kind === "unfiled");
 }
+function canDropFolderOn(group: ThreadGroup) {
+  return dragFolderId.value !== null && group.kind === "folder" && group.folder!.id !== dragFolderId.value;
+}
 function onGroupDragOver(event: DragEvent, group: ThreadGroup) {
-  if (!canDropOn(group)) return;
+  if (canDropFolderOn(group)) {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const position: "before" | "after" = event.clientY - rect.top < rect.height / 2 ? "before" : "after";
+    folderDropTarget.value = { id: group.folder!.id, position };
+    return;
+  }
+  if (!canDropThreadOn(group)) return;
   event.preventDefault();
   if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
   dropTargetKey.value = group.key;
@@ -318,9 +349,19 @@ function onGroupDragLeave(event: DragEvent, group: ThreadGroup) {
   const el = event.currentTarget as HTMLElement | null;
   if (el?.contains(event.relatedTarget as Node | null)) return;
   if (dropTargetKey.value === group.key) dropTargetKey.value = null;
+  if (group.folder && folderDropTarget.value?.id === group.folder.id) folderDropTarget.value = null;
 }
 function onGroupDrop(event: DragEvent, group: ThreadGroup) {
-  if (!canDropOn(group)) return;
+  if (canDropFolderOn(group)) {
+    event.preventDefault();
+    const sourceId = dragFolderId.value;
+    const pos = folderDropTarget.value?.id === group.folder!.id ? folderDropTarget.value.position : "before";
+    dragFolderId.value = null;
+    folderDropTarget.value = null;
+    if (sourceId) reorderFolder(sourceId, group.folder!.id, pos);
+    return;
+  }
+  if (!canDropThreadOn(group)) return;
   event.preventDefault();
   const wsId = dragThreadId.value;
   dragThreadId.value = null;
@@ -331,6 +372,32 @@ function onGroupDrop(event: DragEvent, group: ThreadGroup) {
   const targetFolderId = group.kind === "folder" ? group.folder!.id : null;
   if ((row.thread.folderId ?? null) === targetFolderId) return;
   void moveThread(row.thread, targetFolderId);
+}
+
+function submitFolderOrder(ids: string[]) {
+  if (props.busy) return;
+  void props.action(async () => {
+    await props.api("/bot/folders/reorder", "POST", { ids });
+  });
+}
+function shiftFolder(folder: BotFolder, delta: -1 | 1) {
+  const list = folders.value.map(f => f.id);
+  const idx = list.indexOf(folder.id);
+  const next = idx + delta;
+  if (idx < 0 || next < 0 || next >= list.length) return;
+  [list[idx], list[next]] = [list[next], list[idx]];
+  submitFolderOrder(list);
+}
+function reorderFolder(sourceId: string, targetId: string, position: "before" | "after") {
+  const list = folders.value.map(f => f.id);
+  const from = list.indexOf(sourceId);
+  if (from < 0 || sourceId === targetId) return;
+  list.splice(from, 1);
+  const to = list.indexOf(targetId);
+  if (to < 0) return;
+  list.splice(position === "before" ? to : to + 1, 0, sourceId);
+  if (list.every((id, i) => id === folders.value[i]?.id)) return;
+  submitFolderOrder(list);
 }
 
 // Folder dialog & context menu
@@ -344,6 +411,10 @@ function openFolderMenu(folder: BotFolder, event: MouseEvent) {
 }
 watch(folders, list => {
   if (folderMenu.value && !list.some(f => f.id === folderMenu.value!.folder.id)) folderMenu.value = null;
+  if (dragFolderId.value && !list.some(f => f.id === dragFolderId.value)) {
+    dragFolderId.value = null;
+    folderDropTarget.value = null;
+  }
 });
 function saveFolder(name: string) {
   const dlg = folderDialog.value;
@@ -368,6 +439,8 @@ function pickFolderAction(op: BotFolderAction, folder: BotFolder) {
     emit("new", folder.id);
     return;
   }
+  if (op === "move-up") { shiftFolder(folder, -1); return; }
+  if (op === "move-down") { shiftFolder(folder, 1); return; }
   if (op === "rename") {
     folderDialog.value = { folder };
     return;
@@ -633,7 +706,12 @@ onUnmounted(() => {
         v-for="group in groups"
         :key="group.key"
         class="bot-group"
-        :class="{ 'is-drop-target': dropTargetKey === group.key }"
+        :class="{
+          'is-drop-target': dropTargetKey === group.key,
+          'is-folder-dragging': !!group.folder && dragFolderId === group.folder.id,
+          'is-drop-before': !!group.folder && folderDropTarget?.id === group.folder.id && folderDropTarget.position === 'before',
+          'is-drop-after': !!group.folder && folderDropTarget?.id === group.folder.id && folderDropTarget.position === 'after',
+        }"
         @dragover="onGroupDragOver($event, group)"
         @dragleave="onGroupDragLeave($event, group)"
         @drop="onGroupDrop($event, group)"
@@ -644,6 +722,9 @@ onUnmounted(() => {
             'is-collapsed': isCollapsed(group.key),
             'is-folder': group.kind === 'folder',
           }"
+          :draggable="!!group.folder"
+          @dragstart="group.folder && onFolderDragStart($event, group.folder)"
+          @dragend="onFolderDragEnd"
           @contextmenu.prevent="group.folder && openFolderMenu(group.folder, $event)"
         >
           <button
@@ -763,7 +844,10 @@ onUnmounted(() => {
       :host-labels="definitions" :unread="menuRow.unread" :has-agent="!!threadAgent(menuRow.thread)" :auto-title-ready="!!autoTitle"
       @close="menu = null" @pick="pick" @move="moveThread" @mark="setMarker" />
     <BotFolderMenu v-if="folderMenu" :key="`${folderMenu.folder.id}:${folderMenu.x}:${folderMenu.y}`" :at="folderMenu"
-      :folder="folderMenu.folder" @close="folderMenu = null" @pick="pickFolderAction" />
+      :folder="folderMenu.folder"
+      :can-move-up="folders.findIndex(f => f.id === folderMenu!.folder.id) > 0"
+      :can-move-down="(() => { const idx = folders.findIndex(f => f.id === folderMenu!.folder.id); return idx >= 0 && idx < folders.length - 1; })()"
+      @close="folderMenu = null" @pick="pickFolderAction" />
     <BotFolderDialog v-if="folderDialog" :folder="folderDialog.folder" :busy="busy" @close="folderDialog = null" @save="saveFolder" />
     <RenameThread v-if="renaming" :thread="renaming" :busy="busy" :auto-title-ready="!!autoTitle && !!threadAgent(renaming)"
       @auto-title="pick('auto-title', renaming)" @close="renaming = null" @save="rename" />
@@ -805,6 +889,9 @@ nav { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
+.bot-group.is-folder-dragging { opacity: 0.45; }
+.bot-group.is-drop-before { box-shadow: inset 0 2px 0 0 var(--accent); }
+.bot-group.is-drop-after { box-shadow: inset 0 -2px 0 0 var(--accent); }
 .bot-group-head {
   position: relative; margin: 6px 0 2px; padding: 0 4px; border-radius: 7px; min-height: 26px;
   transition: background 0.12s;

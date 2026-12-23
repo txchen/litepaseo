@@ -452,6 +452,13 @@ export class BotManager {
     this.changed();
     return { ok: true };
   }
+  reorderFolders(ids: readonly string[]): BotFolder[] {
+    const { hostId } = this.enabled();
+    const updated = this.store.reorderBotFolders(hostId, ids, Date.now());
+    for (const folder of updated) this.folders.set(folder.id, folder);
+    this.changed();
+    return updated;
+  }
   moveThreadToFolder(workspaceId: string, folderId: string | null): BotThread {
     const { hostId } = this.enabled();
     const t = this.thread(workspaceId);

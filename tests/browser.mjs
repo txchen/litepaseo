@@ -1393,6 +1393,16 @@ try {
     }
     return route.fulfill({ status: 404, json: {} });
   });
+  // Registered after the wildcard route so Playwright's LIFO matching resolves /reorder first.
+  await botPage.route("**/api/bot/folders/reorder", route => {
+    const { ids } = route.request().postDataJSON();
+    const byId = new Map(botFolders.map(f => [f.id, f]));
+    const next = [...ids.map(id => byId.get(id)).filter(Boolean), ...botFolders.filter(f => !ids.includes(f.id))];
+    botFolders.length = 0;
+    next.forEach((f, idx) => botFolders.push({ ...f, sortOrder: idx }));
+    folderSeq++;
+    return route.fulfill({ json: { folders: botFolders } });
+  });
   await botPage.route("**/api/bot/threads/archived?*", route => {
     const q = (new URL(route.request().url()).searchParams.get("q") ?? "").trim().toLowerCase();
     const items = q ? botArchived.filter(t => t.title.toLowerCase().includes(q)) : botArchived;
@@ -1598,6 +1608,23 @@ try {
   await expect(gamesHead.locator(".status-dot.is-unread")).toBeVisible();
   await gamesHead.locator(".bot-group-toggle").click();
   await expect(review).toBeVisible();
+
+  // Create second folder and reorder via Move up / Move down
+  await botThreads.getByRole("button", { name: "New folder" }).click();
+  await folderDialog.getByLabel("Folder name").fill("Tools");
+  await folderDialog.getByRole("button", { name: "Create" }).click();
+  await expect(botThreads.locator(".bot-group-head.is-folder .group-name")).toHaveText(["Games", "Tools"]);
+  const toolsHead = botThreads.locator(".bot-group-head.is-folder", { hasText: "Tools" });
+  await toolsHead.getByRole("button", { name: "Actions for folder Tools" }).click();
+  await botPage.getByRole("menuitem", { name: "Move up" }).click();
+  await expect(botThreads.locator(".bot-group-head.is-folder .group-name")).toHaveText(["Tools", "Games"]);
+  await toolsHead.getByRole("button", { name: "Actions for folder Tools" }).click();
+  await botPage.getByRole("menuitem", { name: "Move down" }).click();
+  await expect(botThreads.locator(".bot-group-head.is-folder .group-name")).toHaveText(["Games", "Tools"]);
+  await toolsHead.getByRole("button", { name: "Actions for folder Tools" }).click();
+  await botPage.getByRole("menuitem", { name: "Delete folder" }).click();
+  await botPage.getByRole("alertdialog").getByRole("button", { name: "Delete folder" }).click();
+  await expect(toolsHead).toHaveCount(0);
 
   // Rename and delete folder -> thread returns to Unfiled
   await gamesHead.getByRole("button", { name: "Actions for folder Games" }).click();

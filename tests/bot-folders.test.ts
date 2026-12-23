@@ -80,6 +80,15 @@ test("Bot folders CRUD, thread move, folder deletion unfiling, and archived sear
   const listed = await f.request("/bot/folders");
   assert.deepEqual(listed.folders.map((x: any) => x.name), ["Games", "Tools"]);
 
+  // Reorder folders (Tools first, Games second) and verify omitted folders stay appended
+  const ops = await f.request("/bot/folders", "POST", { name: "Ops" }, 201);
+  const reordered = await f.request("/bot/folders/reorder", "POST", { ids: [tools.id, games.id] });
+  assert.deepEqual(reordered.folders.map((x: any) => x.name), ["Tools", "Games", "Ops"]);
+  assert.deepEqual(reordered.folders.map((x: any) => x.sortOrder), [0, 1, 2]);
+  const afterReorder = await f.request("/bot/folders");
+  assert.deepEqual(afterReorder.folders.map((x: any) => x.name), ["Tools", "Games", "Ops"]);
+  await f.request(`/bot/folders/${ops.id}`, "DELETE");
+
   // Rename folder
   const renamed = await f.request(`/bot/folders/${games.id}`, "PATCH", { name: "Game Dev" });
   assert.equal(renamed.name, "Game Dev");

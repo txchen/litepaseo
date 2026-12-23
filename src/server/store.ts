@@ -267,6 +267,30 @@ export class Store {
       return threads.map(toBotThread);
     });
   }
+  reorderBotFolders(hostId: string, orderedIds: readonly string[], now: number): BotFolder[] {
+    return this.transaction(() => {
+      const current = this.botFolders(hostId);
+      const byId = new Map(current.map(f => [f.id, f]));
+      const seen = new Set<string>();
+      const nextOrder: BotFolder[] = [];
+      for (const id of orderedIds) {
+        const folder = byId.get(id);
+        if (folder && !seen.has(id)) {
+          seen.add(id);
+          nextOrder.push(folder);
+        }
+      }
+      for (const folder of current) {
+        if (!seen.has(folder.id)) nextOrder.push(folder);
+      }
+      const stmt = this.db.prepare("UPDATE bot_folders SET sort_order=?, updated_at=? WHERE host_id=? AND id=?");
+      return nextOrder.map((folder, index) => {
+        if (folder.sortOrder === index) return folder;
+        stmt.run(index, now, hostId, folder.id);
+        return { ...folder, sortOrder: index, updatedAt: now };
+      });
+    });
+  }
   botSchedules() {
     return this.db.prepare(`${scheduleSelect} ORDER BY created_at,rowid`).all() as unknown as BotSchedule[];
   }

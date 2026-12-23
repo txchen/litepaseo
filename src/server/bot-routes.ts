@@ -77,6 +77,10 @@ export function registerBotRoutes(app: App, ctx: RouteContext, bot: BotManager) 
     const { name } = z.object({ name: folderName }).strict().parse(optionalJson(await c.req.text()));
     return c.json(bot.createFolder(name), 201);
   });
+  app.post("/api/bot/folders/reorder", async c => {
+    const { ids } = z.object({ ids: z.array(name).min(1).max(200) }).strict().parse(optionalJson(await c.req.text()));
+    return c.json({ folders: bot.reorderFolders(ids) });
+  });
   app.patch("/api/bot/folders/:id", async c => {
     const patch = z.object({ name: folderName.optional(), sortOrder: z.number().int().min(0).max(100_000).optional() })
       .strict().refine(p => p.name !== undefined || p.sortOrder !== undefined, "Provide name or sortOrder.")

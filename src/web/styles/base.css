@@ -37,6 +37,8 @@ body {
   background: var(--surface-0);
   color: var(--fg);
   font: 14px/1.5 var(--font);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
@@ -425,7 +427,7 @@ h3 {
 @media (max-width: 760px) {
   html,
   body {
-    font-size: 15px;
+    font-size: var(--chat-font-size, 14.5px);
   }
   .btn {
     height: 40px;

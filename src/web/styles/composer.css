@@ -10,18 +10,42 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
+.permission-stack {
+  display: grid;
+  gap: 8px;
+  max-height: min(62dvh, 560px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
 .permission {
   border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
   background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface-0));
   border-radius: 14px;
   padding: 12px 14px;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
+  max-height: min(60dvh, 520px);
+  min-height: 0;
+  overflow: hidden;
+  font-size: var(--chat-font-size, 14.5px);
 }
 .permission-head {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 11px;
+}
+.permission-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  display: grid;
+  gap: 8px;
+  padding-right: 2px;
 }
 .permission-icon {
   display: grid;
@@ -60,9 +84,12 @@
   overflow-wrap: anywhere;
 }
 .permission-actions {
+  flex: none;
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--warn) 22%, var(--border));
 }
 .uncertain {
   display: flex;
@@ -434,6 +461,14 @@
 @media (max-width: 760px) {
   .dock {
     padding: 0 max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  }
+  .permission-stack {
+    max-height: 58dvh;
+  }
+  .permission {
+    max-height: 56dvh;
+    padding: 10px 12px;
+    gap: 8px;
   }
   .composer {
     border-radius: 22px;

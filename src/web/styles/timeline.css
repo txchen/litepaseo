@@ -808,7 +808,7 @@
   cursor: pointer;
   user-select: none;
   color: var(--fg-muted);
-  font-size: 14px;
+  font-size: calc(var(--chat-font-size, 14.5px) - 0.5px);
 }
 .row-line summary::-webkit-details-marker,
 .permission-details summary::-webkit-details-marker {
@@ -1216,10 +1216,10 @@ p.todo-stage { margin: 0 0 6px; font-size: 12px; }
   }
   .prose,
   .bubble {
-    font-size: calc(var(--chat-font-size, 14.5px) + 1.5px);
+    font-size: var(--chat-font-size, 14.5px);
   }
   .row-reasoning {
-    font-size: 14px;
+    font-size: calc(var(--chat-font-size, 14.5px) - 1px);
   }
   .prose img {
     max-height: 320px;

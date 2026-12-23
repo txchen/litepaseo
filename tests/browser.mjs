@@ -1376,7 +1376,8 @@ try {
   });
   await botPage.route("**/api/bot/threads/archived?*", route => route.fulfill({ json: { items: botArchived, nextOffset: null } }));
   await botPage.route("**/api/bot/threads/extra-**", route => {
-    const req = route.request(), [, id, op] = new URL(req.url()).pathname.match(/threads\/(extra-\d+)(?:\/(\w+))?$/);
+    const req = route.request(), [, id, op] = new URL(req.url()).pathname.match(/threads\/(extra-\d+)(?:\/([\w-]+))?$/);
+    if (op === "schedule-runs") return route.fulfill({ json: { items: [], compactions: [] } });
     const t = extraBotThreads.find(t => t.workspaceId === id), data = req.postDataJSON();
     botMutations.push([id, op ?? req.method(), data]);
     if (op === "pin" || op === "title") Object.assign(t, data);

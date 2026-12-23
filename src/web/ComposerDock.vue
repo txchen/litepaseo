@@ -335,7 +335,9 @@ defineExpose({
 <template>
   <div class="dock">
     <div class="dock-inner">
-      <PermissionForm v-for="p in agent.pendingPermissions" :key="agent.key + ':' + p.id" :permission="p" :busy="busy" @respond="respond(p, $event)" />
+      <div v-if="agent.pendingPermissions.length" class="permission-stack">
+        <PermissionForm v-for="p in agent.pendingPermissions" :key="agent.key + ':' + p.id" :permission="p" :busy="busy" @respond="respond(p, $event)" />
+      </div>
 
       <p v-if="deliveryNotice" class="composer-notice" role="status">{{ deliveryNotice }}</p>
       <p v-if="warning" class="composer-notice is-warn" role="status"><Icon name="alert" :size="13" />{{ warning }}</p>

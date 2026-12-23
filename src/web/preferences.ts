@@ -80,7 +80,7 @@ const WIDTH_VALUES: Record<ContentWidthPreset, { chat: string; dock: string }> =
   full: { chat: "100%", dock: "100%" },
 };
 const FONT_VALUES: Record<FontSizePreset, { body: string; code: string }> = {
-  small: { body: "13px", code: "12px" },
+  small: { body: "13px", code: "11.5px" },
   default: { body: "14.5px", code: "13px" },
   large: { body: "16px", code: "14.5px" },
 };
@@ -94,6 +94,7 @@ export function applyPreferences(p: UserPreferences = prefs) {
   root.style.setProperty("--code-font-size", FONT_VALUES[p.fontSize].code);
   root.dataset.chatWidth = p.contentWidth;
   root.dataset.chatDensity = p.chatDensity;
+  root.dataset.fontSize = p.fontSize;
 }
 
 applyPreferences(prefs);

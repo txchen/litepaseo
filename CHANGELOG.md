@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.27.3
+
+- **Actionable telemetry on Bot auto-compact & scheduled cards**:
+  - Removed the hardcoded default auto-compact prompt boilerplate from `BotEventCard` (only manual `/compact <focus>` keeps a collapsible **Focus** disclosure).
+  - Persisted per-thread compaction telemetry (`BotCompactionRecord`: `contextBefore`, `contextMax`, `threshold`, `contextAfter`, `startedAt`, `completedAt`) in `BotAutoCompactor` (including automatic `contextAfter` backfill on the next reply and restart-safe dedup) and surfaced **before → after token counts (`165k → 38k`), `% saved` (`−77%`), trigger limit (`limit 160k`), and real compaction duration (`1m 14s`)** directly on the compact card.
+  - Added run duration and 2-line prompt previews on **Scheduled** event cards.
+
 ## 0.27.2
 
 - **Distinct system event cards for Bot auto-compact and scheduled runs (`BotEventCard.vue`)**:

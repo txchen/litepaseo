@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.2
+
+- **Reorderable Bot Thread Folders (`BotThreadList.vue`, `BotFolderMenu.vue`, `POST /api/bot/folders/reorder`)**:
+  - Added drag-and-drop folder reordering on desktop (with clear top/bottom insertion indicators, separate from dragging threads into folders) plus **`Move up`** / **`Move down`** actions in each folder's `⋯` / right-click menu, persisted in SQLite (`bot_folders.sort_order`) and synced live over `/api/bot/stream`.
+
 ## 0.28.1
 
 - **Live remote worker penetration for `/btw` (`src/server/btw.ts`, `src/server/suggestion-routes.ts`, `src/web/BtwCard.vue`)**:

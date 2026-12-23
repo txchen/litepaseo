@@ -33,7 +33,7 @@ import SystemNoticeCard from "./SystemNoticeCard.vue";
 import BotEventCard from "./BotEventCard.vue";
 import DispatchCard from "./DispatchCard.vue";
 import DispatchEventCard from "./DispatchEventCard.vue";
-import { parseBotEventCard } from "./bot-event-cards.ts";
+import { parseBotEventCard, type CompactionLinkState } from "./bot-event-cards.ts";
 import { prefs } from "./preferences.ts";
 import type { RewindMode } from "../shared/wire.ts";
 
@@ -44,7 +44,7 @@ const props = defineProps<{
   members?: ShallowRef<TimelineRow>[];
   work?: boolean;
   final: boolean;
-  compactionStatus?: "loading" | "completed";
+  compactionState?: CompactionLinkState;
   disclosureScope?: string;
   pinned?: boolean;
   onOpenDetails?: (seq: number, step: number, trigger: HTMLElement, file?: string) => void;
@@ -114,7 +114,7 @@ const dispatchCard = computed(() => {
   return eventId || splitAssistantDispatch(source).embeddedProtocol === source ? { kind: "event" as const, eventId } : null;
 });
 const botEventCard = computed(() =>
-  !dispatchCard.value ? parseBotEventCard(item.value, context?.value.scheduleRuns?.value) : null,
+  !dispatchCard.value ? parseBotEventCard(item.value, context?.value.scheduleRuns?.value, context?.value.compactions?.value) : null,
 );
 const isSystemCard = computed(() => !!dispatchCard.value || !!botEventCard.value);
 const userSegments = computed(() =>
@@ -302,7 +302,7 @@ async function copyMessage() {
     <DispatchEventCard v-if="dispatchCard?.kind === 'event'" :event-id="dispatchCard.eventId" :message-id="item.clientMessageId ?? item.messageId"
       :source="item.text" :expanded="expanded" :render-body="renderDispatchBody" @toggle="expand" />
     <DispatchCard v-else-if="dispatchCard" :card="dispatchCard" :images="userImages" :expanded="expanded" :render-body="renderDispatchBody" @toggle="expand" />
-    <BotEventCard v-else-if="botEventCard" :card="botEventCard" :compaction-status="compactionStatus" :expanded="expanded" @toggle="expand" />
+    <BotEventCard v-else-if="botEventCard" :card="botEventCard" :compaction-state="compactionState" :expanded="expanded" @toggle="expand" />
     <template v-else-if="userSegments">
       <div class="assistant-segments">
         <div v-if="userImages.length" class="bubble" tabindex="-1"><div class="user-images">

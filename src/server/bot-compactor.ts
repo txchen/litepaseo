@@ -26,11 +26,19 @@ interface AttemptHistory {
 }
 
 interface CompactingTurn {
+  workspaceId: string;
+  messageId: string;
   startedAt: number;
   sentAt: number | null;
   contextBefore: number;
   sawRunning: boolean;
   finishedAt: number | null;
+}
+
+interface PendingPostUsage {
+  workspaceId: string;
+  messageId: string;
+  contextBefore: number;
 }
 
 export interface BotAutoCompactorOptions {
@@ -79,6 +87,7 @@ export class BotAutoCompactor {
   private readonly inFlight = new Set<string>();
   private readonly history = new Map<string, AttemptHistory>();
   private readonly compacting = new Map<string, CompactingTurn>();
+  private readonly awaitingAfter = new Map<string, PendingPostUsage>();
   private readonly compactSupport = new Map<string, boolean>();
   private readonly stops: (() => void)[];
   private config: BotConfig | null = null;
@@ -100,6 +109,7 @@ export class BotAutoCompactor {
           this.cancel(key);
           this.history.delete(key);
           this.compacting.delete(key);
+          this.awaitingAfter.delete(key);
           return;
         }
         const activeCompact = this.compacting.get(key);
@@ -111,10 +121,21 @@ export class BotAutoCompactor {
             activeCompact.sawRunning = true;
           } else if (activeCompact.sawRunning && prev?.turnActive && !next.turnActive) {
             activeCompact.finishedAt = Date.now();
+            this.store.updateBotCompaction(activeCompact.workspaceId, activeCompact.messageId, { completedAt: activeCompact.finishedAt });
           } else if (!activeCompact.sawRunning && !next.turnActive && next.contextUsed != null && next.contextUsed < activeCompact.contextBefore) {
             // Fast/in-place compaction completed without an observed turnActive snapshot.
             activeCompact.finishedAt = Date.now();
+            this.store.updateBotCompaction(activeCompact.workspaceId, activeCompact.messageId, {
+              completedAt: activeCompact.finishedAt,
+              contextAfter: next.contextUsed,
+            });
+            this.awaitingAfter.delete(key);
           }
+        }
+        const pendingAfter = this.awaitingAfter.get(key);
+        if (pendingAfter && next.contextUsed != null && next.contextUsed < pendingAfter.contextBefore) {
+          this.store.updateBotCompaction(pendingAfter.workspaceId, pendingAfter.messageId, { contextAfter: next.contextUsed });
+          this.awaitingAfter.delete(key);
         }
         if (hosts.botAgents.get(key)) this.evaluate(next);
       }),
@@ -148,6 +169,7 @@ export class BotAutoCompactor {
     if (!next) {
       this.history.clear();
       this.compacting.clear();
+      this.awaitingAfter.clear();
       return;
     }
     this.scan();
@@ -159,6 +181,7 @@ export class BotAutoCompactor {
     for (const key of [...this.timers.keys()]) this.cancel(key);
     this.history.clear();
     this.compacting.clear();
+    this.awaitingAfter.clear();
     this.compactSupport.clear();
     for (const stop of this.stops) stop();
   }
@@ -181,7 +204,15 @@ export class BotAutoCompactor {
     const threshold = effectiveBotAutoCompactThreshold(config.autoCompactTokens, agent.contextMax);
     if (threshold === null || agent.contextUsed == null) return { ready: false };
 
-    const prior = this.history.get(agent.key);
+    let prior = this.history.get(agent.key);
+    if (!prior) {
+      const persisted = this.store.botThreadCompactions(agent.workspaceId).find(r => r.agentId === agent.id);
+      if (persisted && persisted.contextAfter === null && persisted.contextBefore === agent.contextUsed) {
+        prior = { attemptedAt: persisted.startedAt, contextAtAttempt: persisted.contextBefore, droppedBelow: false, failures: 0 };
+        this.history.set(agent.key, prior);
+        this.awaitingAfter.set(agent.key, { workspaceId: agent.workspaceId, messageId: persisted.messageId, contextBefore: persisted.contextBefore });
+      }
+    }
     if (prior && agent.contextUsed < threshold) prior.droppedBelow = true;
     if (agent.contextUsed < threshold) return { ready: false };
 
@@ -285,11 +316,31 @@ export class BotAutoCompactor {
         const messageId = `${BOT_AUTO_COMPACT_MESSAGE_PREFIX}${randomUUID()}`;
         const contextAtAttempt = live.contextUsed!;
         const prior = this.history.get(key);
-        const turn: CompactingTurn = { startedAt: Date.now(), sentAt: null, contextBefore: contextAtAttempt, sawRunning: false, finishedAt: null };
+        const startedAt = Date.now();
+        const turn: CompactingTurn = {
+          workspaceId: live.workspaceId!,
+          messageId,
+          startedAt,
+          sentAt: null,
+          contextBefore: contextAtAttempt,
+          sawRunning: false,
+          finishedAt: null,
+        };
         this.compacting.set(key, turn);
         try {
           await driver.sendAgentMessage(live.id, BOT_AUTO_COMPACT_PROMPT, { messageId, activeTurnBehavior: "queue" });
           turn.sentAt = Date.now();
+          this.store.recordBotCompaction(live.workspaceId!, {
+            messageId,
+            agentId: live.id,
+            contextBefore: contextAtAttempt,
+            contextMax: live.contextMax ?? null,
+            threshold: finalCheck.threshold,
+            contextAfter: null,
+            startedAt,
+            completedAt: null,
+          });
+          this.awaitingAfter.set(key, { workspaceId: live.workspaceId!, messageId, contextBefore: contextAtAttempt });
           this.history.set(key, {
             attemptedAt: Date.now(),
             contextAtAttempt,

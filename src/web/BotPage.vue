@@ -6,6 +6,7 @@ import {
   type AgentSummary,
   type Board,
   type BoardCard,
+  type BotCompactionRecord,
   type BotLaunch,
   type BotThreadScheduleRun,
   type HostState,
@@ -172,25 +173,33 @@ function rewind(messageId: string, text: string, mode: RewindMode) {
 }
 const openDispatch = (key: string) => emit("open", key);
 const scheduleRuns = shallowRef<ReadonlyMap<string, BotThreadScheduleRun>>(new Map());
+const compactions = shallowRef<ReadonlyMap<string, BotCompactionRecord>>(new Map());
 let scheduleRunsSeq = 0;
-watch([() => thread.value?.workspaceId ?? null, schedules], ([ws]) => {
+watch([() => thread.value?.workspaceId ?? null, schedules, () => active.value?.contextUsed ?? null], ([ws]) => {
   const seq = ++scheduleRunsSeq;
   if (!ws || !config.value?.enabled) {
     if (scheduleRuns.value.size) scheduleRuns.value = new Map();
+    if (compactions.value.size) compactions.value = new Map();
     return;
   }
-  void props.api(`/bot/threads/${encodeURIComponent(ws)}/schedule-runs`).then((data: { items?: BotThreadScheduleRun[] }) => {
+  void props.api(`/bot/threads/${encodeURIComponent(ws)}/schedule-runs`).then((data: {
+    items?: BotThreadScheduleRun[];
+    compactions?: BotCompactionRecord[];
+  }) => {
     if (disposed || seq !== scheduleRunsSeq) return;
-    const map = new Map<string, BotThreadScheduleRun>();
-    for (const item of data.items ?? []) map.set(item.messageId, item);
-    scheduleRuns.value = map;
+    const runMap = new Map<string, BotThreadScheduleRun>();
+    for (const item of data.items ?? []) runMap.set(item.messageId, item);
+    scheduleRuns.value = runMap;
+    const compactMap = new Map<string, BotCompactionRecord>();
+    for (const item of data.compactions ?? []) compactMap.set(item.messageId, item);
+    compactions.value = compactMap;
   }).catch(() => {});
 }, { immediate: true });
 const context = computed<TimelineContext>(() => {
   const a = active.value;
   return { base: a ? "/api" + agentPath(a) : "", cwd: a?.cwd ?? "", workspace: config.value?.botCwd,
     session: a?.key, localHost: !!host.value?.local, rewindModes: a?.rewind, rewinding, rewind,
-    dispatches, scheduleRuns, openDispatch,
+    dispatches, scheduleRuns, compactions, openDispatch,
     loadDispatchEvent: a?.workspaceId ? (id, messageId, reports) => {
       const query = new URLSearchParams({ botHostId: a.hostId, botWorkspaceId: a.workspaceId!, botAgentId: a.id, messageId });
       if (reports) query.set("reports", "1");

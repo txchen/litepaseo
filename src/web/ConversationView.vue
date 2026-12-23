@@ -1103,7 +1103,7 @@ defineExpose({
             <span>{{ dateDividers.get(r.seqStart) }}</span>
           </div>
           <TimelineRowView :work="r.work" :entry="r.row" :members="r.members" :final="r.work ? settledBlock(r) : r.seqStart !== lastTimelineSeq || settled"
-            :compaction-status="compactionLinks.states.get(r.seqStart)"
+            :compaction-state="compactionLinks.states.get(r.seqStart)"
             :disclosure-scope="agent.key + ':' + store.epoch" :data-seq-start="r.seqStart"
             :class="{ 'is-details-active': activeBlock?.seqStart === r.seqStart }"
             :on-open-details="openBlock" :pinned="pinned" :on-toggle-pin="togglePin"

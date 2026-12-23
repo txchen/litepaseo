@@ -141,7 +141,7 @@ export function registerBotRoutes(app: App, ctx: RouteContext, bot: BotManager) 
     const ws = c.req.param("ws");
     const thread = store.botThread(ws);
     if (!thread || thread.hostId !== bot.enabled().hostId || thread.deletedAt) throw new HttpError(404, "Bot thread not found.");
-    return c.json({ items: store.botThreadScheduleRuns(ws) });
+    return c.json({ items: store.botThreadScheduleRuns(ws), compactions: store.botThreadCompactions(ws) });
   });
   app.get("/api/bot/dispatches", c => {
     const { botWorkspaceId, activeOnly, limit, offset } = z.object({ botWorkspaceId: name.optional(),

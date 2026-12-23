@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { BOT_SCHEDULE_MESSAGE_PREFIX, type Board, type BoardCard as Card, type CardComment, type BotConfig, type BotThread, type BotSchedule, type BotScheduleRun, type BotThreadScheduleRun, type BotDispatchEvent, type DispatchAttempt } from "../shared/wire.ts";
+import { BOT_SCHEDULE_MESSAGE_PREFIX, type Board, type BoardCard as Card, type CardComment, type BotConfig, type BotThread, type BotSchedule, type BotScheduleRun, type BotThreadScheduleRun, type BotCompactionRecord, type BotDispatchEvent, type DispatchAttempt } from "../shared/wire.ts";
 export type { Card, CardComment };
 export interface Host {
   id: string;
@@ -277,6 +277,29 @@ export class Store {
       WHERE r.bot_workspace_id=? AND r.message_id IS NOT NULL
       ORDER BY r.started_at DESC, r.rowid DESC LIMIT 200`)
       .all(workspaceId) as unknown as BotThreadScheduleRun[];
+  }
+  botThreadCompactions(workspaceId: string): BotCompactionRecord[] {
+    const raw = this.setting(`bot-compactions:${workspaceId}`);
+    if (!raw) return [];
+    try {
+      const list = JSON.parse(raw);
+      return Array.isArray(list) ? list as BotCompactionRecord[] : [];
+    } catch {
+      return [];
+    }
+  }
+  recordBotCompaction(workspaceId: string, record: BotCompactionRecord) {
+    const list = this.botThreadCompactions(workspaceId).filter(r => r.messageId !== record.messageId);
+    list.unshift(record);
+    this.setSetting(`bot-compactions:${workspaceId}`, JSON.stringify(list.slice(0, 50)));
+  }
+  updateBotCompaction(workspaceId: string, messageId: string, patch: Partial<Pick<BotCompactionRecord, "contextAfter" | "completedAt">>) {
+    const list = this.botThreadCompactions(workspaceId);
+    const target = list.find(r => r.messageId === messageId);
+    if (!target) return false;
+    Object.assign(target, patch);
+    this.setSetting(`bot-compactions:${workspaceId}`, JSON.stringify(list));
+    return true;
   }
   runningBotSchedules() {
     return this.db.prepare(`${scheduleRunSelect} WHERE outcome='running'`).all() as unknown as BotScheduleRun[];

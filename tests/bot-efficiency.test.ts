@@ -115,12 +115,17 @@ test("BotAutoCompactor debounces idle Bot threads, checks commands/queue, and en
   await delay(60);
   assert.equal(bot.state.sends.length, 0);
 
-  // Clearing queue and re-triggering compacts with the lp-autocompact prefix.
+  // Clearing queue and re-triggering compacts with the lp-autocompact prefix and records compaction telemetry.
   bot.driver.listAgentQueue = origQueue;
   bot.agent(agentId, workspaceId, { status: "idle", lastUsage: { contextWindowUsedTokens: 181_000, contextWindowMaxTokens: 1_000_000 } });
   await until(() => bot.state.sends.length === 1);
   assert.equal(bot.state.sends[0].text, BOT_AUTO_COMPACT_PROMPT);
   assert.match(bot.state.sends[0].options.messageId, new RegExp(`^${BOT_AUTO_COMPACT_MESSAGE_PREFIX}`));
+  const recorded = store.botThreadCompactions(workspaceId);
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].contextBefore, 181_000);
+  assert.equal(recorded[0].threshold, 160_000);
+  assert.equal(recorded[0].contextAfter, null);
 
   // Hysteresis: staying slightly above threshold (< +30K) must NOT loop even after cooldown.
   await delay(90);
@@ -128,8 +133,9 @@ test("BotAutoCompactor debounces idle Bot threads, checks commands/queue, and en
   await delay(70);
   assert.equal(bot.state.sends.length, 1);
 
-  // Dropping below threshold resets hysteresis; growing back above triggers a second compact.
+  // Dropping below threshold resets hysteresis AND backfills contextAfter on the persisted compaction record.
   bot.agent(agentId, workspaceId, { status: "idle", lastUsage: { contextWindowUsedTokens: 45_000, contextWindowMaxTokens: 1_000_000 } });
+  assert.equal(store.botThreadCompactions(workspaceId)[0].contextAfter, 45_000);
   await delay(20);
   bot.agent(agentId, workspaceId, { status: "idle", lastUsage: { contextWindowUsedTokens: 170_000, contextWindowMaxTokens: 1_000_000 } });
   await until(() => bot.state.sends.length === 2);
@@ -393,21 +399,41 @@ test("Notifier preserves preceding turn-done push across auto-compact, suppresse
 });
 
 test("parseBotEventCard, linkCompactionRows and summarizeOutlinePreview classify compact and scheduled turns", () => {
+  const compactions = new Map([
+    [`${BOT_AUTO_COMPACT_MESSAGE_PREFIX}1`, {
+      messageId: `${BOT_AUTO_COMPACT_MESSAGE_PREFIX}1`,
+      agentId,
+      contextBefore: 165_000,
+      contextMax: 1_048_576,
+      threshold: 160_000,
+      contextAfter: 38_000,
+      startedAt: 1000,
+      completedAt: 75_000,
+    }],
+  ]);
   const autoCard = parseBotEventCard({
     type: "user_message",
     clientMessageId: `${BOT_AUTO_COMPACT_MESSAGE_PREFIX}1`,
     text: BOT_AUTO_COMPACT_PROMPT,
+  }, undefined, compactions);
+  assert.deepEqual(autoCard, {
+    kind: "compact",
+    auto: true,
+    customInstructions: "",
+    contextBefore: 165_000,
+    contextAfter: 38_000,
+    contextMax: 1_048_576,
+    threshold: 160_000,
+    durationMs: 74_000,
   });
-  assert.ok(autoCard?.kind === "compact" && autoCard.auto);
-  assert.match(autoCard.instructions, /Preserve active dispatch IDs/);
 
   const manualCard = parseBotEventCard({ type: "user_message", text: "/compact Keep test notes" });
-  assert.deepEqual(manualCard, { kind: "compact", auto: false, instructions: "Keep test notes" });
+  assert.deepEqual(manualCard, { kind: "compact", auto: false, customInstructions: "Keep test notes" });
 
   const runs = new Map([
     ["legacy-uuid", {
       id: "r1", scheduleId: "s1", scheduleName: "sync-cpp2cs", cron: "@once 2026-12-22T21:58:00Z",
-      messageId: "legacy-uuid", outcome: "completed" as const, scheduledFor: 1, startedAt: 1, endedAt: 2,
+      messageId: "legacy-uuid", outcome: "completed" as const, scheduledFor: 1, startedAt: 1000, endedAt: 16_000,
     }],
   ]);
   const schedCard = parseBotEventCard({ type: "user_message", clientMessageId: "legacy-uuid", text: "8-minute check-in:\ncheck CI" }, runs);
@@ -416,6 +442,7 @@ test("parseBotEventCard, linkCompactionRows and summarizeOutlinePreview classify
     name: "sync-cpp2cs",
     cadence: "One-time",
     outcome: "completed",
+    durationMs: 15_000,
     prompt: "8-minute check-in:\ncheck CI",
     preview: "8-minute check-in: check CI",
   });
@@ -425,14 +452,14 @@ test("parseBotEventCard, linkCompactionRows and summarizeOutlinePreview classify
   assert.equal(prefixOnly?.kind, "schedule");
   assert.equal(parseBotEventCard({ type: "user_message", text: "Normal human question" }), null);
 
-  const row = (seqStart: number, item: { type: string; [key: string]: unknown }) => ({
-    seqStart, seqEnd: seqStart, timestamp: "2026-12-22T00:00:00.000Z", provider: "pi", item,
+  const row = (seqStart: number, item: { type: string; [key: string]: unknown }, ts = "2026-12-22T00:00:00.000Z") => ({
+    seqStart, seqEnd: seqStart, timestamp: ts, provider: "pi", item,
   });
   const linked = linkCompactionRows([
     row(1, { type: "compaction", status: "completed" }), // standalone overflow compaction: NOT absorbed
-    row(2, { type: "user_message", clientMessageId: `${BOT_AUTO_COMPACT_MESSAGE_PREFIX}2`, text: BOT_AUTO_COMPACT_PROMPT }),
-    row(3, { type: "compaction", status: "loading" }),
-    row(4, { type: "compaction", status: "completed" }),
+    row(2, { type: "user_message", clientMessageId: `${BOT_AUTO_COMPACT_MESSAGE_PREFIX}2`, text: BOT_AUTO_COMPACT_PROMPT }, "2026-12-22T00:00:00.000Z"),
+    row(3, { type: "compaction", status: "loading" }, "2026-12-22T00:00:01.000Z"),
+    row(4, { type: "compaction", status: "completed" }, "2026-12-22T00:01:15.000Z"),
     row(5, { type: "assistant_message", text: "next reply" }),
     row(6, { type: "compaction", status: "completed" }), // standalone after assistant: NOT absorbed
   ]);
@@ -440,13 +467,13 @@ test("parseBotEventCard, linkCompactionRows and summarizeOutlinePreview classify
   assert.equal(linked.absorbed.has(3), true);
   assert.equal(linked.absorbed.has(4), true);
   assert.equal(linked.absorbed.has(6), false);
-  assert.equal(linked.states.get(2), "completed");
+  assert.deepEqual(linked.states.get(2), { status: "completed", durationMs: 75_000 });
 
   assert.equal(summarizeOutlinePreview(BOT_AUTO_COMPACT_PROMPT), "Auto-compact");
   assert.equal(summarizeOutlinePreview("/compact focus"), "Compact context");
 });
 
-test("GET /api/bot/threads/:ws/schedule-runs exposes thread schedule runs with lp-schedule messageId prefix", async t => {
+test("GET /api/bot/threads/:ws/schedule-runs exposes thread schedule runs and compaction records", async t => {
   const { http, store } = await fixture(t);
   const now = Date.now();
   store.saveBotSchedule({
@@ -458,6 +485,16 @@ test("GET /api/bot/threads/:ws/schedule-runs exposes thread schedule runs with l
   const claim = store.claimBotSchedule("sched-1", now, now + 900_000, now)!;
   assert.match(claim.messageId, new RegExp(`^${BOT_SCHEDULE_MESSAGE_PREFIX}`));
   store.bindBotScheduleRun(claim.id, workspaceId, agentId);
+  store.recordBotCompaction(workspaceId, {
+    messageId: `${BOT_AUTO_COMPACT_MESSAGE_PREFIX}rec1`,
+    agentId,
+    contextBefore: 170_000,
+    contextMax: 1_000_000,
+    threshold: 160_000,
+    contextAfter: 40_000,
+    startedAt: now,
+    completedAt: now + 60_000,
+  });
 
   const res = await http(`/bot/threads/${workspaceId}/schedule-runs`);
   assert.equal(res.status, 200);
@@ -466,6 +503,9 @@ test("GET /api/bot/threads/:ws/schedule-runs exposes thread schedule runs with l
   assert.equal(body.items[0].messageId, claim.messageId);
   assert.equal(body.items[0].scheduleName, "ci-check");
   assert.equal(body.items[0].cron, "@every 15m");
+  assert.equal(body.compactions.length, 1);
+  assert.equal(body.compactions[0].contextBefore, 170_000);
+  assert.equal(body.compactions[0].contextAfter, 40_000);
 
   assert.equal((await http("/bot/threads/wks_missing/schedule-runs")).status, 404);
 });

@@ -256,6 +256,16 @@ export interface BotThreadScheduleRun {
   startedAt: number;
   endedAt: number | null;
 }
+export interface BotCompactionRecord {
+  messageId: string;
+  agentId: string;
+  contextBefore: number;
+  contextMax: number | null;
+  threshold: number;
+  contextAfter: number | null;
+  startedAt: number;
+  completedAt: number | null;
+}
 export function scheduleAlert(s: BotSchedule) {
   if (s.status !== "paused") return null;
   switch (s.pauseReason) {

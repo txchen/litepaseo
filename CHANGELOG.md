@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.3
+
+- **On-demand Lazy-Loaded Diagnostics Panel (`GET /api/diagnostics`, `DiagnosticsDialog.vue`, `HostsPage.vue`)**:
+  - Added a bounded in-memory ring buffer (`SlowOpenBuffer`, last 20 entries) capturing recent `timeline_slow` and `timeline_slow_client` events alongside existing service logging, plus active directory SSE stream and timeline view/watcher summary metrics and host connection/reconnect-backoff status on an authenticated, secret-free `GET /api/diagnostics` endpoint.
+  - Added a lazy-loaded native `<dialog>` **Diagnostics** modal accessible from **Hosts** (`defineAsyncComponent`, zero impact on initial boot bundle, no background polling) with manual **Refresh**, **Copy JSON**, and a container-responsive slow-open timings table.
+
 ## 0.28.2
 
 - **Reorderable Bot Thread Folders (`BotThreadList.vue`, `BotFolderMenu.vue`, `POST /api/bot/folders/reorder`)**:

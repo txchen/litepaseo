@@ -1,3 +1,31 @@
+import type { SlowOpenDiagnostic } from "../shared/wire.ts";
+
+export const SLOW_OPEN_BUFFER_LIMIT = 20;
+
+/** Bounded in-memory ring buffer for recent slow conversation open events. */
+export class SlowOpenBuffer {
+  private readonly items: SlowOpenDiagnostic[] = [];
+  private readonly limit: number;
+
+  constructor(limit = SLOW_OPEN_BUFFER_LIMIT) {
+    this.limit = Math.max(1, limit);
+  }
+
+  push(entry: SlowOpenDiagnostic) {
+    if (this.items.length >= this.limit) this.items.shift();
+    this.items.push(entry);
+  }
+
+  /** Newest entries first. */
+  recent(): SlowOpenDiagnostic[] {
+    return [...this.items].reverse();
+  }
+
+  get size() {
+    return this.items.length;
+  }
+}
+
 /** Classify untrusted SDK failures without copying URLs, credentials or remote text into logs/UI. */
 export function connectionProblem(value: unknown): { code: string; message: string } {
   const e = value as { reason?: unknown; failureCode?: unknown; message?: unknown; code?: unknown } | null;

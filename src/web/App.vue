@@ -818,6 +818,7 @@ function onGlobalKey(event: KeyboardEvent) {
   }
   const mod = event.metaKey || event.ctrlKey;
   if (mod && event.key.toLowerCase() === "k" && authenticated.value) {
+    if (document.querySelector("dialog:modal") || (dialogOpen() && !commandCenterOpen.value)) return;
     event.preventDefault();
     commandCenterOpen.value = !commandCenterOpen.value;
     return;

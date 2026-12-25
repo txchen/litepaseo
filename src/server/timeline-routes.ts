@@ -309,7 +309,9 @@ export function registerTimelineRoutes(app: App, { store, hosts, streamValidity,
       pageAgeMs: long.optional(), backgroundMs: long.optional(), visibleForMs: ms.optional(),
       version: z.string().max(40).optional(),
     }).strict().parse(await c.req.json());
-    logEvent("timeline_slow_client", input);
+    const time = logEvent("timeline_slow_client", input);
+    const { arrivals: _arrivals, ...fields } = input;
+    hosts.recordSlowOpen({ time, event: "timeline_slow_client", ...fields });
     return c.json({ ok: true });
   });
 }

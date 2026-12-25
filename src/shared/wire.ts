@@ -143,6 +143,62 @@ export interface HostDiagnostic {
   attempt?: number;
   error?: { code: string; message: string };
 }
+export interface SlowOpenDiagnostic {
+  time: string;
+  event: "timeline_slow" | "timeline_slow_client";
+  hostId: string;
+  agentId: string;
+  subagentId?: string;
+  totalMs: number | null;
+  fetchMs?: number | null;
+  subscribeMs?: number | null;
+  connectedMs?: number | null;
+  firstByteMs?: number | null;
+  rowsMs?: number | null;
+  renderMs?: number | null;
+  via?: "latest" | "stream";
+  kind?: "view" | "join";
+  connectionAtStart?: string | null;
+  protocol?: string | null;
+  encoding?: string | null;
+  maxGapMs?: number;
+  maxGapEndMs?: number | null;
+  chunks?: number;
+  characters?: number;
+  lastChunkMs?: number | null;
+  attempts?: number;
+  failures?: number;
+  hidden?: boolean;
+  engine?: string;
+  os?: string;
+  standalone?: boolean;
+  pageAgeMs?: number | null;
+  backgroundMs?: number | null;
+  visibleForMs?: number | null;
+  version?: string;
+}
+export interface DiagnosticsHostSummary {
+  id: string;
+  label: string;
+  state: string;
+  version: string | null;
+  diagnostic?: HostDiagnostic;
+}
+export interface DiagnosticsReport {
+  generatedAt: string;
+  version: string;
+  uptimeSeconds: number;
+  hosts: DiagnosticsHostSummary[];
+  streams: {
+    directory: number;
+    timelineViews: number;
+    watchedTimelines: number;
+    timelineWatchers: number;
+    loadingTimelines: number;
+    failedTimelines: number;
+  };
+  slowOpens: SlowOpenDiagnostic[];
+}
 export interface HostState {
   serverId?: string;
   toolPolicyEvaluation?: boolean;

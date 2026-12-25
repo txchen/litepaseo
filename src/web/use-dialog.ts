@@ -11,7 +11,7 @@ const FOCUSABLE =
 const stack: object[] = [];
 
 /** True while any modal dialog is open: page shortcuts stay quiet. */
-export const dialogOpen = () => stack.length > 0;
+export const dialogOpen = () => stack.length > 0 || (typeof document !== "undefined" && !!document.querySelector("dialog:modal"));
 
 export function focusables(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0);

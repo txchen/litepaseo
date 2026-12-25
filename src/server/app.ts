@@ -21,6 +21,7 @@ import { streamEncoding } from "./sse.ts";
 import type { Store } from "./store.ts";
 import { UsageService } from "./usage.ts";
 import { VERSION } from "./version.ts";
+import type { DiagnosticsReport } from "../shared/wire.ts";
 import { ViewingPresence } from "./viewing-presence.ts";
 import { HttpError, type Env, type RouteContext } from "./route-context.ts";
 import { apiAuth, registerAuthRoutes } from "./auth-routes.ts";
@@ -155,6 +156,25 @@ export function createApp(store: Store, hosts: Hosts, token: string | (() => str
   app.get("/api/health", (c) => c.json({ ok: true, version: VERSION, waiting: notifier.waitingCount }));
   registerAuthRoutes(app, ctx, { notifier, presence, localOrigin: options.localOrigin, instanceName: () => instanceName(store) });
   const directory = registerDirectoryRoutes(app, ctx, botManager);
+  app.get("/api/diagnostics", (c) =>
+    c.json({
+      generatedAt: new Date().toISOString(),
+      version: VERSION,
+      uptimeSeconds: Math.round(process.uptime()),
+      hosts: store.hosts().map((h) => ({
+        id: h.id,
+        label: h.label,
+        state: hosts.state(h.id),
+        version: hosts.clients.get(h.id)?.driver.getLastServerInfoMessage?.()?.version ?? null,
+        ...(hosts.diagnostic(h.id) ? { diagnostic: hosts.diagnostic(h.id) } : {}),
+      })),
+      streams: {
+        directory: directory.openStreams(),
+        ...hosts.timelineSummary(),
+      },
+      slowOpens: hosts.recentSlowOpens(),
+    } satisfies DiagnosticsReport),
+  );
   registerBotRoutes(app, ctx, botManager);
   registerAgentRoutes(app, ctx);
   registerTimelineRoutes(app, ctx);

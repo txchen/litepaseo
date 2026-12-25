@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { defineAsyncComponent, ref } from "vue";
 import type { HostState } from "../shared/wire.ts";
 import { confirmAction } from "./confirm.ts";
 import Icon from "./Icon.vue";
 import type { Api } from "./use-api.ts";
+
+const DiagnosticsDialog = defineAsyncComponent(() => import("./DiagnosticsDialog.vue"));
 
 /** The Paseo daemons this console connects to: their state, settings, removal, and adding one. */
 const props = defineProps<{
@@ -16,6 +18,7 @@ const props = defineProps<{
 const emit = defineEmits<{ back: []; settings: [host: HostState] }>();
 
 const editing = ref("");
+const diagnosticsOpen = ref(false);
 const currentPassword = ref("");
 const password = ref("");
 const changeDaemon = ref(false);
@@ -56,14 +59,17 @@ async function removeHost(host: HostState) {
 
 <template>
   <section class="page">
-    <header class="page-head">
+    <header class="page-head hosts-head">
       <button class="icon-btn back" aria-label="Back" @click="emit('back')">
         <Icon name="back" :size="18" />
       </button>
-      <div>
+      <div class="grow">
         <h1>Hosts</h1>
         <p class="subtle">Paseo daemons this console connects to. Secrets stay on this server.</p>
       </div>
+      <button type="button" class="btn btn-outline" @click="diagnosticsOpen = true">
+        <Icon name="activity" :size="15" /> Diagnostics
+      </button>
     </header>
     <div class="page-body">
       <div class="card">
@@ -146,10 +152,12 @@ async function removeHost(host: HostState) {
         </div>
       </form>
     </div>
+    <DiagnosticsDialog v-if="diagnosticsOpen" :api="api" @close="diagnosticsOpen = false" />
   </section>
 </template>
 
 <style scoped>
+.hosts-head { flex-wrap: wrap; }
 .host-row { flex-wrap: wrap; }
 .host-row .grow { min-width: 100px; }
 </style>

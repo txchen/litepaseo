@@ -1,10 +1,10 @@
 import { HostQueueWatcher } from "./host-queue.ts";
 import { notifyListeners } from "./listeners.ts";
-import { connectionProblem } from "./diagnostics.ts";
+import { connectionProblem, SlowOpenBuffer } from "./diagnostics.ts";
 import { createLeanHostClient } from "@getpaseo/client/node/lean";
 import { createPaseoApi } from "@getpaseo/client";
 import type { Host } from "./store.ts";
-import type { BotConfig, AgentState, AgentSummary, EmptyProjectSummary, WorkspaceSummary, HostDiagnostic, TimelineOp } from "../shared/wire.ts";
+import type { BotConfig, AgentState, AgentSummary, EmptyProjectSummary, WorkspaceSummary, HostDiagnostic, SlowOpenDiagnostic, TimelineOp } from "../shared/wire.ts";
 import { VersionedCollection } from "./versioned-collection.ts";
 import { deriveWorkspaceAgentState, HostDirectory, HostWorkspaces, type BotEntry, type DirectoryDriver, type ProjectUpdatePayload, type Transition } from "./host-directory.ts";
 import { TimelineView, type TimelineDriver, type TimelineResume } from "./timeline-view.ts";
@@ -122,6 +122,7 @@ export class Hosts {
   readonly emptyProjects = new VersionedCollection<EmptyProjectSummary>();
   readonly clients = new Map<string, Client>();
   private readonly diagnostics = new Map<string, HostDiagnostic>();
+  private readonly slowOpens = new SlowOpenBuffer();
   private readonly labels = new Map<string, string>();
   private readonly timelines = new Map<
     string,
@@ -279,6 +280,35 @@ export class Hosts {
 
   diagnostic(id: string) { return this.diagnostics.get(id); }
 
+  recordSlowOpen(entry: SlowOpenDiagnostic) {
+    this.slowOpens.push(entry);
+  }
+
+  recentSlowOpens(): SlowOpenDiagnostic[] {
+    return this.slowOpens.recent();
+  }
+
+  timelineSummary() {
+    let watchedTimelines = 0;
+    let timelineWatchers = 0;
+    let loadingTimelines = 0;
+    let failedTimelines = 0;
+    for (const { view } of this.timelines.values()) {
+      const count = view.watcherCount;
+      if (count > 0) watchedTimelines++;
+      timelineWatchers += count;
+      if (view.status === "loading") loadingTimelines++;
+      else if (view.status === "failed") failedTimelines++;
+    }
+    return {
+      timelineViews: this.timelines.size,
+      watchedTimelines,
+      timelineWatchers,
+      loadingTimelines,
+      failedTimelines,
+    };
+  }
+
   private noteFailure(id: string, failure: unknown) {
     const error = connectionProblem(failure);
     const previous = this.diagnostics.get(id) ?? {};
@@ -411,7 +441,9 @@ export class Hosts {
       const view = new TimelineView(driver, agentId, (report) => {
         if (report.totalMs < SLOW_TIMELINE_MS) return;
         // Which layer a slow open spent its time in; no conversation content.
-        logEvent("timeline_slow", { hostId, agentId, ...(subagentId ? { subagentId } : {}), connectionAtStart: connection ?? null, ...report });
+        const fields = { hostId, agentId, ...(subagentId ? { subagentId } : {}), connectionAtStart: connection ?? null, ...report };
+        const time = logEvent("timeline_slow", fields);
+        this.recordSlowOpen({ time, event: "timeline_slow", ...fields });
       });
       const agent = subagentId ? undefined : this.findAgent(key);
       const running = subagentId

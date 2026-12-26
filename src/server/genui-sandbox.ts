@@ -180,8 +180,17 @@ input, select, textarea {
   function mount(html, theme, options) {
     if (mounted) return;
     mounted = true;
-    var parsed = new DOMParser().parseFromString(String(html || ""), "text/html");
     preview = options.preview === true;
+    if (!preview && options.images) {
+      var urls = options.images.map(function (blob) { return blob && URL.createObjectURL(blob); });
+      window.addEventListener("pagehide", function (event) {
+        if (!event.persisted) urls.forEach(function (url) { if (url) URL.revokeObjectURL(url); });
+      });
+      html = html.map(function (part) {
+        return typeof part === "number" ? urls[part] || "data:," : part;
+      }).join("");
+    }
+    var parsed = new DOMParser().parseFromString(String(html || ""), "text/html");
     if (preview) {
       document.title = parsed.title;
       document.getElementById("lp-base").textContent = options.svg

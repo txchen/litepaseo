@@ -15,6 +15,7 @@ const port = await findFreePort();
 const env = isolatedCliEnv(directory, { port });
 const run = (c) => execFileSync(process.execPath, [resolve("dist/server/cli.mjs"), c], { env, encoding: "utf8", timeout: 15000 });
 
+const tinyPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=", "base64");
 const probeHtml = `<!doctype html>
 <head><title>Probe</title><style>#probe-html{color:rgb(1,2,3)}</style></head>
 <body><button id="probe-html" onclick="this.textContent=[litepaseo.draft('bad'),litepaseo.send('bad')]">Test</button></body>`;
@@ -89,6 +90,7 @@ const extensionRows = [
     '```app title="Sandbox Probe"',
     '<div id="probe-box"><span id="origin-status">checking</span><span id="dcl-status">pending</span><span id="tpl-status"></span><span id="count-val">0</span><button id="inc-btn">+1</button><button id="draft-btn">Draft</button><button id="send-btn">Send</button></div>',
     '<template id="probe-tpl"><b>tpl-ok</b></template>',
+    '<img id="cover" src="lp-image:///tmp/cover.png"><img hidden id="missing" src="lp-image://missing.png">',
     '<script>',
     'var isolated = window.origin === "null";',
     'try { void window.parent.document.cookie; isolated = false; } catch (e) {}',
@@ -103,8 +105,12 @@ const extensionRows = [
     'document.addEventListener("DOMContentLoaded", function () { document.getElementById("dcl-status").textContent = "dcl-ok"; });',
     'var tpl = document.getElementById("probe-tpl");',
     'if (tpl && tpl.content && tpl.content.textContent.trim() === "tpl-ok") document.getElementById("tpl-status").textContent = "tpl-preserved";',
+    'var covers = ["lp-image:///tmp/cover.png", "lp-image://docs/second%20cover.png"];',
     'var n = 0;',
-    'document.getElementById("inc-btn").addEventListener("click", function () { n += 1; document.getElementById("count-val").textContent = String(n); });',
+    'document.getElementById("inc-btn").addEventListener("click", function () {',
+    '  n += 1; document.getElementById("count-val").textContent = String(n);',
+    '  document.getElementById("cover").src = covers[n % covers.length];',
+    '});',
     'document.getElementById("draft-btn").addEventListener("click", function () { window.litepaseo.draft("Draft from sandbox"); });',
     'document.getElementById("send-btn").addEventListener("click", function () { window.litepaseo.send("Send from sandbox"); });',
     '</script>',
@@ -316,7 +322,12 @@ try {
   });
 
   await page.route("**/api/hosts/alpha/fs/raw?**", route => route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="100%" height="100%" fill="#408080"/></svg>'}));
-  await page.route("**/api/hosts/alpha/agents/a1/image?**", route => route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1600"><rect width="100%" height="100%" fill="#408080"/></svg>'}));
+  await page.route("**/api/hosts/alpha/agents/a1/image?**", route => {
+    const path = new URL(route.request().url()).searchParams.get("path");
+    if (path === "missing.png") return route.fulfill({ status: 404 });
+    if (path === "/tmp/cover.png" || path === "docs/second cover.png") return route.fulfill({ contentType: "image/png", body: tinyPng });
+    return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1600"><rect width="100%" height="100%" fill="#408080"/></svg>' });
+  });
   await page.route("**/fixture-image.png*", route => {
     const shape = new URL(route.request().url()).searchParams.get('shape');
     const [width,height] = shape === 'tall' ? [600,2400] : shape === 'wide' ? [2400,400] : [1600,1600];
@@ -1235,7 +1246,7 @@ try {
   await page.waitForTimeout(300);
 
   // Incompatibility is not an upload failure; cancellation restores readiness.
-  await page.getByLabel("Choose attachments").setInputFiles({ name: "tiny.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=", "base64") });
+  await page.getByLabel("Choose attachments").setInputFiles({ name: "tiny.png", mimeType: "image/png", buffer: tinyPng });
   await page.locator('.attachment-item[data-state="ready"]').waitFor();
   await openModels();
   await page.getByLabel("Search models").fill("gpt");
@@ -2014,7 +2025,16 @@ try {
   await genuiFrame.locator("#dcl-status", { hasText: "dcl-ok" }).waitFor();
   await genuiFrame.locator("#tpl-status", { hasText: "tpl-preserved" }).waitFor();
   assert.equal(await page.getByRole("alertdialog").count(), 0, "direct postMessage & tampered userActivation auto-sends are blocked");
+  const cover = genuiFrame.locator("#cover");
+  const loadedCover = () => cover.evaluate(async img => { await img.decode(); return img.src; });
+  const firstCover = await loadedCover();
+  assert.match(firstCover, /^blob:/);
+  await expect(genuiFrame.locator("#missing")).toHaveAttribute("src", "data:,");
   await genuiFrame.locator("#inc-btn").click();
+  const secondCover = await loadedCover();
+  assert.match(secondCover, /^blob:/);
+  assert.notEqual(secondCover, firstCover);
+  await expect(genuiCard.locator(".genui-diag")).toHaveCount(0);
   await genuiFrame.locator("#count-val", { hasText: "1" }).waitFor();
   await genuiCard.getByRole("button", { name: "Code", exact: true }).click();
   await genuiCard.locator(".genui-code").waitFor();
@@ -2031,6 +2051,9 @@ try {
   await expect(sendConfirm.getByRole("button", { name: "Cancel" })).toBeFocused();
   await sendConfirm.getByRole("button", { name: "Cancel" }).click();
   await sendConfirm.waitFor({ state: "detached" });
+  await genuiCard.getByRole("button", { name: "Reset" }).click();
+  await expect(cover).not.toHaveAttribute("src", secondCover);
+  assert.notEqual(await loadedCover(), firstCover);
 
   // Provider cards in expanded and compact views.
   extensionRows.splice(2, Infinity,

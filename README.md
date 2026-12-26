@@ -65,7 +65,7 @@ Let agents answer with live calculators, parameter tuners, clickable SVG archite
 </picture>
 
 - **Zero permanent context tax**: Type `/ui <request>` in any thread on demand, or toggle **Interactive UI** for new sessions (~170 tokens).
-- **Hardened offline sandbox**: Runs in an opaque-origin `<iframe>` (`/__genui-sandbox`) with strict CSP (`connect-src 'none'`), automatic light/dark theme sync, lazy loading (~3.6 kB gzip), and a private `MessageChannel` bridge.
+- **Hardened offline sandbox**: Runs in an opaque-origin `<iframe>` (`/__genui-sandbox`) with strict CSP (`connect-src 'none'`), automatic light/dark theme sync, lazy loading (~4.2 kB gzip), and a private `MessageChannel` bridge. Use quoted `lp-image://` paths to display local images without base64.
 - **Safe round-trip to chat**: Views can prefill your composer (`draft`) or propose a reply (`send`, gated on real user clicks and a confirmation dialog focused on **Cancel**). **[Interactive UI details →](docs/guide.md#interactive-ui-app--ui)**
 
 ---

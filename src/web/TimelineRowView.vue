@@ -347,7 +347,7 @@ async function copyMessage() {
           <MarkdownMessage :content="content" :final="true" />
         </MarkdownDisclosure>
         <SystemNoticeCard v-else-if="segment.type === 'system'" :notice="segment" :render-body="renderBody" @decorate="decorateMarkdown" />
-        <GenUiCard v-else-if="segment.type === 'genui'" :block="segment" :final="final" :on-add-to-chat="onAddToChat" :on-send-to-chat="onSendToChat" />
+        <GenUiCard v-else-if="segment.type === 'genui'" :block="segment" :base="context?.base" :final="final" :on-add-to-chat="onAddToChat" :on-send-to-chat="onSendToChat" />
         <CodexBlockCard v-else :block="segment" :final="final" :file-context="fileContext" :base="context?.base" :render-body="renderBody"
           :on-add-to-chat="onAddToChat" @decorate="decorateMarkdown" />
       </template>

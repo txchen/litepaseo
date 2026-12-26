@@ -29,8 +29,21 @@ test("withGenUiSystemPrompt respects enabled flag, merges existing prompts, and 
   const merged = withGenUiSystemPrompt("Be concise.", true)!;
   assert.ok(merged.startsWith("Be concise.\n\n" + GENUI_PROMPT_MARKER));
   assert.equal(withGenUiSystemPrompt(merged, true), merged);
+  assert.ok(merged.includes('<img src="lp-image:///'));
+  assert.ok(merged.includes('img.src = "lp-image://relative/'));
+  assert.match(merged, /Never inline base64 raster images/);
+  assert.doesNotMatch(merged, /inline everything/);
   // Keep prompt budget tight (< 1000 chars ~ < 250 tokens).
   assert.ok(GENUI_SYSTEM_PROMPT.length < 1000, `GENUI_SYSTEM_PROMPT too long: ${GENUI_SYSTEM_PROMPT.length}`);
+});
+
+test("enabled saved v1 prompts upgrade the old inline rule in place", () => {
+  const old = "Before\n<!-- litepaseo:genui:v1 -->\n- Offline sandbox (`connect-src 'none'`): never load external scripts, CDNs, fonts, images, or storage; inline everything.\nAfter";
+  const upgraded = withGenUiSystemPrompt(old, true)!;
+  assert.ok(upgraded.startsWith("Before\n" + GENUI_PROMPT_MARKER));
+  assert.match(upgraded, /lp-image:\/\/.*\nAfter$/);
+  assert.doesNotMatch(upgraded, /inline everything/);
+  assert.equal(withGenUiSystemPrompt(upgraded, true), upgraded);
 });
 
 test("expandGenUiSlashPrompt puts user text first and uses short hint when already instructed", () => {
@@ -47,6 +60,7 @@ test("expandGenUiSlashPrompt puts user text first and uses short hint when alrea
   assert.ok(second.text.startsWith("compare two plans\n\n<system-notice kind=\"ui-hint\""));
   assert.ok(!second.text.includes(GENUI_PROMPT_MARKER));
   assert.ok(second.text.length < first.text.length);
+  assert.match(second.text, /lp-image:\/\/.*Never inline base64 raster images/);
 
   const bare = expandGenUiSlashPrompt("/ui", false);
   assert.equal(bare.expanded, true);
@@ -79,6 +93,8 @@ test("GET /__genui-sandbox serves strict opaque-origin sandbox CSP with ETag and
     assert.ok(csp.includes("sandbox allow-scripts"));
     assert.ok(csp.includes("default-src 'none'"));
     assert.ok(csp.includes("connect-src 'none'"));
+    assert.ok(csp.split("; ").includes("img-src data: blob:"));
+    assert.equal((await app.request("/api/hosts/h/agents/a/image?path=cover.png")).status, 401);
     assert.ok(csp.includes("frame-ancestors 'self'"));
     assert.ok(!csp.includes("allow-same-origin"));
     assert.ok(!csp.includes("allow-popups"));

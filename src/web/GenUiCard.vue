@@ -4,6 +4,7 @@ import { sanitizeBridgeText } from "../shared/genui-prompt.ts";
 import { confirmAction } from "./confirm.ts";
 import type { GenUiBlock } from "./genui-blocks.ts";
 import { claimGenUiFrame, releaseGenUiFrame, sampleHostTheme, touchGenUiFrame } from "./genui-frame-budget.ts";
+import { resolveGenUiImages } from "./genui-images.ts";
 import { highlight } from "./highlight.ts";
 import { newId } from "./id.ts";
 import Icon from "./Icon.vue";
@@ -12,6 +13,7 @@ import { activeThemeId, isDark } from "./theme.ts";
 
 const props = defineProps<{
   block: GenUiBlock;
+  base?: string;
   final: boolean;
   onAddToChat?: (text: string) => void;
   onSendToChat?: (text: string) => void;
@@ -41,6 +43,7 @@ const copied = ref(false);
 const bridgeNotice = ref("");
 
 let framePort: MessagePort | null = null;
+let imageLoad: AbortController | undefined;
 let lastHostBridgeAt = 0;
 let confirmInFlight = false;
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -84,6 +87,8 @@ function clearHandshakeTimer() {
 }
 
 function closePort() {
+  imageLoad?.abort();
+  imageLoad = undefined;
   if (framePort) {
     framePort.onmessage = null;
     framePort.close();
@@ -138,7 +143,7 @@ function askAgentToFix() {
   if (!props.onAddToChat || !diagnostic.value) return;
   const label = props.block.title ? `"${props.block.title}"` : "the interactive view";
   const prompt = diagnostic.value.kind === "csp"
-    ? `Please fix ${label}: ${diagnostic.value.message}. Inline all styles, scripts, and SVGs without external URLs.`
+    ? `Please fix ${label}: ${diagnostic.value.message}. Inline styles, scripts, and SVGs. Use quoted lp-image:// paths for local raster images, never base64 or external URLs.`
     : `Please fix the script error in ${label}: ${diagnostic.value.message}`;
   props.onAddToChat(prompt);
 }
@@ -212,7 +217,7 @@ function onPortMessage(event: MessageEvent) {
   }
 }
 
-function onWindowMessage(event: MessageEvent) {
+async function onWindowMessage(event: MessageEvent) {
   // Only accept the one-time `ready` handshake transferring a private MessagePort per frameKey.
   if (framePort) return;
   const win = iframeEl.value?.contentWindow;
@@ -225,7 +230,10 @@ function onWindowMessage(event: MessageEvent) {
   framePort.onmessage = onPortMessage;
   framePort.start();
   clearHandshakeTimer();
-  postToFrame({ type: "mount", html: props.block.code, theme: sampleHostTheme(isDark.value) });
+  imageLoad = new AbortController();
+  const content = await resolveGenUiImages(props.block.code, props.base, imageLoad.signal);
+  if (framePort !== port) return;
+  postToFrame({ type: "mount", ...content, theme: sampleHostTheme(isDark.value) });
 }
 
 // Latch first viewport entry so scrolling away or viewing code preserves live state up to MAX_LIVE_FRAMES.
@@ -262,9 +270,12 @@ watch([isDark, activeThemeId, () => prefs.fontSize], () => {
   void nextTick(() => postToFrame({ type: "theme", theme: sampleHostTheme(isDark.value) }));
 });
 
-// If code changes after closure (rare edit/replace), remount cleanly.
-watch(() => props.block.code, (next, prev) => {
-  if (props.block.closed && prev && next !== prev) resetFrame();
+watch([() => props.block.closed, () => props.block.code, () => props.base], ([closed], [wasClosed]) => {
+  if (!closed || !wasClosed || !hasEnteredViewport.value) return;
+  diagnostic.value = null;
+  closePort();
+  instanceId.value = newId();
+  frameKey.value++;
 });
 
 watch(stageEl, (el) => {
@@ -383,7 +394,7 @@ onBeforeUnmount(() => {
         <span class="genui-diag-text">{{ diagnostic.message }}</span>
         <button v-if="!showCode" type="button" class="extension-action" @click="showCode = true">View code</button>
         <button v-if="onAddToChat" type="button" class="extension-action" @click="askAgentToFix">
-          {{ diagnostic.kind === "csp" ? "Ask agent to inline" : "Ask agent to fix" }}
+          Ask agent to fix
         </button>
       </div>
     </template>

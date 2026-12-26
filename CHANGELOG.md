@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.4
+
+- **Local images in interactive `app` cards (`GenUiCard.vue`, `genui-images.ts`, `genui-sandbox.ts`)**:
+  - Use quoted `lp-image:///tmp/cover.png` or `lp-image://docs/cover.jpg` paths in HTML and JavaScript galleries instead of embedding base64 raster images. Absolute paths resolve on the agent’s host and relative paths use its working directory.
+  - LitePaseo fetches up to 16 distinct images through the authenticated image proxy and passes them to the card over its private `MessageChannel`. The sandbox stays offline (`connect-src 'none'`), and a missing image doesn’t prevent the rest of a gallery from loading.
+  - Updated GenUI and `/ui` instructions to prohibit base64 raster inlining. Cards preserve lazy loading and their collapsed, code, or paused state when streaming ends or the agent context changes.
+
 ## 0.28.3
 
 - **On-demand Lazy-Loaded Diagnostics Panel (`GET /api/diagnostics`, `DiagnosticsDialog.vue`, `HostsPage.vue`)**:

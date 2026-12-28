@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.0
+
+- **Built-in interactive `app` templates (`GenUiTemplate.vue`, `genui-templates.ts`)**:
+  - Agents can now send compact JSON instead of writing HTML and JavaScript for four common views: `gallery` for zoomable image reviews and comparisons, `choices` for single or multiple selections, `metrics` for KPIs, bars and sortable tables, and `steps` for expandable plans.
+  - Templates load on demand, use authenticated `lp-image://` images and share the existing **Confirm** and **Draft only** send policies. Invalid specs show a notice with a source toggle.
+- **Less boilerplate for custom views (`genui-sandbox.ts`, `genui-prompt.ts`)**:
+  - Raw HTML cards get themed controls and low-specificity `.card`, `.row`, `.grid`, `.pill`, `.primary` and `.muted` styles. The offline sandbox policy is unchanged.
+  - Updated `/ui` and saved GenUI instructions to v3, preferring Markdown for static content, templates for common interactions and raw HTML for custom visuals.
+
 ## 0.28.4
 
 - **Local images in interactive `app` cards (`GenUiCard.vue`, `genui-images.ts`, `genui-sandbox.ts`)**:

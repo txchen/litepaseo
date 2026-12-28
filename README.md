@@ -64,8 +64,9 @@ Let agents answer with live calculators, parameter tuners, clickable SVG archite
   <img src="docs/images/readme-genui-dark.png" alt="An interactive Token Bucket Rate Limiter card rendered inline inside a LitePaseo conversation, with sliders, live metrics, and Draft/Send actions." width="1280" />
 </picture>
 
-- **Zero permanent context tax**: Type `/ui <request>` in any thread on demand, or toggle **Interactive UI** for new sessions (~170 tokens).
-- **Hardened offline sandbox**: Runs in an opaque-origin `<iframe>` (`/__genui-sandbox`) with strict CSP (`connect-src 'none'`), automatic light/dark theme sync, lazy loading (~4.2 kB gzip), and a private `MessageChannel` bridge. Use quoted `lp-image://` paths to display local images without base64.
+- **Zero permanent context tax**: Type `/ui <request>` in any thread on demand, or toggle **Interactive UI** for new sessions.
+- **Built-in templates**: Compact JSON powers image galleries and comparisons, choice pickers, sortable metrics and phased plans. Use `lp-image://` for local raster images, never base64.
+- **Custom HTML**: Runs in an opaque-origin `<iframe>` (`/__genui-sandbox`) with strict CSP (`connect-src 'none'`), automatic light/dark theme sync, pre-styled controls and layout classes, and a private `MessageChannel` bridge.
 - **Safe round-trip to chat**: Views can prefill your composer (`draft`) or propose a reply (`send`, gated on real user clicks and a confirmation dialog focused on **Cancel**). **[Interactive UI details →](docs/guide.md#interactive-ui-app--ui)**
 
 ---

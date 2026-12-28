@@ -29,21 +29,34 @@ test("withGenUiSystemPrompt respects enabled flag, merges existing prompts, and 
   const merged = withGenUiSystemPrompt("Be concise.", true)!;
   assert.ok(merged.startsWith("Be concise.\n\n" + GENUI_PROMPT_MARKER));
   assert.equal(withGenUiSystemPrompt(merged, true), merged);
-  assert.ok(merged.includes('<img src="lp-image:///'));
-  assert.ok(merged.includes('img.src = "lp-image://relative/'));
+  assert.equal(GENUI_PROMPT_MARKER, "<!-- litepaseo:genui:v3 -->");
+  assert.match(merged, /app template="NAME"/);
+  for (const name of ["gallery", "choices", "metrics", "steps"]) assert.ok(merged.includes(`\n${name} {`));
+  assert.match(merged, /\.card .*\.grid .*\.primary/);
+  assert.match(merged, /"lp-image:\/\/\/abs\/.*"lp-image:\/\/relative\//);
   assert.match(merged, /Never inline base64 raster images/);
   assert.doesNotMatch(merged, /inline everything/);
-  // Keep prompt budget tight (< 1000 chars ~ < 250 tokens).
-  assert.ok(GENUI_SYSTEM_PROMPT.length < 1000, `GENUI_SYSTEM_PROMPT too long: ${GENUI_SYSTEM_PROMPT.length}`);
+  // Includes one schema line per template.
+  assert.ok(GENUI_SYSTEM_PROMPT.length < 1400, `GENUI_SYSTEM_PROMPT too long: ${GENUI_SYSTEM_PROMPT.length}`);
 });
 
 test("enabled saved v1 prompts upgrade the old inline rule in place", () => {
   const old = "Before\n<!-- litepaseo:genui:v1 -->\n- Offline sandbox (`connect-src 'none'`): never load external scripts, CDNs, fonts, images, or storage; inline everything.\nAfter";
   const upgraded = withGenUiSystemPrompt(old, true)!;
   assert.ok(upgraded.startsWith("Before\n" + GENUI_PROMPT_MARKER));
-  assert.match(upgraded, /lp-image:\/\/.*\nAfter$/);
+  assert.equal(upgraded, `Before\n${GENUI_SYSTEM_PROMPT}\nAfter`);
   assert.doesNotMatch(upgraded, /inline everything/);
   assert.equal(withGenUiSystemPrompt(upgraded, true), upgraded);
+});
+
+test("saved v1, v2 and mixed prompts upgrade once without consuming adjacent instructions", () => {
+  const v1 = "<!-- litepaseo:genui:v1 -->\nWhen an interactive visual helps:\n```app\n```\n- Optional host bridge `window.litepaseo`: `litepaseo.send(text)` proposes sending a follow-up message.";
+  const v2 = "<!-- litepaseo:genui:v2 -->\r\nWhen an interactive visual helps:\r\n- Offline sandbox\r\n- Optional window.litepaseo.draft(text) fills chat; litepaseo.send(text) proposes a follow-up.";
+  for (const saved of [v1, v2, v1 + "\n" + v2, v2 + "\n" + GENUI_SYSTEM_PROMPT, GENUI_SYSTEM_PROMPT + "\n" + GENUI_SYSTEM_PROMPT]) {
+    assert.equal(withGenUiSystemPrompt(saved, false), saved);
+    assert.equal(withGenUiSystemPrompt("Before\n" + saved, true), "Before\n" + GENUI_SYSTEM_PROMPT);
+  }
+  assert.equal(withGenUiSystemPrompt(v2 + "\n- More", true), GENUI_SYSTEM_PROMPT + "\n- More");
 });
 
 test("expandGenUiSlashPrompt puts user text first and uses short hint when already instructed", () => {
@@ -59,6 +72,7 @@ test("expandGenUiSlashPrompt puts user text first and uses short hint when alrea
   assert.equal(second.expanded, true);
   assert.ok(second.text.startsWith("compare two plans\n\n<system-notice kind=\"ui-hint\""));
   assert.ok(!second.text.includes(GENUI_PROMPT_MARKER));
+  assert.match(second.text, /app template=.*gallery.*choices.*metrics.*steps/);
   assert.ok(second.text.length < first.text.length);
   assert.match(second.text, /lp-image:\/\/.*Never inline base64 raster images/);
 
@@ -101,6 +115,14 @@ test("GET /__genui-sandbox serves strict opaque-origin sandbox CSP with ETag and
     assert.ok(!csp.includes("allow-top-navigation"));
     const body = await res.text();
     assert.ok(body.includes("MessageChannel"));
+    assert.ok(!csp.includes("unsafe-eval"));
+    const css = body.match(/<style id="lp-base">([\s\S]*?)<\/style>/)?.[1] ?? "";
+    assert.ok(css.length > 0 && Buffer.byteLength(css) <= 3072);
+    assert.doesNotMatch(css, /!important/);
+    for (const selector of ["body", "button", "input[type=range]", "table", "summary", "code", "hr", ".card", ".row", ".grid", ".pill", ".primary", ".muted"]) {
+      assert.ok(css.includes(selector), selector);
+    }
+    for (const rule of css.split("}")) if (rule.trim()) assert.match(rule.trim(), /^:where\(/);
 
     const notModified = await app.request(GENUI_SANDBOX_PATH, {
       method: "GET",

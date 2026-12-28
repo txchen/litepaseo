@@ -23,6 +23,8 @@ import Icon from "./Icon.vue";
 import { prefs } from "./preferences.ts";
 import { plainUserMessageText } from "./structured-content.ts";
 import { splitAssistantDispatch } from "../shared/dispatch-protocol.ts";
+import { GENUI_PROMPT_MARKER } from "../shared/genui-prompt.ts";
+import { hasGenUiTemplateFence } from "./genui-blocks.ts";
 import { linkCompactionRows } from "./bot-event-cards.ts";
 import { compactRows } from "./turn-work.ts";
 import { groupDisplayRows } from "./tool-grouping.ts";
@@ -1079,8 +1081,8 @@ defineExpose({
       const item = entry.row.value.item as Record<string, unknown>;
       const text = typeof item.text === "string" ? item.text : "";
       if (!text) continue;
-      if (item.type === "user_message" && text.includes('kind="ui-spec"')) return true;
-      if (item.type === "assistant_message" && /(?:^|\n) {0,3}(?:`{3,}|~{3,})[ \t]*app(?=[ \t\r\n]|$)/i.test(text)) return true;
+      if (item.type === "user_message" && text.includes(GENUI_PROMPT_MARKER)) return true;
+      if (item.type === "assistant_message" && hasGenUiTemplateFence(text)) return true;
     }
     return false;
   },

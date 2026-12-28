@@ -3,20 +3,32 @@ import type { MarkdownLine } from "./markdown-structure.ts";
 export interface GenUiBlock {
   type: "genui";
   title: string;
+  template?: string;
   code: string;
   closed: boolean;
 }
 
 const APP_INFO = /^app(?:\s+([\s\S]*))?$/i;
 
-function parseTitle(rawMeta: string): string {
-  const meta = rawMeta.trim();
-  if (!meta) return "";
-  const attr = /\btitle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(meta);
-  if (attr) return (attr[1] ?? attr[2] ?? "").trim().slice(0, 120);
-  // Bare trailing title: ```app Latency Simulator
-  if (!/^[\w-]+\s*=/.test(meta)) return meta.slice(0, 120);
-  return "";
+function parseMeta(meta: string) {
+  let title: string | undefined;
+  let template: string | undefined;
+  // Consume whole values so a quoted title can't introduce another attribute.
+  for (const match of meta.matchAll(/(?:^|\s)([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S*))/g)) {
+    const value = (match[2] ?? match[3] ?? match[4]).trim();
+    const key = match[1].toLowerCase();
+    if (key === "title") title ??= value;
+    if (key === "template") template ??= value.toLowerCase();
+  }
+  title ??= template === undefined && !/^[\w-]+\s*=/.test(meta) ? meta : "";
+  return { title: title.slice(0, 120), ...(template === undefined ? {} : { template }) };
+}
+
+export function hasGenUiTemplateFence(text: string) {
+  for (const match of text.matchAll(/^ {0,3}(?:`{3,}|~{3,})[ \t]*app[ \t]+([^\r\n]*)/gim)) {
+    if (parseMeta(match[1]).template) return true;
+  }
+  return false;
 }
 
 /** Recognizes a top-level ```app ... fenced block (closed or still streaming). */
@@ -26,7 +38,7 @@ export function genUiBlockAt(source: string, lines: MarkdownLine[], index: numbe
   const match = APP_INFO.exec(open.info);
   if (!match) return null;
 
-  const title = parseTitle(match[1] ?? "");
+  const meta = parseMeta(match[1]?.trim() ?? "");
   const bodyStart = lines[index].end;
   let closed = false;
   let end = lines.length - 1;
@@ -40,5 +52,5 @@ export function genUiBlockAt(source: string, lines: MarkdownLine[], index: numbe
     }
   }
   const code = source.slice(bodyStart, bodyEnd).replace(/\r?\n$/, "");
-  return { end, item: { type: "genui", title, code, closed } };
+  return { end, item: { type: "genui", ...meta, code, closed } };
 }

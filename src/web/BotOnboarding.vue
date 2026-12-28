@@ -245,7 +245,7 @@ function save() {
         <label class="card-row switch-row">
           <div class="grow">
             <div class="row-title">Interactive UI in Bot threads</div>
-            <div class="row-sub">Include sandboxed <code>```app</code> view instructions in new Bot threads (~170 tokens). Existing threads can always use <code>/ui</code>.</div>
+            <div class="row-sub">Include <code>```app</code> template and sandboxed HTML instructions in new Bot threads. Existing threads can always use <code>/ui</code>.</div>
           </div>
           <input v-model="enableGenUi" class="switch" type="checkbox" />
         </label>

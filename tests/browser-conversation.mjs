@@ -89,6 +89,7 @@ const extensionRows = [
     "",
     '```app title="Sandbox Probe"',
     '<div id="probe-box"><span id="origin-status">checking</span><span id="dcl-status">pending</span><span id="tpl-status"></span><span id="count-val">0</span><button id="inc-btn">+1</button><button id="draft-btn">Draft</button><button id="send-btn">Send</button></div>',
+    '<style>button { border-radius: 1px }</style><div class="card row"><span class="pill">Kit</span><button class="primary">Run</button></div>',
     '<template id="probe-tpl"><b>tpl-ok</b></template>',
     '<img id="cover" src="lp-image:///tmp/cover.png"><img hidden id="missing" src="lp-image://missing.png">',
     '<script>',
@@ -2025,6 +2026,14 @@ try {
   await genuiFrame.locator("#dcl-status", { hasText: "dcl-ok" }).waitFor();
   await genuiFrame.locator("#tpl-status", { hasText: "tpl-preserved" }).waitFor();
   assert.equal(await page.getByRole("alertdialog").count(), 0, "direct postMessage & tampered userActivation auto-sends are blocked");
+  await expect(genuiFrame.locator(".card")).toHaveCSS("display", "flex");
+  await expect(genuiFrame.locator(".primary")).toHaveCSS("border-radius", "1px");
+  // A viewport-sized body must not pin the iframe at its largest measured height.
+  const root = genuiFrame.locator("#lp-genui-root");
+  await root.evaluate(el => { document.body.style.minHeight = "100vh"; el.style.minHeight = "480px"; });
+  await expect(genuiFrameEl).toHaveCSS("height", "480px");
+  await root.evaluate(el => { el.style.minHeight = ""; });
+  await expect.poll(() => genuiFrameEl.evaluate(el => el.clientHeight)).toBeLessThan(480);
   const cover = genuiFrame.locator("#cover");
   const loadedCover = () => cover.evaluate(async img => { await img.decode(); return img.src; });
   const firstCover = await loadedCover();
@@ -2054,6 +2063,103 @@ try {
   await genuiCard.getByRole("button", { name: "Reset" }).click();
   await expect(cover).not.toHaveAttribute("src", secondCover);
   assert.notEqual(await loadedCover(), firstCover);
+
+  // Native presets share the frame's composer policy but never run supplied HTML.
+  {
+    const preset = (name, body, title = name) => ['```app template="' + name + '" title="' + title + '"', typeof body === "string" ? body : JSON.stringify(body), '```'].join("\n");
+    const items = [{ label: "First", src: "lp-image:///tmp/cover.png", pixelated: true }, { label: "Second", src: "lp-image://docs/second%20cover.png", caption: "Updated" }];
+    const original = extensionRows[1];
+    extensionRows[1] = waveRow(2, { type: "assistant_message", text: [
+      preset("gallery", { items }, "Covers"),
+      preset("gallery", { mode: "compare", items }, "Pair"),
+      preset("choices", { prompt: "Approve", mode: "multi", options: [
+        { id: "a", label: "Blue", selected: true, src: items[0].src }, { label: "Green", tags: ["Fast"] },
+      ] }),
+      preset("metrics", { kpis: [{ label: "Uptime", value: "98%" }], bars: [{ label: "Jobs", value: 2, max: 4 }],
+        table: { columns: ["Name", "Count", "Notes", "Status"], rows: [["A", 10, "", "ok"], ["B", 2, "", "ok"]], sortable: true } }),
+      preset("steps", { steps: [{ title: "Review", status: "active", details: "Read first", refs: ["doc.txt"], action: { label: "Proceed", send: "Start review", tone: "warn" } }],
+        actions: [{ label: "Wait", draft: "Wait for me" }] }),
+      preset("unknown", "<script>throw Error('must not run')</script>"),
+      preset("metrics", "{bad", "Broken"),
+    ].join("\n\n") });
+    await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
+    const card = title => page.locator(".genui-card").filter({ has: page.locator(".extension-title", { hasText: title }) });
+    const gallery = card("Covers");
+    await gallery.scrollIntoViewIfNeeded();
+    const first = gallery.getByRole("img", { name: "First" });
+    await expect(first).toHaveCSS("image-rendering", "pixelated");
+    assert.match(await first.evaluate(async img => { await img.decode(); return img.src; }), /^blob:/);
+    const zoom = gallery.getByRole("button", { name: "Zoom 2×: First" });
+    await expect(zoom).toHaveAttribute("aria-pressed", "false");
+    await first.click();
+    await expect(zoom).toHaveAttribute("aria-pressed", "true");
+    assert.ok(await gallery.locator(".pan").first().evaluate(el => el.scrollWidth > el.clientWidth));
+    await gallery.getByRole("button", { name: "Second", exact: true }).click();
+    await expect(gallery.getByText("Updated")).toBeVisible();
+    await expect(card("Pair").getByRole("img")).toHaveCount(2);
+    const choices = card("choices");
+    await expect(choices.locator("img")).toHaveAttribute("src", /^blob:/);
+    const green = choices.getByRole("checkbox", { name: /Green/ });
+    await choices.getByRole("checkbox", { name: /Blue/ }).press("Tab");
+    await expect(green).toBeFocused();
+    await expect(green).toHaveCSS("outline-style", "solid");
+    await green.press("Space");
+    await draft.fill("");
+    await choices.getByRole("button", { name: "Add to composer" }).click();
+    await expect(draft).toHaveValue("Approve: Blue (a), Green");
+    await choices.getByRole("button", { name: "Reset" }).click();
+    await expect(choices.getByRole("checkbox", { name: /Green/ })).not.toBeChecked();
+    const metrics = card("metrics");
+    await expect(metrics).toContainText("98%");
+    assert.equal(await metrics.locator(".track > div").evaluate(el => el.style.width), "50%");
+    await metrics.getByRole("button", { name: "Count" }).click();
+    await expect(metrics.locator("tbody td").first()).toHaveText("B");
+    await expect(metrics.locator("th[aria-sort]")).toHaveAttribute("aria-sort", "ascending");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(metrics.locator(".scroll")).toBeVisible();
+    assert.ok(await metrics.locator(".scroll").evaluate(el => el.scrollWidth > el.clientWidth));
+    assert.ok(await page.locator(".genui-template").evaluateAll(els => els.every(el => el.scrollWidth <= el.clientWidth)));
+    const steps = card("steps");
+    await steps.locator("summary").click();
+    await expect(steps.getByText("doc.txt")).toBeVisible();
+    await expect(steps.getByText("Proceed")).toHaveAttribute("data-tone", "warn");
+    await steps.getByText("Proceed").click();
+    await expect(sendConfirm).toContainText("Start review");
+    await expect(sendConfirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await sendConfirm.getByRole("button", { name: "Cancel" }).click();
+    await draft.fill("");
+    await page.waitForTimeout(400);
+    await steps.getByText("Wait", { exact: true }).click();
+    await expect(draft).toHaveValue("Wait for me");
+    await expect(card("unknown")).toContainText("Unknown interactive template");
+    await expect(card("Broken")).toContainText("Invalid template JSON");
+    await card("Broken").getByText("View code").click();
+    await expect(card("Broken").locator(".genui-code")).toHaveText("{bad");
+    await expect(page.locator(".genui-card iframe")).toHaveCount(0);
+    const sendPolicy = value => page.evaluate(value => {
+      const key = "litepaseo-prefs-v1";
+      localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) ?? "{}"), genUiSendPolicy: value }));
+    }, value);
+    await sendPolicy("draft-only");
+    extensionRows[1] = waveRow(2, { type: "assistant_message", text: [
+      preset("gallery", { mode: "grid", items: [...items, { src: "https://example.org/a.jpg" }] }),
+      preset("choices", { options: [{ label: "Red" }, { label: "Blue" }], submitMode: "send", submitLabel: "Pick" }),
+    ].join("\n\n") });
+    await page.goto(`http://127.0.0.1:${port}/?session=alpha%3Aa1`);
+    await card("gallery").scrollIntoViewIfNeeded();
+    await expect(card("gallery").locator("img")).toHaveCount(2);
+    await expect(card("gallery")).toContainText("Image unavailable");
+    const pick = choices.getByRole("button", { name: "Pick" });
+    await expect(pick).toBeDisabled();
+    await choices.getByText("Red").click();
+    await choices.getByText("Blue").click();
+    await draft.fill("");
+    await pick.click();
+    await expect(draft).toHaveValue("Selected: Blue");
+    await expect(sendConfirm).toHaveCount(0);
+    await sendPolicy("confirm");
+    extensionRows[1] = original;
+  }
 
   // Provider cards in expanded and compact views.
   extensionRows.splice(2, Infinity,

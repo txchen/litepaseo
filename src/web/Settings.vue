@@ -268,7 +268,7 @@ function stepThemeRadio<Id extends string>(
           <input v-model="uiPrefs.linkHoverPreviews" class="switch" type="checkbox" />
         </label>
         <label class="card-row switch-row">
-          <div class="grow"><div class="row-title">Interactive UI in new sessions</div><div class="row-sub">Teach new agents to render sandboxed <code>```app</code> views (~170 tokens). Existing threads can always use <code>/ui</code>.</div></div>
+          <div class="grow"><div class="row-title">Interactive UI in new sessions</div><div class="row-sub">Teach new agents to render <code>```app</code> templates and sandboxed HTML. Existing threads can always use <code>/ui</code>.</div></div>
           <input v-model="uiPrefs.genUiNewSessions" class="switch" type="checkbox" />
         </label>
         <div class="card-row">

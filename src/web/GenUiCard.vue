@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { sanitizeBridgeText } from "../shared/genui-prompt.ts";
 import { confirmAction } from "./confirm.ts";
 import type { GenUiBlock } from "./genui-blocks.ts";
@@ -19,6 +19,7 @@ const props = defineProps<{
   onSendToChat?: (text: string) => void;
 }>();
 
+const GenUiTemplate = defineAsyncComponent(() => import("./GenUiTemplate.vue"));
 const MIN_HEIGHT = 64;
 const HANDSHAKE_TIMEOUT_MS = 3500;
 const HOST_BRIDGE_COOLDOWN_MS = 350;
@@ -54,7 +55,9 @@ let observer: IntersectionObserver | undefined;
 const streaming = computed(() => !props.block.closed && !props.final);
 const incomplete = computed(() => !props.block.closed && props.final);
 const lineCount = computed(() => (props.block.code ? props.block.code.split(/\r?\n/).length : 0));
-const highlightedCode = computed(() => (showCode.value || showLiveCode.value || incomplete.value ? highlight(props.block.code, "xml") : null));
+const isTemplate = computed(() => props.block.template !== undefined);
+const highlightedCode = computed(() => showCode.value || showLiveCode.value || incomplete.value
+  ? highlight(props.block.code, isTemplate.value ? "json" : "xml") : null);
 const sandboxSrc = computed(() => `/__genui-sandbox#id=${encodeURIComponent(instanceId.value)}`);
 
 function defaultMaxHeight() {
@@ -67,12 +70,12 @@ function clampHeight(raw: number) {
     : defaultMaxHeight();
   return Math.max(MIN_HEIGHT, Math.min(max, Math.ceil(raw)));
 }
-const canExpand = computed(() => contentHeight.value > defaultMaxHeight() + 12);
+const canExpand = computed(() => !isTemplate.value && contentHeight.value > defaultMaxHeight() + 12);
 const stageHeight = computed(() => clampHeight(contentHeight.value > 0 ? contentHeight.value : measuredHeight.value));
 
 // Once mounted, keep the iframe alive across scrolling / file tabs / Code toggles until LRU pauses it.
 const shouldMountFrame = computed(
-  () => props.block.closed && isActive.value && hasEnteredViewport.value && !paused.value,
+  () => !isTemplate.value && props.block.closed && isActive.value && hasEnteredViewport.value && !paused.value,
 );
 
 function flashNotice(text: string) {
@@ -270,9 +273,10 @@ watch([isDark, activeThemeId, () => prefs.fontSize], () => {
   void nextTick(() => postToFrame({ type: "theme", theme: sampleHostTheme(isDark.value) }));
 });
 
-watch([() => props.block.closed, () => props.block.code, () => props.base], ([closed], [wasClosed]) => {
+watch([() => props.block.closed, () => props.block.code, () => props.block.template, () => props.base], ([closed], [wasClosed]) => {
   if (!closed || !wasClosed || !hasEnteredViewport.value) return;
   diagnostic.value = null;
+  paused.value = false;
   closePort();
   instanceId.value = newId();
   frameKey.value++;
@@ -372,7 +376,16 @@ onBeforeUnmount(() => {
 
     <template v-else>
       <pre v-if="showCode" class="genui-code"><code v-if="highlightedCode" class="hljs" v-html="highlightedCode"></code><code v-else>{{ block.code }}</code></pre>
-      <div v-show="!showCode && !collapsed" ref="stageEl" class="genui-stage" :style="{ height: `${stageHeight}px` }">
+      <div v-show="!showCode && !collapsed" ref="stageEl" class="genui-stage" :style="isTemplate ? { minHeight: '64px' } : { height: `${stageHeight}px` }">
+        <GenUiTemplate
+          v-if="block.template !== undefined && hasEnteredViewport"
+          :key="frameKey"
+          :name="block.template"
+          :code="block.code"
+          :base="base"
+          @action="handleBridgeAction"
+          @inspect="showCode = true"
+        />
         <iframe
           v-if="shouldMountFrame"
           :key="frameKey"

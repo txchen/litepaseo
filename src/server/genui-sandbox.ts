@@ -26,48 +26,61 @@ const SANDBOX_HTML = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style id="lp-base">
-*, *::before, *::after { box-sizing: border-box; }
-html, body {
+:where(*), :where(*)::before, :where(*)::after { box-sizing: border-box; }
+:where(html, body) {
   margin: 0;
   padding: 0;
-  height: auto !important;
-  min-height: 0 !important;
   background: transparent;
-  color: var(--fg, #18181b);
-  font-family: var(--font, ui-sans-serif, system-ui, -apple-system, sans-serif);
-  font-size: var(--chat-font-size, 14px);
-  line-height: 1.5;
+  color: var(--fg);
+  font: var(--chat-font-size, 14px)/1.5 var(--font);
   overflow-x: hidden;
 }
-#lp-genui-root {
+:where(#lp-genui-root) {
   display: flow-root;
   width: 100%;
-  max-width: 100%;
   padding: 12px;
   overflow-x: auto;
+  overflow-wrap: anywhere;
 }
-code, kbd, pre, samp { font-family: var(--mono, ui-monospace, SFMono-Regular, monospace); }
-img, svg, video, canvas { max-width: 100%; }
-button, input, select, textarea {
+:where(h1,h2,h3,h4) { margin: 0 0 .5em; line-height: 1.25; font-weight: 600; }
+:where(h1) { font-size: 1.6em; }
+:where(h2) { font-size: 1.35em; }
+:where(h3) { font-size: 1.15em; }
+:where(h4) { font-size: 1em; }
+:where(code,kbd,pre,samp) { font-family: var(--mono); }
+:where(code,.pill) { background: var(--surface-2); border-radius: 4px; padding: .1em .35em; font-size: .9em; }
+:where(img,svg,video,canvas,input,select,textarea) { max-width: 100%; }
+:where(button,input,select,textarea) {
   font: inherit;
   color: inherit;
   margin: 0;
+  accent-color: var(--accent);
 }
-button {
-  cursor: pointer;
-  padding: 6px 11px;
-  border: 1px solid var(--border-strong, var(--border, #d4d4d8));
-  border-radius: var(--radius-sm, 6px);
-  background: var(--surface-2, #f4f4f5);
-  line-height: 1.25;
+:where(button,input:not([type=range],[type=checkbox],[type=radio]),select,textarea) {
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-0);
 }
-button:hover { border-color: var(--accent, currentColor); }
-input, select, textarea {
-  padding: 6px 9px;
-  border: 1px solid var(--border-strong, var(--border, #d4d4d8));
-  border-radius: var(--radius-sm, 6px);
-  background: var(--surface-0, #ffffff);
-}
+:where(button,summary,input[type=range]) { cursor: pointer; }
+:where(button) { background: var(--surface-2); }
+:where(button:hover) { border-color: var(--accent); }
+:where([aria-invalid=true]) { border-color: var(--danger); }
+:where(mark) { background: var(--warn-soft); color: var(--warn); }
+:where(:disabled) { opacity: .55; cursor: default; }
+:where(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+:where(input[type=range]) { width: 100%; vertical-align: middle; }
+:where(table) { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+:where(th,td) { text-align: start; padding: 6px 9px; border-bottom: 1px solid var(--border); }
+:where(th) { background: var(--surface-2); }
+:where(summary) { font-weight: 600; }
+:where(hr) { margin: 1em 0; border: 0; border-top: 1px solid var(--border); }
+:where(.card,details) { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
+:where(.row:not([hidden])) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+:where(.grid:not([hidden])) { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,160px),1fr)); gap: 10px; }
+:where(.pill) { border-radius: 999px; padding: 2px 8px; }
+:where(.primary) { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+:where(.muted) { color: var(--fg-muted); }
 </style>
 <style id="lp-theme"></style>
 </head>
@@ -140,9 +153,8 @@ input, select, textarea {
     if (rafId) return;
     rafId = requestAnimationFrame(function () {
       rafId = 0;
-      var rootH = root.getBoundingClientRect().height;
-      var bodyH = document.body ? document.body.offsetHeight : 0;
-      var h = Math.ceil(Math.max(rootH, bodyH));
+      // A body sized to 100vh would otherwise keep a collapsed card at its peak height.
+      var h = Math.ceil(root.getBoundingClientRect().height);
       if (lastHeight === -1 || Math.abs(h - lastHeight) >= 2) {
         lastHeight = h;
         post({ type: "height", height: h });
